@@ -5,7 +5,7 @@ import pytest
 from langchain_core.tools import tool
 
 from framework.config_schema import ToolBinding
-from framework.tool_registry import ToolRegistry
+from framework.tool_registry import ToolRegistry, _build_connection
 
 MCP_ECHO_SERVER = str(Path(__file__).parent / "fixtures" / "mcp_echo_server.py")
 
@@ -44,10 +44,48 @@ def test_mcp_binding_resolves_real_stdio_server_and_invokes_it():
     assert result[0]["text"] == "olleh"
 
 
-def test_mcp_binding_with_url_raises_not_implemented():
+def test_mcp_connection_shape_stdio():
+    binding = ToolBinding(type="mcp", name="s", command="python3", args=["server.py"])
+    assert _build_connection(binding) == {
+        "transport": "stdio",
+        "command": "python3",
+        "args": ["server.py"],
+    }
+
+
+def test_mcp_connection_shape_url_defaults_to_streamable_http():
+    binding = ToolBinding(type="mcp", name="s", url="http://localhost:9000/mcp")
+    # NOTE: the connection literal is "streamable_http" (underscore) — the
+    # server-side FastMCP.run(transport=...) literal is "streamable-http"
+    # (hyphen). Confirmed by hand: these are genuinely different strings for
+    # the client vs. server side of the same transport.
+    assert _build_connection(binding) == {
+        "transport": "streamable_http",
+        "url": "http://localhost:9000/mcp",
+    }
+
+
+def test_mcp_connection_shape_url_explicit_sse():
+    binding = ToolBinding(
+        type="mcp", name="s", url="http://localhost:9000/sse", transport="sse"
+    )
+    assert _build_connection(binding) == {
+        "transport": "sse",
+        "url": "http://localhost:9000/sse",
+    }
+
+
+def test_mcp_binding_with_url_reaches_real_connection_code_and_fails_cleanly():
+    """Can't spin up a real listening MCP HTTP server in this sandbox (binding
+    a TCP socket is denied here — confirmed by hand, distinct from the
+    ollama-CLI dial restriction found earlier). This proves the honest next
+    best thing: resolution reaches real outgoing-connection code and fails at
+    "nothing is listening," not at a bug in connection construction/dispatch."""
     registry = ToolRegistry()
-    binding = ToolBinding(type="mcp", name="remote-mcp", url="http://localhost:9000")
-    with pytest.raises(NotImplementedError, match="HTTP/SSE"):
+    binding = ToolBinding(
+        type="mcp", name="nothing-here", url="http://127.0.0.1:8791/mcp"
+    )
+    with pytest.raises(ExceptionGroup):
         registry.resolve([binding])
 
 

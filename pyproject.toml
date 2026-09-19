@@ -16,6 +16,8 @@ dependencies = [
     "langchain-openai==1.6.2",
     "langchain-mcp-adapters==0.3.2",
     "langchain-google-genai==4.4.0",
+    "langchain-google-vertexai==3.2.4",
+    "langchain-aws==1.7.8",
     "pydantic==2.13.5",
     "pyyaml==6.0.3",
 ]

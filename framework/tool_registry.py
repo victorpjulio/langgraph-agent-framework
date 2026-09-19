@@ -1,12 +1,12 @@
 """Tool registry (§3): resolves config `tools:` entries into bound LangChain tools.
 
 Native `@tool` functions are looked up by name from a registry the caller
-populates. MCP servers (`type: mcp`) connect over stdio via `langchain-mcp-
-adapters` and resolve to *every* tool the server exposes — `name` labels the
-server binding, not a single tool. `type: a2a` remote-agent bindings still raise
-`NotImplementedError` naming their milestone, rather than disappearing silently —
-see PROJECT.md's note on the original framework's MCP failures being silent;
-this one deliberately isn't.
+populates. MCP servers (`type: mcp`) connect over stdio or HTTP (streamable-http
+or SSE) via `langchain-mcp-adapters` and resolve to *every* tool the server
+exposes — `name` labels the server binding, not a single tool. `type: a2a`
+remote-agent bindings still raise `NotImplementedError` naming their milestone,
+rather than disappearing silently — see PROJECT.md's note on the original
+framework's MCP failures being silent; this one deliberately isn't.
 """
 
 from __future__ import annotations
@@ -48,25 +48,35 @@ def _bridge_to_sync(async_tool: BaseTool) -> BaseTool:
     )
 
 
-def _resolve_mcp_binding(binding: ToolBinding) -> list[BaseTool]:
+def _build_connection(binding: ToolBinding) -> dict:
+    """Builds the connection dict `MultiServerMCPClient` expects.
+
+    ⚠️ The server-side transport literal (`FastMCP.run(transport=...)`) spells
+    HTTP transport `'streamable-http'` (hyphen); the client-side connection
+    literal here is `'streamable_http'` (underscore) — confirmed by hand, not
+    assumed. Getting this wrong doesn't raise a clear error, it just fails to
+    connect, so it's worth flagging loudly rather than only in a comment
+    someone has to already know to look for.
+    """
+    if binding.command is not None:
+        return {
+            "transport": "stdio",
+            "command": binding.command,
+            "args": binding.args,
+        }
     if binding.url is not None:
-        raise NotImplementedError(
-            f"mcp binding {binding.name!r} sets 'url' — HTTP/SSE MCP transport "
-            "is not wired up yet, only stdio (command + args). See PROJECT.md §3."
-        )
-    if binding.command is None:
-        raise ValueError(f"mcp binding {binding.name!r} needs 'command' (stdio transport)")
+        return {"transport": binding.transport or "streamable_http", "url": binding.url}
+    raise ValueError(
+        f"mcp binding {binding.name!r} needs either 'command' (stdio) or 'url' "
+        "(streamable_http/sse)"
+    )
+
+
+def _resolve_mcp_binding(binding: ToolBinding) -> list[BaseTool]:
+    connection = _build_connection(binding)
 
     async def fetch() -> list[BaseTool]:
-        client = MultiServerMCPClient(
-            {
-                binding.name: {
-                    "transport": "stdio",
-                    "command": binding.command,
-                    "args": binding.args,
-                }
-            }
-        )
+        client = MultiServerMCPClient({binding.name: connection})
         return await client.get_tools()
 
     tools = asyncio.run(fetch())

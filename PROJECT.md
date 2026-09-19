@@ -75,9 +75,25 @@ running — but confirmed *not free*: each bridged call opens a fresh MCP sessio
 reused persistent one. Correct, not fast; a persistent-session optimization is a
 reasonable later improvement, not a v0.2 requirement.
 
-⚠️ **Only stdio transport is wired up.** `command` + `args` connect to a real local
-subprocess; a binding with `url` set instead raises `NotImplementedError` naming
-HTTP/SSE as not yet built, rather than silently trying and failing.
+⚠️→✅ **stdio, streamable-http, and SSE are all wired up now.** `command` + `args`
+connect to a real local subprocess; `url` (+ optional `transport: sse`, defaulting to
+`streamable_http`) connects over HTTP. One real gotcha, confirmed by hand: the
+*server*-side transport literal (`FastMCP.run(transport=...)`) spells it
+`'streamable-http'` (hyphen); the *client*-side connection literal
+(`langchain-mcp-adapters`) spells it `'streamable_http'` (underscore) — genuinely
+different strings for the two sides of the same transport, not a typo either side
+could get away with copying from the other.
+
+⚠️ **The HTTP paths are verified only up to "reaches real connection code and fails
+correctly," not a live round trip** — this sandbox denies binding a listening TCP
+socket at all (confirmed by hand: even a bare `socket.bind()` on localhost raises
+`PermissionError: Operation not permitted`), which is a different restriction from the
+earlier finding that only *outgoing* dials from certain CLI binaries were blocked.
+Outgoing connections from Python work fine — a resolve attempt against a real,
+unlisted port fails with a genuine `ExceptionGroup` from real client connection code,
+not a bug — but a real, live server-round-trip test needs a listening process started
+outside this sandbox (same shape as the `ollama pull` pattern: something the user runs
+in their own terminal, verified from here after).
 
 **RAG and memory are both just tool bindings, not special-cased.** A knowledge-base
 retriever or a memory read/write pair can be either a native `@tool` or an MCP server —
@@ -95,13 +111,19 @@ its own reasoning (query rewriting, curation, re-ranking) where a raw store or
 retriever call can't. See §13's "remote agent" deployment shape and the `ops-triage`
 example in the Decisions section.
 
-### 4. Model provider layer — **built: `anthropic`, `ollama`, `openai`, `google_genai`; fallback chaining real**
+### 4. Model provider layer — **built: every `Provider` literal value resolves to something real**
 
 Thin adapter over LangChain's `init_chat_model` so config only ever needs `provider` +
 `model` + optional per-provider kwargs (temperature, max_tokens, region for Bedrock,
 etc.). `resolve_agent_model(config, tools)` assembles the full runnable an agent node
 calls: primary model, tools bound, fallback model (also tools-bound) chained via
-`.with_fallbacks()` if configured. `google_vertexai`/`bedrock` remain open.
+`.with_fallbacks()` if configured. `anthropic`, `ollama`, `openai`, `google_genai`,
+`google_vertexai`, `bedrock`, and `bedrock_converse` (AWS's newer unified Converse
+API, kept alongside legacy `bedrock` rather than replacing it) are all wired up now.
+`ChatVertexAI`/`ChatBedrock`/`ChatBedrockConverse` all confirmed constructible with
+no real credentials (`project`+`location` for Vertex, `region_name` for both Bedrock
+variants) — same lazy-credential class as `ChatAnthropic`/`ChatOllama`, not
+`ChatOpenAI`/`ChatGoogleGenerativeAI`'s eager-validation class.
 
 📌 **Future hook for §14: fallback's try/except boundary is the natural place to feed
 a shared reliability tracker**, once §14's `ReliabilityTracker` exists — recording
@@ -454,7 +476,7 @@ are different concerns, the same reason `tool_registry.py` is separate from
 | Phase | Deliverable |
 |---|---|
 | v0.1 ✅ | Config schema + single-agent ReAct graph + CLI `run`, one model provider (Anthropic, since that's the known-good baseline), config/graph-compiler unit tests (§11) using a fake chat model — done, including `research-lookup` running end to end |
-| v0.2 ✅ | Multi-provider model layer, tool registry (MCP + native tools), fallback models — `ollama`, `openai`, `google_genai`, real `.with_fallbacks()` chaining, and MCP tools over stdio (§3) all done; `google_vertexai`/`bedrock` and MCP HTTP/SSE transport still open |
+| v0.2 ✅ | Multi-provider model layer, tool registry (MCP + native tools), fallback models — all seven providers (§4), real `.with_fallbacks()` chaining, and MCP over stdio + streamable-http + SSE (§3) done. One honest gap: HTTP MCP verified only to "reaches real connection code, fails correctly" — a live round trip needs a server started outside this sandbox's bind restriction. |
 | v0.3 | Supervisor/subgraph composition (multi-agent), checkpointer persistence; dynamic model routing (§14) — paired here for scheduling only, not because the two are related |
 | v0.4 | Corpus: inlined skill tiers + `SkillRegistry`/`load_skill` lazy tool, guidebooks + retriever-node fallback; Memory & RAG (§13): `knowledge_bases:` retriever tool, opt-in long-term memory via LangGraph `Store` |
 | v0.5 | `serve` + streaming API, human-in-the-loop approval gates, A2A client (`type: a2a` tool binding) + `ops-triage` complex example (Decision 4) |

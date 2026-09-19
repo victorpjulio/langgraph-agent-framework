@@ -4,9 +4,10 @@ primary model, tools bound, fallback model chained if configured.
 
 Built on `init_chat_model`, which already dispatches across providers generically —
 that's deliberate: providers are added to `_SUPPORTED_PROVIDERS` one at a time as their
-package dependency is added, not by rewriting this module. `anthropic` (v0.1),
-`ollama` (local-model support), `openai`, and `google_genai` (Gemini) are wired up;
-`google_vertexai` and `bedrock` are still open.
+package dependency is added, not by rewriting this module. All of
+`anthropic`/`ollama`/`openai`/`google_genai`/`google_vertexai`/`bedrock`/
+`bedrock_converse` are wired up now — every value in config_schema.py's `Provider`
+literal resolves to something real.
 """
 
 from __future__ import annotations
@@ -20,7 +21,15 @@ from langchain_core.tools import BaseTool
 
 from framework.config_schema import AgentConfig, ModelConfig
 
-_SUPPORTED_PROVIDERS = {"anthropic", "ollama", "openai", "google_genai"}
+_SUPPORTED_PROVIDERS = {
+    "anthropic",
+    "ollama",
+    "openai",
+    "google_genai",
+    "google_vertexai",
+    "bedrock",
+    "bedrock_converse",
+}
 
 
 def resolve_model(config: ModelConfig) -> BaseChatModel:

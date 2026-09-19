@@ -19,9 +19,15 @@ from pydantic import BaseModel, Field
 # against langchain.chat_models.base._BUILTIN_PROVIDERS) — "google" was in an
 # earlier draft of this literal and is NOT a real key; Google's two integrations
 # are "google_genai" (Gemini Developer API, a plain API key) and "google_vertexai"
-# (GCP project + Application Default Credentials). Only the former is wired up
-# (§4) — the latter isn't in this Literal yet because nothing resolves it.
-Provider = Literal["anthropic", "openai", "google_genai", "bedrock", "ollama"]
+# (GCP project + Application Default Credentials). "bedrock" and "bedrock_converse"
+# are both real AWS integrations (legacy Bedrock API vs. AWS's newer unified
+# Converse API) — kept as two distinct values rather than picking one, since
+# AWS/LangChain recommend bedrock_converse for new integrations but bedrock is
+# still what a lot of existing AWS setups already use.
+Provider = Literal[
+    "anthropic", "openai", "google_genai", "google_vertexai",
+    "bedrock", "bedrock_converse", "ollama",
+]
 
 
 class ModelConfig(BaseModel):
@@ -33,15 +39,17 @@ class ModelConfig(BaseModel):
 class ToolBinding(BaseModel):
     """A tool binding beyond a plain name — an MCP server or a remote agent (§3).
 
-    For `type: mcp`: `command` + `args` connect over stdio (the only MCP transport
-    wired up — see tool_registry.py). `url` is reserved for HTTP/SSE transport,
-    not yet implemented. `name` labels the server binding, not a single tool —
-    resolving it returns every tool the server exposes.
+    For `type: mcp`: either `command` + `args` (stdio) or `url` (+ optional
+    `transport`, `streamable_http` or `sse` — defaults to `streamable_http`,
+    MCP's current standard for remote servers) connect to a real server. `name`
+    labels the server binding, not a single tool — resolving it returns every
+    tool the server exposes.
     """
 
     type: Literal["mcp", "a2a"]
     name: str
     url: str | None = None
+    transport: Literal["streamable_http", "sse"] | None = None
     skill: str | None = None
     command: str | None = None
     args: list[str] = Field(default_factory=list)
