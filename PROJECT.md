@@ -1,0 +1,418 @@
+# langgraph-agent-framework
+
+## Why
+
+`claude-agent-framework` (Apple maps-data-sre) proved the shape: config-driven agents
+(YAML + Markdown, no hand-written orchestration code) wired to MCP tools, with layered
+skill/runbook injection and multi-agent composition. It's hard-locked to Anthropic
+because it's built directly on `claude-agent-sdk`, which only drives the Claude Code
+CLI.
+
+This project keeps the declarative config idea but swaps the orchestration core for
+**LangGraph** (state-graph engine) and the model layer for **LangChain**'s chat-model
+abstraction, so the same config format can target Claude, GPT, Gemini, Bedrock, or a
+local model — swapped in config, not in code. It is general-purpose from the start:
+nothing SRE-specific belongs in the core.
+
+## Non-goals (for v0)
+
+- Not porting Apple-internal auth (`ac_auth`), the alert-correlation subsystem, or any
+  SRE runbook *content*. Those are consumers of the framework, not part of it — the
+  runbook *mechanism* (structured, section-matched guidebooks with a retrieval
+  fallback) does generalize and is kept; see §10.
+- Not a hosted product. This is a library + CLI, usable standalone or embedded.
+- Not trying to make LangGraph "no-code" in the way the CLI SDK's agent loop is —
+  LangGraph graphs are Python objects. The framework's job is to compile a declarative
+  config into that graph, not to pretend graphs don't exist.
+
+## Core components
+
+### 1. Config schema & loader
+YAML agent/tool definitions with `extends`-based inheritance and environment profiles
+(dev/staging/prod), same ergonomics as the original. Each agent config declares:
+- `model` / `fallback_model` — any LangChain-supported provider+model id, not a Claude
+  model string (`provider: anthropic|openai|google|bedrock|ollama`, `model: <id>`).
+- `tools` — named tool bindings (see §3).
+- `graph` — either a named built-in topology (`single`, `supervisor`, `pipeline`) or a
+  reference to a custom graph builder function for advanced cases.
+- `prompts` / `skills` — layered system-prompt fragments: framework defaults → shared
+  skills → agent-local overrides, same precedence rule the original uses.
+
+### 2. Graph compiler (the hard part)
+Translates a config into a `langgraph.graph.StateGraph`: builds the typed state schema,
+registers nodes (LLM call, tool-call, router, subgraph-as-node for composed agents),
+and wires edges including conditional routing. This is the piece with no direct analog
+in `claude-agent-sdk` — there, the agent loop is implicit; here it must be constructed.
+Ship a small set of built-in topologies (single-agent ReAct loop, supervisor +
+worker sub-agents, linear pipeline) before supporting fully custom graphs, so most
+users never write graph code.
+
+**Supervisor topology, reconciled with Decision 2.** The idiomatic LangGraph supervisor
+pattern routes via `Command(goto=...)`, which Decision 2 excludes from built-ins. The
+conditional-edge equivalent: force the supervisor node's output into structured form
+(`{next: <worker_name>, task: str}`), write it to state, and use one generic
+conditional-edge function that reads `state["next"]` and returns it as the destination.
+The worker list comes from config (`workers: [...]`), so the router function itself is
+generic and fully declarative — no `Command` needed, and the built-in stays consistent
+with Decision 2 rather than quietly contradicting it.
+
+### 3. Tool registry
+Wraps both MCP servers (via LangChain's MCP adapter) and plain LangChain `@tool`
+functions under one registration surface, mirroring `tools/<name>/` from the original.
+Per-agent tool sets are named bindings in config, not code.
+
+**RAG and memory are both just tool bindings, not special-cased.** A knowledge-base
+retriever or a memory read/write pair can be either a native `@tool` or an MCP server —
+the registry already treats both identically, so this needs no new mechanism. See §13
+for which shape fits which case.
+
+**A third binding kind: `type: a2a` — calling another agent as a tool.** Not every
+composed capability is a plain function or an MCP server; it can be a whole other
+`langgraph-agent-framework` agent, `serve`d standalone (§7/§8) and called over A2A
+rather than wrapped as an MCP tool. The binding is still just an entry in `tools:`
+(`{type: a2a, name: <n>, url: <agent-url>, skill: <a2a-skill-name>}`) — the graph
+compiler needs no new node type, since the A2A call is just another async tool
+function under the hood. This matters specifically because a remote agent can carry
+its own reasoning (query rewriting, curation, re-ranking) where a raw store or
+retriever call can't. See §13's "remote agent" deployment shape and the `ops-triage`
+example in the Decisions section.
+
+### 4. Model provider layer
+Thin adapter over LangChain's `init_chat_model` (or direct provider classes) so config
+only ever needs `provider` + `model` + optional per-provider kwargs (temperature,
+max_tokens, region for Bedrock, etc.). Fallback-model chains use LangChain's
+`.with_fallbacks()`.
+
+⚠️ **`fallback_model` assumes a comparable capability tier, not identical behavior.**
+`bind_tools()` normalizes per-provider tool schemas, but parallel-tool-calls and
+forced-tool-choice semantics genuinely differ across providers — a fallback firing
+mid-conversation can change how tool calls come back, not just which model answers.
+Document this as a known limitation rather than building a translation layer for it.
+
+### 5. State & persistence
+LangGraph requires an explicit state schema (TypedDict/Pydantic). **v0.1–v0.3 default:
+one shared flat schema for the whole graph** — `messages` (LangGraph's `add_messages`
+reducer) plus a generic `scratch: dict[str, Any]` namespaced by node name for private
+working memory. This punts full subgraph-state-mapping (explicit per-node read/write
+transforms between parent and child schemas) until a real multi-agent example actually
+needs isolation — a shared schema means workers can technically read each other's
+scratch space, which is an accepted v0 tradeoff, not an oversight. Checkpointing uses
+LangGraph's `BaseCheckpointSaver` interface: in-memory for local dev, Postgres/Redis-
+backed for anything long-running — same role as the original's
+`session_manager.py`/`valkey_client.py`, but via LangGraph's own checkpointer
+abstraction instead of bespoke code.
+
+### 6. Human-in-the-loop
+Feature the original doesn't have: LangGraph's `interrupt()` gives a real pause/resume
+point for approval gates (e.g. "confirm before this tool runs"). Worth exposing as a
+first-class config option (`requires_approval: true` per tool), since it's a genuine
+capability gap this rewrite can close, not just parity work.
+
+### 7. CLI
+`list` / `run <agent> "<prompt>"` / `run <agent> -i` (interactive) / `serve` (single
+FastAPI app hosting all agents) / `serve <agent> --port N` (standalone). Same surface
+as the original's `framework` module so the migration story is familiar.
+
+### 8. Server
+FastAPI app exposing chat + a streaming endpoint (LangGraph supports token/step
+streaming natively — expose both). Auth is a pluggable strategy interface
+(no-op / API-key / OIDC), not hardcoded to any one provider's auth flow.
+
+**Server and client sides of A2A, both needed.** Every `serve`d agent is already an
+A2A *server* (§7). §3's `type: a2a` tool binding is the corresponding A2A *client* —
+one agent calling another agent's endpoint the same way the original's `agent_url` +
+`a2a_skills` fields imply, just made explicit as a tool-registry concern instead of an
+implicit config field. Both directions ship together; there's no case where a
+framework agent serves A2A but can't also consume it.
+
+### 9. Observability
+LangSmith tracing is a native fit for LangGraph and should be the default when a
+`LANGSMITH_API_KEY` is set; fall back to structured logging + OpenTelemetry spans
+otherwise, so it's not a hard dependency.
+
+### 10. Corpus structure (skills, guidebooks, plugins)
+
+The original's corpus is two mechanisms wearing one name: an **SDK-native lazy tier**
+(`.claude/skills/`, discovered and loaded on-demand by the Claude Code CLI itself via
+its own `Skill()` tool) and a **framework-native inlined tier** (agent → tool → common,
+always concatenated into the system prompt by `skill_loader.py`). The lazy mechanism is
+Claude-CLI-specific — it has no LangChain/LangGraph equivalent — so it has to be
+rebuilt rather than ported, while the inlined tiers carry over almost unchanged.
+
+**Lazy tier — rebuilt, not ported.** A `SkillRegistry` scans `skills/<name>/SKILL.md`
+at graph-compile time and keeps only the frontmatter (`name` + `description`) in
+context. Any node whose config lists `skills:` gets one generic `load_skill(name: str)`
+tool bound to it; the model calls it to pull the full body in on demand. Because this
+is a plain LangChain tool rather than a CLI-native feature, it works identically across
+every provider — this is the one place where being provider-agnostic actually simplifies
+the port.
+
+**Inlined tiers — same precedence, same mechanism.** First match wins, content is
+string-inlined into the node's system prompt at graph-build time:
+- `agents/<agent>/skills/*.md|.py` (agent-local)
+- `tools/<tool>/skills/*.md|.py` (per-tool)
+- `skills/*.md|.py` (repo-root common)
+
+A skill only needs the lazy tier's `SKILL.md` frontmatter shape if it's meant to be
+model-triggered; anything always relevant to a node belongs in an inlined tier instead.
+
+⚠️ **Precedence between the lazy and inlined tiers, made explicit (carried over from
+the original, not stated here before):** the lazy tier is checked first. If a name is
+registered under `skills/<name>/SKILL.md`, it is tool-callable only via `load_skill`
+and is *not* also inlined. Only names absent from the lazy registry fall through to the
+agent → tool → common inlined search.
+
+**Guidebooks — the runbook mechanism, generalized.** Rename `runbooks/<agent>.md` to
+`guidebooks/<agent-or-usecase>.md`; keep the pattern, drop the alert-specific framing.
+Flat files, sections headed by a generic marker (`### Case:` / `### Scenario:` instead
+of `### Alert:`). Not preloaded — exposed through a lazy skill (`local_guidebook`,
+generalized from `local_runbook`) whose instructions tell the model to `Read` the file,
+match the current task against section headers, and trust a match only above a
+confidence threshold (0.90 default, carried over). Below threshold, fall through to a
+**retriever node** in the graph using LangChain's generic `VectorStore` interface
+(Milvus, Chroma, pgvector, FAISS — config-selectable, not hardcoded to one backend the
+way the original is pinned to Milvus). Guidebooks are optional per agent: a config with
+no `guidebooks:` key simply has no structured fallback, and the framework core makes no
+assumption that any exist.
+
+⚠️ **That retriever fallback is a special case of the general `knowledge_bases:` tool
+in §13** — same `VectorStore` plumbing, just triggered automatically below the
+guidebook confidence threshold instead of being called directly by the model. Building
+§13's generic retriever tool first and wiring the guidebook fallback as one caller of
+it (rather than two separate retrieval code paths) avoids duplicating the same
+integration twice.
+
+**Plugins — same 3-tier precedence, no lazy tier needed** (plugin discovery is a
+compile-time concern): `agents/<agent>/plugins/foo/` → `tools/<tool>/plugins/foo/` →
+`plugins/foo/`, each requiring a manifest so its tools/skills auto-register onto the
+graph.
+
+**`templates/` and `docs/` stay scaffolding/dev-docs only** — never read by a running
+agent, same as the original.
+
+### 11. Testing strategy
+
+Pulled forward into v0.1 rather than left implicit until "docs + example agents":
+
+- **Config layer** — unit tests for schema validation and `extends` merging. No LLM
+  calls.
+- **Graph compiler** — unit tests that compile a config to a graph and assert node/edge
+  shape, run using LangChain's `GenericFakeChatModel`/`FakeListChatModel` so control
+  flow (including the supervisor routing pattern in §2) is verified without hitting any
+  real provider API.
+- **Integration/eval** — the example configs (§ Decisions) run end-to-end against one
+  cheap real model, asserting on tool-call sequence and output shape, not exact text.
+
+### 12. Secrets & credentials — deferred, not solved
+
+No pluggable secrets-backend abstraction for v0. Interim convention: each provider's
+own standard env var (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, boto3's default AWS
+credential chain for Bedrock), a `.env` loader at CLI startup, and tool configs
+referencing an env var name (`env: SPLUNK_TOKEN`) resolved at tool-registration time.
+This is sufficient for a locally-run library/CLI; it stops being sufficient the moment
+§8 Server is actually hosted multi-tenant, at which point a real secrets-backend
+interface becomes required, not optional — revisit then, don't build it speculatively
+now.
+
+### 13. Memory & RAG
+
+Two distinct capabilities, easy to conflate, both fitting the existing tool registry
+(§3) rather than needing a new subsystem:
+
+- **Short-term / thread-scoped memory is already covered by §5** — the checkpointer
+  persists `messages` + `scratch` per thread. Nothing new needed here.
+- **RAG (retrieval-augmented generation)** — a `knowledge_bases: [...]` entry in
+  config, each backed by a config-selectable `VectorStore` (Milvus, Chroma, pgvector,
+  FAISS), exposed as a plain retriever tool any node can call. This *generalizes* the
+  guidebook fallback in §10 rather than duplicating it — build this first, then wire
+  the guidebook confidence-threshold fallback as one caller of it.
+- **Long-term / cross-thread memory** — the one genuinely new component. Uses
+  LangGraph's `Store` interface (`InMemoryStore` for local dev, `PostgresStore` for
+  anything long-running) — separate from the checkpointer, because a checkpoint is
+  scoped to one thread and this needs to survive across threads (user preferences,
+  facts learned in a past session). Scope v0 to **explicit tool call only** — a
+  `remember(fact: str)` / `recall(query: str)` tool pair the model calls deliberately —
+  not automatic summarization or write-every-turn, since that's a consolidation
+  pipeline with its own design questions this project doesn't need to solve yet.
+  Opt-in per agent (`memory: true`); nothing assumes it's there otherwise.
+
+**Tool vs. MCP server vs. remote agent, for either capability:** the registry (§3)
+treats all three identically at the binding level, so this is not an architecture
+decision, just a per-integration choice. RAG is stateless from the caller's side (query
+in, chunks out) — native tool, MCP server, or a remote agent (`type: a2a`) all work; MCP
+or a remote agent is worth it once the knowledge base should be shared across other
+agents, not just this one. Long-term memory is different: it only wires cleanly to
+LangGraph's own `Store` (and therefore to the same persistence semantics as §5) if it's
+a **native tool** closing over that `Store` instance directly — an MCP memory server or
+a remote memory *agent* both run out-of-process and own their own persistence, so
+choosing either means deliberately using an external memory service *instead of*
+LangGraph's `Store`, not alongside it. The tradeoff for going remote specifically
+(over MCP-server-shaped): a remote **agent** can add real reasoning on top of the raw
+store/retrieve call — deduping or curating facts before writing, rewriting or
+re-ranking a query before retrieving — where a plain MCP tool or Store call is a dumb
+passthrough. Default to native tools for both in v0; the `ops-triage` example below is
+the case for going remote once there's more than one consumer.
+
+## Engineering conventions
+
+- **Pin exact versions for `langgraph` and `langchain-core`** (`==`, not `>=`) rather
+  than floating on a range. The project already had to make an API-shape decision
+  (Decision 2) *because* of LangGraph API churn — floating dependency versions would
+  make that kind of breakage silent instead of a deliberate, reviewed bump.
+
+## Suggested milestones
+
+| Phase | Deliverable |
+|---|---|
+| v0.1 | Config schema + single-agent ReAct graph + CLI `run`, one model provider (Anthropic, since that's the known-good baseline), config/graph-compiler unit tests (§11) using a fake chat model |
+| v0.2 | Multi-provider model layer, tool registry (MCP + native tools), fallback models |
+| v0.3 | Supervisor/subgraph composition (multi-agent), checkpointer persistence |
+| v0.4 | Corpus: inlined skill tiers + `SkillRegistry`/`load_skill` lazy tool, guidebooks + retriever-node fallback; Memory & RAG (§13): `knowledge_bases:` retriever tool, opt-in long-term memory via LangGraph `Store` |
+| v0.5 | `serve` + streaming API, human-in-the-loop approval gates, A2A client (`type: a2a` tool binding) + `ops-triage` complex example (Decision 4) |
+| v0.6 | Auth plugin interface, LangSmith/OTel observability, docs + example agents |
+
+## Decisions
+
+1. **Packaging: one repo, `framework/` is the importable package.** No split into a
+   separate examples repo yet — `examples/agents/*` lives alongside `framework/` in
+   this repo but is excluded from the built wheel (`pyproject.toml` `packages`/
+   `include`). Revisit only once external users exist to benefit from a split.
+2. **Graph routing: conditional edges for every built-in topology.** `Command`-based
+   `goto` routing stays out of the declarative path entirely — it's an escape hatch
+   inside custom graph-builder functions only. Reasoning: a `Command` return value
+   embeds the routing decision in node code, which can't be expressed in YAML;
+   conditional edges keep the routing function separate from the node, so the built-in
+   topologies (`single`, `supervisor`, `pipeline`) can be generated wholesale from
+   config — which is the actual point of not writing orchestration code.
+3. **First example agent: a minimal research/lookup agent, not an SRE agent.** One
+   model provider, one bound tool (web search), one lazy skill (a "how to cite
+   sources" note) — enough to exercise the model layer, tool registry, and skill
+   loader in a single config with no domain framing that could leak SRE assumptions
+   back into the core. See `examples/agents/research-lookup/` sketch below.
+4. **Second example agent: a `businessconnect`-shaped complex example, deliberately
+   with a multi-agent twist the original doesn't have.** Investigated the two most
+   complex agents in `claude-agent-framework` (`businessconnect`, `data-places`) as a
+   reference point — neither uses sub-agent orchestration at all; both get complexity
+   from a wide flat tool set (13–14 MCP tools), a layered skill stack, a structured
+   guidebook with a RAG fallback, and hook-based approval gates on a single agent. The
+   `ops-triage` example below reproduces that same wide-single-agent shape, but with
+   memory and RAG deliberately pulled out as two **remote** agents (`memory-agent`,
+   `rag-agent`) reached via the `type: a2a` binding (§3/§8) instead of local tools —
+   both to exercise the A2A client/server pair end-to-end, and because a fleet of
+   domain agents sharing one memory/RAG service is a real reason to go remote (§13).
+
+### Repo layout (reflects decision 1)
+
+```
+langgraph-agent-framework/
+  framework/              # the importable package
+    cli.py
+    config_schema.py
+    graph_compiler.py
+    model_provider.py
+    tool_registry.py
+    skill_loader.py
+    server.py
+  skills/                 # common-tier skills (see §10)
+  examples/
+    agents/
+      research-lookup/
+        config.yaml
+        skills/
+      memory-agent/
+        config.yaml
+      rag-agent/
+        config.yaml
+      ops-triage/
+        config.yaml
+        guidebooks/
+  templates/              # scaffolding, not loaded at runtime
+  docs/                   # dev docs, not loaded at runtime
+  pyproject.toml          # packages = ["framework"]; examples/ excluded from wheel
+```
+
+### Example: `examples/agents/research-lookup/config.yaml`
+
+```yaml
+name: research-lookup
+model:
+  provider: anthropic
+  model: claude-sonnet-4-6
+fallback_model:
+  provider: openai
+  model: gpt-4o-mini
+graph: single          # built-in ReAct topology, conditional-edge router
+tools:
+  - web_search
+skills:
+  agent:
+    - citation_style    # examples/agents/research-lookup/skills/citation_style.md
+```
+
+This is the smallest config that touches every open layer at once — model provider +
+fallback (§4), one tool binding (§3), one inlined agent-local skill (§10) — and should
+be the first thing the graph compiler is tested against once §1/§2 exist.
+
+### Example: `ops-triage` — the complex, `businessconnect`-shaped example (Decision 4)
+
+Three agents, each `serve`d standalone (§7/§8). The two satellites are deliberately
+minimal — one capability each, exposed as an A2A skill:
+
+```yaml
+# examples/agents/memory-agent/config.yaml
+name: memory-agent
+model: {provider: anthropic, model: claude-haiku-4-5-20251001}
+graph: single
+memory: true                 # §13 — Store-backed remember/recall, own PostgresStore
+a2a_skills: [remember, recall]
+port: 8101
+```
+
+```yaml
+# examples/agents/rag-agent/config.yaml
+name: rag-agent
+model: {provider: anthropic, model: claude-haiku-4-5-20251001}
+graph: single
+knowledge_bases:              # §13, generalizes §10's guidebook retriever
+  - name: ops_kb
+    backend: pgvector
+a2a_skills: [retrieve]
+port: 8102
+```
+
+```yaml
+# examples/agents/ops-triage/config.yaml
+name: ops-triage
+model: {provider: anthropic, model: claude-sonnet-4-6}
+fallback_model: {provider: openai, model: gpt-4o-mini}
+graph: single
+tools:
+  - splunk_search
+  - tigergraph_query
+  - k8s_inspect
+  - kafka_lag
+  - pagerduty_incidents
+  - github_lookup
+  - {type: a2a, name: memory_recall, url: http://localhost:8101, skill: recall}
+  - {type: a2a, name: memory_write, url: http://localhost:8101, skill: remember}
+  - {type: a2a, name: knowledge_base, url: http://localhost:8102, skill: retrieve}
+skills:
+  agent: [local_guidebook, execution_planning, audit_trail]
+guidebooks:
+  - ops-triage.md   # ### Case: sections; below-threshold fallback calls the
+                     # knowledge_base A2A tool above, not a local retriever node
+```
+
+`ops-triage` exercises nearly every open component at once: multi-provider fallback
+(§4), a wide local tool set mirroring `businessconnect`'s shape (§3), the guidebook +
+RAG fallback (§10/§13) — routed through a **remote** agent instead of a local
+retriever — and the A2A client/server pair (§3/§8) end-to-end via `memory-agent` and
+`rag-agent`. This should land once §7/§8 (serving) and §13 (Memory & RAG) both exist —
+realistically alongside or just after v0.5.
+
+## Open questions
+
+- How much of the config schema can be shared/ported verbatim from
+  `claude-agent-framework` vs. needs redesign for graph topology (the `extends`
+  inheritance model likely ports; the `model:` field and anything graph-shaped does
+  not) — still open, revisit once `graph_compiler.py` exists to test it against.
