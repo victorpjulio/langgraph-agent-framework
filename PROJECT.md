@@ -265,7 +265,7 @@ the case for going remote once there's more than one consumer.
 | Phase | Deliverable |
 |---|---|
 | v0.1 ✅ | Config schema + single-agent ReAct graph + CLI `run`, one model provider (Anthropic, since that's the known-good baseline), config/graph-compiler unit tests (§11) using a fake chat model — done, including `research-lookup` running end to end |
-| v0.2 | Multi-provider model layer, tool registry (MCP + native tools), fallback models |
+| v0.2 | Multi-provider model layer, tool registry (MCP + native tools), fallback models — `ollama` landed early (see `local-echo` example below); `openai`/`google`/`bedrock` + fallback chaining still open |
 | v0.3 | Supervisor/subgraph composition (multi-agent), checkpointer persistence |
 | v0.4 | Corpus: inlined skill tiers + `SkillRegistry`/`load_skill` lazy tool, guidebooks + retriever-node fallback; Memory & RAG (§13): `knowledge_bases:` retriever tool, opt-in long-term memory via LangGraph `Store` |
 | v0.5 | `serve` + streaming API, human-in-the-loop approval gates, A2A client (`type: a2a` tool binding) + `ops-triage` complex example (Decision 4) |
@@ -369,6 +369,41 @@ handling, an integration test running the real config + real `tools.py` through
 no real network), and a real CLI subprocess run that fails at exactly the expected
 point (a missing `ANTHROPIC_API_KEY` at the real Anthropic call), not a bug in the
 framework code.
+
+### Example: `examples/agents/local-echo/config.yaml` — **built, proves local-model support**
+
+```yaml
+name: local-echo
+model:
+  provider: ollama
+  model: llama3.2:1b
+graph: single
+```
+
+Added `ollama` to `model_provider.py`'s `_SUPPORTED_PROVIDERS` ahead of the rest of
+v0.2's multi-provider work, since `Provider` already included it (§1) and
+`init_chat_model` already dispatches to `ChatOllama` the same clean way it dispatches
+to every other provider — there was no reason to wait. `langchain-ollama` added as a
+core `dependencies` entry (not an `examples` extra like `httpx` — it's a real provider
+this package supports, not something only example code uses), pinned via the same
+resolve-then-pin discipline (`==1.1.0`, confirmed against live PyPI, not guessed).
+
+No tools needed — the point is proving the model-provider path, not exercising §3
+again. Verified two ways: a faked-model integration test (§11 — this pytest suite
+still never depends on a real provider or a locally-running server, Ollama included),
+and a real, unfaked CLI run against the actual Ollama server running on this machine
+(`localhost:11434`, confirmed serving via a plain `curl`) — which reached the real
+server and failed with a clean `ollama._types.ResponseError: model 'llama3.2:1b' not
+found (status code: 404)`, because no model has actually been pulled. Same shape as
+`research-lookup`'s missing-`ANTHROPIC_API_KEY` failure: the framework code is provably
+correct up to the exact boundary of a resource nobody's provisioned yet.
+
+Also confirmed as a second local-model path, requiring no code changes: `ModelConfig.
+kwargs` already passes through to `init_chat_model`, so `provider: openai` +
+`kwargs: {base_url: "http://localhost:8000/v1"}` reaches any OpenAI-compatible local
+server (vLLM, LM Studio, Ollama's own OpenAI-compat endpoint) once `openai` itself is
+unrestricted in v0.2 — `ollama` isn't the only way into a local model, just the first
+one wired up.
 
 ### Example: `ops-triage` — the complex, `businessconnect`-shaped example (Decision 4)
 

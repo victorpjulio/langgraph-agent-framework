@@ -2,9 +2,10 @@
 LangChain chat model.
 
 Built on `init_chat_model`, which already dispatches across providers generically —
-that's deliberate: v0.1 restricts to `provider: anthropic` (the milestone's stated
-scope), but the multi-provider work in v0.2 should mean lifting the restriction below
-and adding the provider packages as dependencies, not rewriting this module.
+that's deliberate: providers are added to `_SUPPORTED_PROVIDERS` one at a time as their
+package dependency is added, not by rewriting this module. `anthropic` (v0.1) and
+`ollama` (added for local-model support) are wired up; `openai`/`google`/`bedrock` are
+still v0.2 scope.
 """
 
 from __future__ import annotations
@@ -14,11 +15,11 @@ from langchain_core.language_models.chat_models import BaseChatModel
 
 from framework.config_schema import AgentConfig, ModelConfig
 
-_V01_SUPPORTED_PROVIDERS = {"anthropic"}
+_SUPPORTED_PROVIDERS = {"anthropic", "ollama"}
 
 
 def resolve_model(config: ModelConfig) -> BaseChatModel:
-    if config.provider not in _V01_SUPPORTED_PROVIDERS:
+    if config.provider not in _SUPPORTED_PROVIDERS:
         raise NotImplementedError(
             f"provider {config.provider!r} is not wired up until the v0.2 "
             "multi-provider model layer lands (PROJECT.md §4)"

@@ -1,0 +1,7 @@
+name: local-echo
+model:
+  provider: ollama
+  model: llama3.2:1b   # run `ollama pull llama3.2:1b` first — this repo doesn't
+                        # pull models for you, and none are pulled by default
+graph: single           # built-in ReAct topology (§2) — no tools needed to prove
+                         # the local-model path works

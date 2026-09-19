@@ -20,7 +20,13 @@ def test_passes_through_kwargs():
     assert model.temperature == 0
 
 
-def test_non_anthropic_provider_raises_not_implemented():
+def test_resolves_ollama_model():
+    model = resolve_model(ModelConfig(provider="ollama", model="llama3.2"))
+    assert isinstance(model, BaseChatModel)
+    assert model.model == "llama3.2"
+
+
+def test_unsupported_provider_raises_not_implemented():
     with pytest.raises(NotImplementedError, match="v0.2"):
         resolve_model(ModelConfig(provider="openai", model="gpt-4o-mini"))
 
