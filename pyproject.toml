@@ -1,0 +1,33 @@
+[project]
+name = "langgraph-agent-framework"
+version = "0.1.0"
+description = "A no-code, config-driven framework for building and running agents."
+requires-python = ">=3.11"
+dependencies = [
+    # NOTE: exact-pinned per PROJECT.md's "Engineering conventions" (avoid floating
+    # ranges given LangGraph's API churn). Resolved via `uv sync` against live PyPI
+    # on 2026-09-19 — bump deliberately, one version at a time, not by widening back
+    # to a range.
+    "langgraph==1.2.11",
+    "langchain-core==1.6.3",
+    "langchain-anthropic==1.7.2",
+    "pydantic==2.13.5",
+    "pyyaml==6.0.3",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest==9.1.1",
+]
+
+[project.scripts]
+langgraph-agent = "framework.cli:main"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+# examples/, skills/, tests/, templates/, docs/ are deliberately excluded — see
+# PROJECT.md Decision 1 ("framework/ is the importable package").
+packages = ["framework"]

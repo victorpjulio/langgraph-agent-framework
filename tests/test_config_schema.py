@@ -1,0 +1,51 @@
+from pathlib import Path
+
+import pytest
+
+from framework.config_schema import AgentConfig, ToolBinding, load_agent_config
+
+FIXTURES = Path(__file__).parent / "fixtures"
+
+
+def test_loads_flat_config():
+    config = load_agent_config(FIXTURES / "base.yaml")
+    assert config.name == "base-agent"
+    assert config.model.provider == "anthropic"
+    assert config.tools == ["web_search"]
+    assert config.skills.agent == ["citation_style"]
+
+
+def test_extends_merges_and_overrides():
+    config = load_agent_config(FIXTURES / "child.yaml")
+    # overridden
+    assert config.name == "child-agent"
+    assert config.fallback_model.provider == "openai"
+    # inherited from base, not overridden
+    assert config.model.provider == "anthropic"
+    assert config.skills.agent == ["citation_style"]
+    # lists replace wholesale, not append
+    assert config.tools == ["web_search", "calculator"]
+
+
+def test_parses_a2a_tool_binding_and_forward_looking_fields():
+    config = load_agent_config(FIXTURES / "ops_triage.yaml")
+    assert config.tools[0] == "splunk_search"
+    binding = config.tools[1]
+    assert isinstance(binding, ToolBinding)
+    assert binding.type == "a2a"
+    assert binding.url == "http://localhost:8101"
+    assert config.knowledge_bases[0].name == "ops_kb"
+    assert config.memory is True
+    assert config.port == 8018
+
+
+def test_rejects_unknown_provider():
+    with pytest.raises(ValueError):
+        AgentConfig.model_validate(
+            {"name": "bad", "model": {"provider": "not-a-real-provider", "model": "x"}}
+        )
+
+
+def test_requires_name_and_model():
+    with pytest.raises(ValueError):
+        AgentConfig.model_validate({"model": {"provider": "anthropic", "model": "x"}})
