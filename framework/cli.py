@@ -2,15 +2,19 @@
 
 Agents live under `<agents-dir>/<name>/config.yaml` (default `./agents`, matching
 how a standalone/embedded user of this library would lay out their own agents —
-this framework doesn't ship any agents itself). Native tool implementations are
-supplied via `--tools-module`, a dotted path to a module exposing a `TOOLS: list`
-of LangChain tools — there's no auto-discovery of tool code yet, only of config.
+this framework doesn't ship any agents itself). Native tool implementations come
+from a colocated `<agent-dir>/tools.py` exposing a `TOOLS: list`, loaded by file
+path rather than dotted import — agent directory names aren't required to be
+valid Python identifiers (`research-lookup` isn't), so `importlib.import_module`
+can't reach them. `--tools-module` remains as an explicit dotted-path override
+for anyone who *does* want to ship tools as a real installed package.
 """
 
 from __future__ import annotations
 
 import argparse
 import importlib
+import importlib.util
 import sys
 from pathlib import Path
 
@@ -31,13 +35,25 @@ def discover_agents(agents_dir: Path) -> list[str]:
     return sorted(p.parent.name for p in agents_dir.glob("*/config.yaml"))
 
 
-def _load_tool_registry(tools_module: str | None) -> ToolRegistry:
+def _load_colocated_tools(agent_dir: Path) -> list[BaseTool]:
+    tools_path = agent_dir / "tools.py"
+    if not tools_path.exists():
+        return []
+    spec = importlib.util.spec_from_file_location(f"{agent_dir.name}_tools", tools_path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)  # type: ignore[union-attr]
+    return getattr(module, "TOOLS", [])
+
+
+def _load_tool_registry(agent_dir: Path, tools_module: str | None) -> ToolRegistry:
     registry = ToolRegistry()
     if tools_module:
         module = importlib.import_module(tools_module)
         tools: list[BaseTool] = getattr(module, "TOOLS", [])
-        for t in tools:
-            registry.register(t)
+    else:
+        tools = _load_colocated_tools(agent_dir)
+    for t in tools:
+        registry.register(t)
     return registry
 
 
@@ -51,12 +67,13 @@ def run_agent(
 ) -> str:
     """`model` is a test-injection seam (mirrors compile_agent_graph's) — the
     real CLI path never passes it, so `run` always resolves a real model."""
-    config_path = agents_dir / name / "config.yaml"
+    agent_dir = agents_dir / name
+    config_path = agent_dir / "config.yaml"
     if not config_path.exists():
         raise FileNotFoundError(f"no agent named {name!r} under {agents_dir}")
 
     config = load_agent_config(config_path)
-    registry = _load_tool_registry(tools_module)
+    registry = _load_tool_registry(agent_dir, tools_module)
     graph = compile_agent_graph(config, registry, model=model)
     result = graph.invoke({"messages": [HumanMessage(prompt)], "scratch": {}})
     return result["messages"][-1].content

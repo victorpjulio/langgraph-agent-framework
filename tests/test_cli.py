@@ -43,6 +43,33 @@ def test_run_agent_missing_agent_raises_file_not_found(agents_dir: Path):
         run_agent("nope", "hi", agents_dir)
 
 
+def test_run_agent_loads_colocated_tools_py_without_flag(agents_dir: Path):
+    (agents_dir / "greeter" / "config.yaml").write_text(AGENT_CONFIG + "tools:\n  - shout\n")
+    (agents_dir / "greeter" / "tools.py").write_text(
+        "from langchain_core.tools import tool\n"
+        "\n"
+        "@tool\n"
+        "def shout(text: str) -> str:\n"
+        '    """Shout text."""\n'
+        "    return text.upper()\n"
+        "\n"
+        "TOOLS = [shout]\n"
+    )
+    tool_call_msg = AIMessage(
+        content="",
+        tool_calls=[{"name": "shout", "args": {"text": "hi"}, "id": "1"}],
+    )
+    final_msg = AIMessage(content="done")
+
+    class FakeToolCallingChatModel(GenericFakeChatModel):
+        def bind_tools(self, tools, *, tool_choice=None, **kwargs):
+            return self
+
+    fake_model = FakeToolCallingChatModel(messages=iter([tool_call_msg, final_msg]))
+    output = run_agent("greeter", "shout hi", agents_dir, model=fake_model)
+    assert output == "done"
+
+
 def test_main_list_prints_discovered_agents(agents_dir: Path, capsys):
     main(["--agents-dir", str(agents_dir), "list"])
     assert capsys.readouterr().out.strip() == "greeter"

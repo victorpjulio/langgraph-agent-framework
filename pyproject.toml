@@ -20,6 +20,13 @@ dependencies = [
 dev = [
     "pytest==9.1.1",
 ]
+# httpx isn't a framework/ dependency — it's used only by the research-lookup
+# example's tools.py (§examples, excluded from the wheel per Decision 1). Kept
+# as an explicit extra rather than relying on it being present transitively
+# via anthropic/httpx-using packages, which is fragile if those ever change.
+examples = [
+    "httpx==0.28.1",
+]
 
 [project.scripts]
 langgraph-agent = "framework.cli:main"
