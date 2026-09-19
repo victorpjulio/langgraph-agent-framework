@@ -1,11 +1,16 @@
+import sys
+from pathlib import Path
+
 import pytest
 from langchain_core.language_models.fake_chat_models import GenericFakeChatModel
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from langchain_core.tools import tool
 
-from framework.config_schema import AgentConfig, ModelConfig
+from framework.config_schema import AgentConfig, ModelConfig, ToolBinding
 from framework.graph_compiler import compile_agent_graph
 from framework.tool_registry import ToolRegistry
+
+MCP_ECHO_SERVER = str(Path(__file__).parent / "fixtures" / "mcp_echo_server.py")
 
 
 @tool
@@ -91,4 +96,27 @@ def test_configured_fallback_model_is_used_when_primary_fails(monkeypatch):
     graph = compile_agent_graph(config, ToolRegistry())  # no model override -> real resolution path
     result = graph.invoke({"messages": [HumanMessage("hi")], "scratch": {}})
     assert result["messages"][-1].content == "from fallback"
+
+
+def test_mcp_tool_works_through_a_real_compiled_graph():
+    """Not mocked: real MCP subprocess, real ToolNode dispatch to the sync-
+    bridged tool, inside a real compiled graph — the fake piece is only the
+    model's canned tool-call message."""
+    binding = ToolBinding(
+        type="mcp", name="echo-server", command=sys.executable, args=[MCP_ECHO_SERVER]
+    )
+    tool_call_msg = AIMessage(
+        content="",
+        tool_calls=[{"name": "echo_reverse", "args": {"text": "hello"}, "id": "1"}],
+    )
+    final_msg = AIMessage(content="reversed it for you")
+    fake_model = FakeToolCallingChatModel(messages=iter([tool_call_msg, final_msg]))
+
+    graph = compile_agent_graph(_config(tools=[binding]), ToolRegistry(), model=fake_model)
+    result = graph.invoke({"messages": [HumanMessage("reverse hello")], "scratch": {}})
+
+    tool_messages = [m for m in result["messages"] if isinstance(m, ToolMessage)]
+    assert len(tool_messages) == 1
+    assert tool_messages[0].content[0]["text"] == "olleh"
+    assert result["messages"][-1].content == "reversed it for you"
 

@@ -56,10 +56,28 @@ The worker list comes from config (`workers: [...]`), so the router function its
 generic and fully declarative — no `Command` needed, and the built-in stays consistent
 with Decision 2 rather than quietly contradicting it.
 
-### 3. Tool registry
-Wraps both MCP servers (via LangChain's MCP adapter) and plain LangChain `@tool`
+### 3. Tool registry — **MCP built (stdio transport); `type: a2a` still open**
+Wraps both MCP servers (via `langchain-mcp-adapters`) and plain LangChain `@tool`
 functions under one registration surface, mirroring `tools/<name>/` from the original.
-Per-agent tool sets are named bindings in config, not code.
+Per-agent tool sets are named bindings in config, not code. `name` on an `mcp` binding
+labels the *server*, not one tool — resolving it returns every tool that server
+exposes, mirroring the original's `tools: "*"` per-server pattern rather than a
+per-tool filter.
+
+⚠️ **Every tool `langchain-mcp-adapters` returns is async-only — confirmed by hand,
+not assumed.** `StructuredTool.invoke()` on one raises `NotImplementedError:
+StructuredTool does not support sync invocation`. Since this framework's graph
+execution is synchronous end to end, `tool_registry.py` wraps each MCP tool in a sync
+bridge (`asyncio.run(async_tool.ainvoke(...))` inside a rebuilt `StructuredTool`).
+Confirmed safe here because nothing in this call stack has an event loop already
+running — but confirmed *not free*: each bridged call opens a fresh MCP session
+(logged a new `ListToolsRequest` before every `CallToolRequest` in testing), not a
+reused persistent one. Correct, not fast; a persistent-session optimization is a
+reasonable later improvement, not a v0.2 requirement.
+
+⚠️ **Only stdio transport is wired up.** `command` + `args` connect to a real local
+subprocess; a binding with `url` set instead raises `NotImplementedError` naming
+HTTP/SSE as not yet built, rather than silently trying and failing.
 
 **RAG and memory are both just tool bindings, not special-cased.** A knowledge-base
 retriever or a memory read/write pair can be either a native `@tool` or an MCP server —
@@ -282,7 +300,7 @@ the case for going remote once there's more than one consumer.
 | Phase | Deliverable |
 |---|---|
 | v0.1 ✅ | Config schema + single-agent ReAct graph + CLI `run`, one model provider (Anthropic, since that's the known-good baseline), config/graph-compiler unit tests (§11) using a fake chat model — done, including `research-lookup` running end to end |
-| v0.2 | Multi-provider model layer, tool registry (MCP + native tools), fallback models — `ollama`, `openai`, and real `.with_fallbacks()` chaining done (§4); MCP tools and `google`/`bedrock` still open |
+| v0.2 ✅ | Multi-provider model layer, tool registry (MCP + native tools), fallback models — `ollama`, `openai`, real `.with_fallbacks()` chaining, and MCP tools over stdio (§3) all done; `google`/`bedrock` and MCP HTTP/SSE transport still open |
 | v0.3 | Supervisor/subgraph composition (multi-agent), checkpointer persistence |
 | v0.4 | Corpus: inlined skill tiers + `SkillRegistry`/`load_skill` lazy tool, guidebooks + retriever-node fallback; Memory & RAG (§13): `knowledge_bases:` retriever tool, opt-in long-term memory via LangGraph `Store` |
 | v0.5 | `serve` + streaming API, human-in-the-loop approval gates, A2A client (`type: a2a` tool binding) + `ops-triage` complex example (Decision 4) |
@@ -356,8 +374,10 @@ model:
   provider: anthropic
   model: claude-sonnet-4-6
 fallback_model:
-  provider: ollama       # a real, key-free fallback — the local-echo model,
-  model: llama3.2:1b     # already pulled, reused here instead of a second copy
+  provider: ollama    # a real, key-free fallback — falls through to a local
+  model: qwen3.8      # model if Anthropic is unreachable or unauthenticated.
+                       # Not llama3.2:1b (tried first): reliable at tool calls
+                       # and at relaying results correctly — see below.
 graph: single          # built-in ReAct topology, conditional-edge router
 tools:
   - web_fetch           # fetches a URL and returns stripped/truncated text —
@@ -373,7 +393,7 @@ Built exactly as sketched, with changes made while wiring it for real:
 - **`fallback_model` was dropped, then added back once real.** §4's fix (resolving the
   silent no-op) meant `resolve_agent_model()` raised `NotImplementedError` if it was
   set, so it couldn't ship in a v0.1 config meant to actually run. Once v0.2 wired real
-  `.with_fallbacks()` chaining, it went back in — using `ollama`/`llama3.2:1b` rather
+  `.with_fallbacks()` chaining, it went back in — using a local `ollama` model rather
   than a second paid provider, since a fallback that costs nothing to actually exercise
   is worth more here than a second cloud provider would be.
 - **Tool loading needed a real fix, not just a registration call.** Agent directory
@@ -393,20 +413,24 @@ framework code.
 
 **The `fallback_model` addition got a fourth, dual-real-provider verification** —
 `resolve_agent_model()` called directly with no `ANTHROPIC_API_KEY` set: the primary
-call genuinely failed, `.with_fallbacks()` caught it, and `llama3.2:1b` answered for
-real ("2 + 2 equals 4."). This is the strongest verification in the repo so far —
+call genuinely failed, `.with_fallbacks()` caught it, and the local fallback answered
+for real ("2 + 2 equals 4."). This is the strongest verification in the repo so far —
 two real providers, no mocks, no fakes, the actual `.with_fallbacks()` mechanics.
 
-⚠️ **Running the same fallback through the CLI with `web_fetch` in play surfaced a
-real, separate finding, not a framework bug:** `llama3.2:1b` calls `web_fetch`
-persistently — even for "what is 2+2, don't use tools" — and sometimes with a
-malformed URL (`httpx.UnsupportedProtocol`), or a URL blocked by this machine's egress
-proxy (`httpx.ProxyError: 403`). A 1B-parameter local model is simply an unreliable
-tool-caller. Isolating the fallback mechanism itself (no tools bound, called directly)
-proved it works; running the full `research-lookup` example live end-to-end is honestly
-gated on the fallback model's own tool-calling competence, not on anything this
-framework controls. Worth knowing before picking a "free/local" fallback model for an
-agent that has tools — small models trade capability for cost in exactly this way.
+⚠️→✅ **Running the same fallback through the CLI with `web_fetch` in play first
+surfaced a real, separate finding, not a framework bug, then got fixed by picking a
+better model — worth recording both halves.** The fallback originally used
+`llama3.2:1b` (1B params): it called `web_fetch` persistently — even for "what is
+2+2, don't use tools" — sometimes with a malformed URL (`httpx.UnsupportedProtocol`)
+or a URL blocked by this machine's egress proxy (`httpx.ProxyError: 403`); and on the
+`mcp-demo` ROT13 test (below) it called the tool correctly but then garbled its own
+final answer relaying a correct result. Swapping the fallback to `qwen3.8` (16GB,
+pulled and verified live) fixed both: correct tool-call args, no spurious tool calls
+when told not to use one, and correct relay of the tool's result. A 1B local model is
+simply an unreliable tool-caller; this isn't a framework limitation, it's a model-
+capability tradeoff worth knowing about before picking a "free/local" fallback for an
+agent that has tools — and worth re-checking whenever a better small model becomes
+available, since the fix here was model-swap, not code.
 
 ### Example: `examples/agents/local-echo/config.yaml` — **built, proves local-model support**
 
@@ -436,6 +460,46 @@ reached the real server and failed with a clean `ollama._types.ResponseError: mo
 nobody's provisioned yet, same shape as `research-lookup`'s missing-`ANTHROPIC_API_KEY`
 failure; and, after `ollama pull llama3.2:1b`, a fully live run producing a real
 generated reply — the path has no remaining gap between config and actual inference.
+
+### Example: `examples/agents/mcp-demo/config.yaml` — **built, proves MCP tool support**
+
+```yaml
+name: mcp-demo
+model:
+  provider: anthropic
+  model: claude-sonnet-4-6
+fallback_model:
+  provider: ollama
+  model: qwen3.8   # reliable tool-caller — replaced llama3.2:1b, see below
+graph: single
+tools:
+  - type: mcp
+    name: text-tools
+    command: python3
+    args:
+      - examples/agents/mcp-demo/mcp_server.py
+```
+
+`mcp_server.py` is a real, minimal MCP server (`mcp.server.fastmcp.FastMCP`, stdio
+transport, one `rot13` tool) — self-contained, no external service, so this example
+needs nothing provisioned beyond what's already in the repo. Deliberately not the same
+file as `tests/fixtures/mcp_echo_server.py`: an example shouldn't depend on a test
+fixture even a trivial one.
+
+Verified live end to end, no `ANTHROPIC_API_KEY` set: the CLI run fell through to the
+`ollama` fallback (§4), which called the real MCP tool (a genuine subprocess spawn,
+real MCP protocol) and got the correct result back, and correctly relayed it: *"The
+ROT13 of 'hello' is **uryyb**."* — confirmed independently by invoking the tool
+directly (`ToolRegistry().resolve([binding])[0].invoke(...)` → `"uryyb"`, the correct
+ROT13 of `"hello"`).
+
+This example's fallback was originally `llama3.2:1b`, which exposed the exact
+unreliability documented under `research-lookup`: it called the tool correctly but then
+garbled its own final sentence ("uvg" instead of relaying "uryyb"). The framework's
+part of the chain (config → fallback → MCP subprocess → tool result) was provably
+correct throughout even then — only the small model's summary of a correct result was
+wrong. Swapping the fallback to `qwen3.8` fixed the relay too; both examples now use it.
+
 
 Also confirmed as a second local-model path, requiring no code changes: `ModelConfig.
 kwargs` already passes through to `init_chat_model`, so `provider: openai` +

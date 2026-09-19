@@ -1,19 +1,76 @@
 """Tool registry (§3): resolves config `tools:` entries into bound LangChain tools.
 
-v0.1 scope: native `@tool` functions only, looked up by name from a registry the
-caller populates. MCP servers and `type: a2a` remote-agent bindings (§3) both raise
-NotImplementedError naming the milestone that adds them, rather than disappearing
-silently — see PROJECT.md's note on the original framework's MCP failures being
-silent; this one deliberately isn't.
+Native `@tool` functions are looked up by name from a registry the caller
+populates. MCP servers (`type: mcp`) connect over stdio via `langchain-mcp-
+adapters` and resolve to *every* tool the server exposes — `name` labels the
+server binding, not a single tool. `type: a2a` remote-agent bindings still raise
+`NotImplementedError` naming their milestone, rather than disappearing silently —
+see PROJECT.md's note on the original framework's MCP failures being silent;
+this one deliberately isn't.
 """
 
 from __future__ import annotations
 
-from langchain_core.tools import BaseTool
+import asyncio
+
+from langchain_core.tools import BaseTool, StructuredTool
+from langchain_mcp_adapters.client import MultiServerMCPClient
 
 from framework.config_schema import ToolBinding, ToolRef
 
-_BINDING_MILESTONE = {"mcp": "v0.2 (MCP)", "a2a": "v0.5 (A2A client)"}
+_BINDING_MILESTONE = {"a2a": "v0.5 (A2A client)"}
+
+
+def _bridge_to_sync(async_tool: BaseTool) -> BaseTool:
+    """Wraps an async-only tool (every tool langchain-mcp-adapters returns —
+    confirmed by hand: `StructuredTool.invoke()` on one raises
+    `NotImplementedError: StructuredTool does not support sync invocation`) so
+    it's callable from this framework's synchronous graph execution.
+
+    Each sync call does its own `asyncio.run()` — safe here because nothing in
+    this framework's call stack has an event loop already running, but it also
+    means each invocation opens a fresh MCP session rather than reusing one.
+    Confirmed by hand: two calls through the bridge each logged a fresh
+    `ListToolsRequest` before their `CallToolRequest`. Correct, not fast — a
+    persistent-session optimization is a reasonable later improvement, not a
+    v0.2 requirement.
+    """
+
+    def sync_fn(**kwargs):
+        return asyncio.run(async_tool.ainvoke(kwargs))
+
+    return StructuredTool.from_function(
+        func=sync_fn,
+        coroutine=async_tool.coroutine,
+        name=async_tool.name,
+        description=async_tool.description,
+        args_schema=async_tool.args_schema,
+    )
+
+
+def _resolve_mcp_binding(binding: ToolBinding) -> list[BaseTool]:
+    if binding.url is not None:
+        raise NotImplementedError(
+            f"mcp binding {binding.name!r} sets 'url' — HTTP/SSE MCP transport "
+            "is not wired up yet, only stdio (command + args). See PROJECT.md §3."
+        )
+    if binding.command is None:
+        raise ValueError(f"mcp binding {binding.name!r} needs 'command' (stdio transport)")
+
+    async def fetch() -> list[BaseTool]:
+        client = MultiServerMCPClient(
+            {
+                binding.name: {
+                    "transport": "stdio",
+                    "command": binding.command,
+                    "args": binding.args,
+                }
+            }
+        )
+        return await client.get_tools()
+
+    tools = asyncio.run(fetch())
+    return [_bridge_to_sync(t) for t in tools]
 
 
 class ToolRegistry:
@@ -26,16 +83,21 @@ class ToolRegistry:
         self._native[tool.name] = tool
 
     def resolve(self, refs: list[ToolRef]) -> list[BaseTool]:
-        return [self._resolve_one(ref) for ref in refs]
+        resolved: list[BaseTool] = []
+        for ref in refs:
+            resolved.extend(self._resolve_one(ref))
+        return resolved
 
-    def _resolve_one(self, ref: ToolRef) -> BaseTool:
+    def _resolve_one(self, ref: ToolRef) -> list[BaseTool]:
         if isinstance(ref, ToolBinding):
+            if ref.type == "mcp":
+                return _resolve_mcp_binding(ref)
             raise NotImplementedError(
                 f"tool binding type={ref.type!r} (name={ref.name!r}) is not wired "
                 f"up until {_BINDING_MILESTONE[ref.type]} — see PROJECT.md §3"
             )
         try:
-            return self._native[ref]
+            return [self._native[ref]]
         except KeyError:
             raise KeyError(
                 f"no native tool registered under name {ref!r}; register it with "
