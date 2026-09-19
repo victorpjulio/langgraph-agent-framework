@@ -21,6 +21,7 @@ Provider = Literal["anthropic", "openai", "google", "bedrock", "ollama"]
 class ModelConfig(BaseModel):
     provider: Provider
     model: str
+    kwargs: dict[str, Any] = Field(default_factory=dict)
 
 
 class ToolBinding(BaseModel):

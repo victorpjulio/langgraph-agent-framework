@@ -9,6 +9,7 @@ dependencies = [
     # on 2026-09-19 — bump deliberately, one version at a time, not by widening back
     # to a range.
     "langgraph==1.2.11",
+    "langchain==1.4.2",
     "langchain-core==1.6.3",
     "langchain-anthropic==1.7.2",
     "pydantic==2.13.5",
