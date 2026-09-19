@@ -15,7 +15,13 @@ from typing import Any, Literal, Union
 import yaml
 from pydantic import BaseModel, Field
 
-Provider = Literal["anthropic", "openai", "google", "bedrock", "ollama"]
+# Values match init_chat_model's real provider-dispatch keys exactly (confirmed
+# against langchain.chat_models.base._BUILTIN_PROVIDERS) — "google" was in an
+# earlier draft of this literal and is NOT a real key; Google's two integrations
+# are "google_genai" (Gemini Developer API, a plain API key) and "google_vertexai"
+# (GCP project + Application Default Credentials). Only the former is wired up
+# (§4) — the latter isn't in this Literal yet because nothing resolves it.
+Provider = Literal["anthropic", "openai", "google_genai", "bedrock", "ollama"]
 
 
 class ModelConfig(BaseModel):

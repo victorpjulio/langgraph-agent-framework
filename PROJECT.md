@@ -31,7 +31,7 @@ nothing SRE-specific belongs in the core.
 YAML agent/tool definitions with `extends`-based inheritance and environment profiles
 (dev/staging/prod), same ergonomics as the original. Each agent config declares:
 - `model` / `fallback_model` — any LangChain-supported provider+model id, not a Claude
-  model string (`provider: anthropic|openai|google|bedrock|ollama`, `model: <id>`).
+  model string (`provider: anthropic|openai|google_genai|bedrock|ollama`, `model: <id>`).
 - `tools` — named tool bindings (see §3).
 - `graph` — either a named built-in topology (`single`, `supervisor`, `pipeline`) or a
   reference to a custom graph builder function for advanced cases.
@@ -95,13 +95,13 @@ its own reasoning (query rewriting, curation, re-ranking) where a raw store or
 retriever call can't. See §13's "remote agent" deployment shape and the `ops-triage`
 example in the Decisions section.
 
-### 4. Model provider layer — **built: `anthropic`, `ollama`, `openai`; fallback chaining real**
+### 4. Model provider layer — **built: `anthropic`, `ollama`, `openai`, `google_genai`; fallback chaining real**
 
 Thin adapter over LangChain's `init_chat_model` so config only ever needs `provider` +
 `model` + optional per-provider kwargs (temperature, max_tokens, region for Bedrock,
 etc.). `resolve_agent_model(config, tools)` assembles the full runnable an agent node
 calls: primary model, tools bound, fallback model (also tools-bound) chained via
-`.with_fallbacks()` if configured. `google`/`bedrock` remain open.
+`.with_fallbacks()` if configured. `google_vertexai`/`bedrock` remain open.
 
 ⚠️ **Tools must bind *before* `.with_fallbacks()` wraps, never after — confirmed by
 hand, not assumed.** `RunnableWithFallbacks.bind_tools` proxies to the wrapped runnable
@@ -116,7 +116,9 @@ before any invocation. So a misconfigured `openai` fallback fails at graph-compi
 time, not at the moment the primary actually fails and the fallback would be needed.
 Worth knowing before assuming "no error at startup" means a fallback is wired
 correctly — it doesn't confirm the *primary* path, only that the fallback object could
-be constructed.
+be constructed. `ChatGoogleGenerativeAI` (`google_genai`) is in the same eager-
+validation camp — confirmed by hand: a `pydantic.ValidationError` immediately with no
+key set, same class of gotcha as `ChatOpenAI`.
 
 ⚠️ **`fallback_model` assumes a comparable capability tier, not identical behavior.**
 `bind_tools()` normalizes per-provider tool schemas, but parallel-tool-calls and
@@ -288,6 +290,102 @@ re-ranking a query before retrieving — where a plain MCP tool or Store call is
 passthrough. Default to native tools for both in v0; the `ops-triage` example below is
 the case for going remote once there's more than one consumer.
 
+### 14. Dynamic model routing — pick a provider based on task criteria, not fixed config
+
+Distinct from two things already built, worth stating plainly since it's easy to
+conflate with either:
+
+- **Not fallback (§4).** Fallback is *reactive to failure* — it only fires once the
+  primary provider's call actually errors. This is *proactive* — picking a provider
+  before any call happens, based on what the task looks like.
+- **Not the `supervisor` topology (§2, v0.3).** Supervisor routes between **worker
+  agents/nodes**, each with its own fixed model in its own config. This routes between
+  **providers for one agent's own model call**. Routing-between-agents and routing-
+  between-providers are orthogonal — landing them in the same milestone (below) is for
+  scheduling convenience only, not because they're related; conflating them the way
+  "family" and "group" got conflated elsewhere is exactly the mistake to avoid here.
+
+**Granularity: per model-call, not per graph-compile.** `compile_agent_graph` runs
+once; `call_model(state)` runs every time the agent node is visited. Routing has to
+live inside `call_model`, not in the one-time setup before it, because only there does
+the router have real conversation content (`state["messages"]`) to route on — at
+compile time there's no task yet to evaluate criteria against. This means tool binding
+also has to move from a one-time `bound_model = model.bind_tools(tools)` to happening
+fresh inside `call_model` when a router is configured — `bind_tools` is cheap and pure,
+so this is a performance non-issue, but it's a real structural change to how
+`graph_compiler.py` builds the node closure.
+
+**Four criteria, decided on discussion, each mapped to something mechanically
+computable — no LLM classifier call needed for v0:**
+
+| Criterion | How it's evaluated, without calling a model |
+|---|---|
+| Context window & input size | Estimate `state["messages"]`'s size (character count / 4 as a rough token proxy — not exact tokenization, which is provider-specific and out of scope) against each candidate's declared `context_window`. **Hard filter**: a candidate whose window can't fit the input is never chosen, not just deprioritized. |
+| Specialist tool availability | If the agent has tools bound, a candidate must declare `supports_tools: true` to be eligible at all. **Hard filter**, not a preference — this is directly informed by this session's own finding that a bad tool-caller (`llama3.2:1b`) isn't "worse but usable," it's actively wrong. |
+| Task complexity & capability | Each candidate declares `handles: [tags]`; score by how many tags match a lightweight keyword scan of the latest human message. **Soft rank** among whatever survives the hard filters above — this is the one criterion closest to "content-aware," and keyword-matching is the honest limit of what's inferable without an LLM call. |
+| Speed & latency needs | Each candidate declares a `speed_tier` (`fast`/`medium`/`slow`) as a static property, not inferred per-message — latency preference isn't really something you read out of message text. **Tiebreaker** after capability-tag scoring: among equally-good matches, prefer the faster tier. |
+
+**Config shape, matching this project's own established pattern of "declarative
+built-ins, code escape hatch"** (the same shape `graph:` already uses for topologies):
+
+```yaml
+model_router:
+  strategy: criteria   # or: custom
+  candidates:
+    - provider: ollama
+      model: qwen3.8
+      context_window: 32000
+      speed_tier: fast
+      supports_tools: true
+      handles: [simple, summarize, translate]
+    - provider: google_genai
+      model: gemini-2.0-flash
+      context_window: 1000000
+      speed_tier: fast
+      supports_tools: true
+      handles: [long-context, summarize]
+    - provider: anthropic
+      model: claude-sonnet-4-6
+      context_window: 200000
+      speed_tier: medium
+      supports_tools: true
+      handles: [complex, code, debug, refactor]
+      default: true        # exactly one candidate must set this
+```
+
+Algorithm, in order — deterministic and declarative, no model call before the real one:
+1. **Filter**: drop any candidate whose `context_window` can't fit the estimated input
+   size, and (if the agent has tools) any candidate with `supports_tools: false`.
+2. **Rank** survivors by `handles`-tag match count against the latest human message.
+3. **Tiebreak** by `speed_tier` (fast > medium > slow).
+4. If *no* candidate survives step 1 (input too large for everything, or no tool-capable
+   candidate exists), raise a clear error naming which constraint failed — never
+   silently pick something that will truncate or break, consistent with this project's
+   "raise loudly, don't degrade quietly" pattern (§4's `NotImplementedError`s, §3's MCP
+   binding errors). The `default: true` candidate is the tiebreak-of-last-resort *among
+   filter survivors*, not an override of the hard filters.
+
+- **`strategy: criteria`** (the only built-in for v0) — the four-criteria pipeline
+  above. No classifier model, no extra latency, no new dependency — fully declarative,
+  consistent with Decision 2's reasoning for why `single`/`supervisor`/`pipeline` stay
+  conditional-edge-driven instead of code.
+- **`strategy: custom`** + `custom_router: <dotted path to a function
+  (list[BaseMessage]) -> ModelConfig>` — the escape hatch, mirroring §2's custom
+  graph-builder reference exactly. This is where an LLM-based classifier router
+  belongs (real semantic task classification, not keyword-tag matching) — deliberately
+  **not** a v0 built-in, since it means a whole extra model call before the real one on
+  every turn. Real value, real added cost/latency; buildable later without needing a
+  built-in for it now.
+- **Mutually exclusive with `model`/`fallback_model`.** One agent, one model-selection
+  strategy — config validation should reject setting both `model_router` and `model` on
+  the same agent, rather than defining a precedence rule between two overlapping
+  mechanisms.
+
+**Lives in a new `framework/model_router.py`, not folded into `model_provider.py`** —
+"decide which model to use based on content" and "resolve one already-decided model"
+are different concerns, the same reason `tool_registry.py` is separate from
+`model_provider.py` rather than merged into it.
+
 ## Engineering conventions
 
 - **Pin exact versions for `langgraph` and `langchain-core`** (`==`, not `>=`) rather
@@ -300,8 +398,8 @@ the case for going remote once there's more than one consumer.
 | Phase | Deliverable |
 |---|---|
 | v0.1 ✅ | Config schema + single-agent ReAct graph + CLI `run`, one model provider (Anthropic, since that's the known-good baseline), config/graph-compiler unit tests (§11) using a fake chat model — done, including `research-lookup` running end to end |
-| v0.2 ✅ | Multi-provider model layer, tool registry (MCP + native tools), fallback models — `ollama`, `openai`, real `.with_fallbacks()` chaining, and MCP tools over stdio (§3) all done; `google`/`bedrock` and MCP HTTP/SSE transport still open |
-| v0.3 | Supervisor/subgraph composition (multi-agent), checkpointer persistence |
+| v0.2 ✅ | Multi-provider model layer, tool registry (MCP + native tools), fallback models — `ollama`, `openai`, `google_genai`, real `.with_fallbacks()` chaining, and MCP tools over stdio (§3) all done; `google_vertexai`/`bedrock` and MCP HTTP/SSE transport still open |
+| v0.3 | Supervisor/subgraph composition (multi-agent), checkpointer persistence; dynamic model routing (§14) — paired here for scheduling only, not because the two are related |
 | v0.4 | Corpus: inlined skill tiers + `SkillRegistry`/`load_skill` lazy tool, guidebooks + retriever-node fallback; Memory & RAG (§13): `knowledge_bases:` retriever tool, opt-in long-term memory via LangGraph `Store` |
 | v0.5 | `serve` + streaming API, human-in-the-loop approval gates, A2A client (`type: a2a` tool binding) + `ops-triage` complex example (Decision 4) |
 | v0.6 | Auth plugin interface, LangSmith/OTel observability, docs + example agents |

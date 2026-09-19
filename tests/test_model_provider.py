@@ -57,9 +57,24 @@ def test_resolves_openai_model():
     assert model.model_name == "gpt-4o-mini"
 
 
+def test_resolves_google_genai_model():
+    # ChatGoogleGenerativeAI validates credentials eagerly at construction,
+    # same class as ChatOpenAI (confirmed by hand) — a dummy key is required
+    # just to build the object.
+    model = resolve_model(
+        ModelConfig(
+            provider="google_genai",
+            model="gemini-2.0-flash",
+            kwargs={"api_key": "test-key"},
+        )
+    )
+    assert isinstance(model, BaseChatModel)
+    assert model.model == "gemini-2.0-flash"
+
+
 def test_unsupported_provider_raises_not_implemented():
     with pytest.raises(NotImplementedError, match="v0.2"):
-        resolve_model(ModelConfig(provider="google", model="gemini-1.5"))
+        resolve_model(ModelConfig(provider="bedrock", model="anthropic.claude-3-5"))
 
 
 def test_resolve_agent_model_with_no_fallback():
