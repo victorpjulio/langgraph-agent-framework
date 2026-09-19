@@ -464,6 +464,102 @@ Algorithm, in order — deterministic and declarative, no model call before the 
 are different concerns, the same reason `tool_registry.py` is separate from
 `model_provider.py` rather than merged into it.
 
+### 15. Resource authorization — identity propagation + a pluggable `Authorizer`
+
+Prompted by a real system's shape (Apple-internal, referred to here only generically —
+nothing in this section is specific to it beyond the interface it informed): a
+service-per-resource authorization model where every call carries an end-user
+identity, and a decision combines a **role check** (does this subject hold a role on
+this resource satisfying the requested action, directly or via group membership) with
+a separate **ownership/topology check** owned by a different system entirely. The
+framework only needs to model the *shape* of that interaction, never the specifics —
+same relationship as §4 to Anthropic/OpenAI/etc.
+
+**Two things to build, not one — they were originally conflated as "add OPA support"
+and aren't the same problem:**
+
+1. **Identity has nowhere to live today, and `AgentState` (§5) is the wrong place for
+   it.** Confirmed by hand: `graph.invoke(input, config={"configurable": {...}})`
+   delivers `configurable` to any node function accepting a `config: RunnableConfig`
+   parameter, and — critically — `configurable` is **not** part of checkpointed state.
+   That's exactly right for identity: "who is running this turn" is a property of the
+   invocation, not conversation content, and it shouldn't get persisted into a
+   checkpoint alongside `messages` or be replayable/resumable as if it were history.
+   So identity is threaded via `config={"configurable": {"identity": ...}}` at
+   `run_agent()`/CLI invocation time, read by an `authorize` node (below) via its
+   `config` parameter — not a new `AgentState` field.
+2. **A pluggable `Authorizer` interface, called per-tool, not per-agent.** Only tools
+   that declare an authorization requirement get checked; a generic tool like
+   `web_fetch` has no "resource" concept and is never gated. This mirrors the real
+   system's own client shape almost exactly — its `authorize()` call takes flat
+   `resource_type` + `resource_id` + `action` parameters and builds the full
+   `{subject, resource, action}` triple internally — so the framework-side interface
+   is deliberately just as flat, and deliberately **binary** (`allow: bool`, no
+   third "needs approval" state) — the real policy this was informed by returns
+   exactly that, no more: `allow` plus a debug `context` object, nothing tri-state.
+   An earlier sketch of this section speculated a `needs_approval` outcome tying into
+   §6's `interrupt()`; the real system doesn't have that shape at the policy layer
+   (application-level sharing/approval is a separate workflow, one level up, not part
+   of the authorization check itself), so this design doesn't invent one either:
+
+```python
+class AuthorizationDecision(BaseModel):
+    allow: bool
+    reason: str | None = None
+
+class Authorizer(Protocol):
+    def check(
+        self, identity: Identity, resource_type: str, resource_id: str, action: str
+    ) -> AuthorizationDecision: ...
+
+class Identity(BaseModel):
+    subject: str                       # opaque to the framework — an OMA-style
+                                        # adapter would pass this straight through
+                                        # as its own `subject` field, unmodified
+    claims: dict[str, Any] = {}        # anything else an Authorizer needs; the
+                                        # framework never reads this itself
+```
+
+**Config shape** — authorization metadata lives on the tool binding, not the agent:
+
+```yaml
+authorizer: myproject.auth:oma_authorizer   # dotted ref, agent-level, optional
+tools:
+  - name: read_notebook
+    authorization:
+      resource_type: notebook
+      action: viewer            # owner|editor|executor|viewer — a role-hierarchy
+                                 # check, not an arbitrary verb; deliberately
+                                 # matching the real system's own action vocabulary
+                                 # rather than inventing a parallel one
+      resource_id_from: notebook_id   # which tool-call arg supplies the resource id
+  - name: web_fetch    # no `authorization:` block -> never checked
+```
+
+**Where the check happens, structurally:** a new `authorize` node inserted between
+`agent` and `tools` — only when at least one bound tool declares `authorization:`, so
+agents with no protected tools get the exact same graph shape as today. For each
+pending tool call in the latest AI message: no `authorization:` config → pass through
+unchanged; otherwise extract `resource_id` via `resource_id_from`, call
+`Authorizer.check(identity, resource_type, action, resource_id)`, and on denial,
+**don't call the real tool at all** — synthesize a `ToolMessage` saying access was
+denied so the agent can react (apologize, try something else) without the real tool
+ever executing. This keeps the check a hard gate, not an advisory one, the same
+"raise/deny loudly, don't degrade quietly" posture as everything else unbuilt-but-
+guarded in this codebase.
+
+⚠️ **Real cross-milestone dependency, same shape as §14's tie to §13's `Store`:**
+identity needs to reach a remote agent across a `type: a2a` tool call (§3/§8, v0.5) —
+that's a wire-format concern (a header or field carrying `Identity`) that doesn't
+exist yet because A2A itself isn't built yet. This section can't fully close until
+§8's A2A client does.
+
+**Open, deliberately unresolved here:** how a *native* tool reference (currently a
+bare string in `tools:`) attaches an `authorization:` block without inventing a
+fourth `ToolRef` shape — likely `ToolBinding` grows a `type: native` variant reusing
+its existing `name` field, but that's a real schema decision for whoever implements
+this, not settled by this sketch.
+
 ## Engineering conventions
 
 - **Pin exact versions for `langgraph` and `langchain-core`** (`==`, not `>=`) rather
@@ -480,7 +576,7 @@ are different concerns, the same reason `tool_registry.py` is separate from
 | v0.3 | Supervisor/subgraph composition (multi-agent), checkpointer persistence; dynamic model routing (§14) — paired here for scheduling only, not because the two are related |
 | v0.4 | Corpus: inlined skill tiers + `SkillRegistry`/`load_skill` lazy tool, guidebooks + retriever-node fallback; Memory & RAG (§13): `knowledge_bases:` retriever tool, opt-in long-term memory via LangGraph `Store` |
 | v0.5 | `serve` + streaming API, human-in-the-loop approval gates, A2A client (`type: a2a` tool binding) + `ops-triage` complex example (Decision 4) |
-| v0.6 | Auth plugin interface, LangSmith/OTel observability, docs + example agents |
+| v0.6 | Auth plugin interface, LangSmith/OTel observability, docs + example agents; resource authorization (§15) — identity-in-config + pluggable `Authorizer` + `authorize` node, paired here with the auth plugin work since both are about who's allowed to do what, though §15's A2A-identity-propagation sub-piece needs v0.5's A2A client to exist first |
 
 ## Decisions
 
