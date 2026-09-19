@@ -74,3 +74,11 @@ def test_unsupported_graph_type_raises_not_implemented():
     config.graph = "supervisor"
     with pytest.raises(NotImplementedError, match="v0.3"):
         compile_agent_graph(config, ToolRegistry(), model=GenericFakeChatModel(messages=iter([])))
+
+
+def test_configured_fallback_model_raises_when_resolving_for_real():
+    config = _config(tools=[])
+    config.fallback_model = ModelConfig(provider="openai", model="gpt-4o-mini")
+    with pytest.raises(NotImplementedError, match="fallback_model"):
+        compile_agent_graph(config, ToolRegistry())  # no model override -> real resolution path
+

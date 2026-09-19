@@ -20,7 +20,7 @@ from langchain_core.language_models.chat_models import BaseChatModel
 from typing_extensions import TypedDict
 
 from framework.config_schema import AgentConfig
-from framework.model_provider import resolve_model
+from framework.model_provider import resolve_agent_model
 from framework.tool_registry import ToolRegistry
 
 _SUPPORTED_GRAPHS = {"single"}
@@ -49,7 +49,7 @@ def compile_agent_graph(
             "graph-builder references land in v0.3+)"
         )
 
-    model = model or resolve_model(config.model)
+    model = model or resolve_agent_model(config)
     tools = tool_registry.resolve(config.tools)
     bound_model = model.bind_tools(tools) if tools else model
 
