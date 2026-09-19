@@ -1,0 +1,76 @@
+import pytest
+from langchain_core.language_models.fake_chat_models import GenericFakeChatModel
+from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
+from langchain_core.tools import tool
+
+from framework.config_schema import AgentConfig, ModelConfig
+from framework.graph_compiler import compile_agent_graph
+from framework.tool_registry import ToolRegistry
+
+
+@tool
+def word_count(text: str) -> int:
+    """Count words in text."""
+    return len(text.split())
+
+
+class FakeToolCallingChatModel(GenericFakeChatModel):
+    """GenericFakeChatModel's `bind_tools` raises NotImplementedError (the base
+    class's default) — this override makes it a no-op so canned tool-call
+    messages can be replayed without a real provider validating the schema."""
+
+    def bind_tools(self, tools, *, tool_choice=None, **kwargs):
+        return self
+
+
+def _config(tools: list[str]) -> AgentConfig:
+    return AgentConfig(
+        name="test-agent",
+        model=ModelConfig(provider="anthropic", model="claude-sonnet-4-6"),
+        tools=tools,
+    )
+
+
+def _registry() -> ToolRegistry:
+    registry = ToolRegistry()
+    registry.register(word_count)
+    return registry
+
+
+def test_single_topology_no_tools_goes_straight_to_end():
+    fake_model = GenericFakeChatModel(messages=iter([AIMessage(content="hi there")]))
+    graph = compile_agent_graph(_config(tools=[]), ToolRegistry(), model=fake_model)
+
+    result = graph.invoke({"messages": [HumanMessage("hello")], "scratch": {}})
+
+    assert result["messages"][-1].content == "hi there"
+
+
+def test_single_topology_loops_through_tool_call_then_ends():
+    tool_call_msg = AIMessage(
+        content="",
+        tool_calls=[{"name": "word_count", "args": {"text": "hello world"}, "id": "1"}],
+    )
+    final_msg = AIMessage(content="there are 2 words")
+    fake_model = FakeToolCallingChatModel(messages=iter([tool_call_msg, final_msg]))
+
+    graph = compile_agent_graph(
+        _config(tools=["word_count"]), _registry(), model=fake_model
+    )
+    result = graph.invoke(
+        {"messages": [HumanMessage("count: hello world")], "scratch": {}}
+    )
+
+    messages = result["messages"]
+    tool_messages = [m for m in messages if isinstance(m, ToolMessage)]
+    assert len(tool_messages) == 1
+    assert tool_messages[0].content == "2"
+    assert messages[-1].content == "there are 2 words"
+    assert not messages[-1].tool_calls
+
+
+def test_unsupported_graph_type_raises_not_implemented():
+    config = _config(tools=[])
+    config.graph = "supervisor"
+    with pytest.raises(NotImplementedError, match="v0.3"):
+        compile_agent_graph(config, ToolRegistry(), model=GenericFakeChatModel(messages=iter([])))
