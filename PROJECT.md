@@ -77,11 +77,28 @@ its own reasoning (query rewriting, curation, re-ranking) where a raw store or
 retriever call can't. See §13's "remote agent" deployment shape and the `ops-triage`
 example in the Decisions section.
 
-### 4. Model provider layer
-Thin adapter over LangChain's `init_chat_model` (or direct provider classes) so config
-only ever needs `provider` + `model` + optional per-provider kwargs (temperature,
-max_tokens, region for Bedrock, etc.). Fallback-model chains use LangChain's
-`.with_fallbacks()`.
+### 4. Model provider layer — **built: `anthropic`, `ollama`, `openai`; fallback chaining real**
+
+Thin adapter over LangChain's `init_chat_model` so config only ever needs `provider` +
+`model` + optional per-provider kwargs (temperature, max_tokens, region for Bedrock,
+etc.). `resolve_agent_model(config, tools)` assembles the full runnable an agent node
+calls: primary model, tools bound, fallback model (also tools-bound) chained via
+`.with_fallbacks()` if configured. `google`/`bedrock` remain open.
+
+⚠️ **Tools must bind *before* `.with_fallbacks()` wraps, never after — confirmed by
+hand, not assumed.** `RunnableWithFallbacks.bind_tools` proxies to the wrapped runnable
+via a `typing.get_type_hints` introspection that raises a bare `NameError`
+(`BaseTool` unresolved) under this stack's langchain-core/Python 3.14 combination.
+Binding first, then wrapping, sidesteps it entirely rather than working around it.
+
+⚠️ **`ChatOpenAI` validates credentials eagerly at construction; `ChatAnthropic`/
+`ChatOllama` don't.** Building a `ChatOpenAI` with no `OPENAI_API_KEY` and no explicit
+`api_key` kwarg raises `openai.OpenAIError` immediately — before `.with_fallbacks()`,
+before any invocation. So a misconfigured `openai` fallback fails at graph-compile
+time, not at the moment the primary actually fails and the fallback would be needed.
+Worth knowing before assuming "no error at startup" means a fallback is wired
+correctly — it doesn't confirm the *primary* path, only that the fallback object could
+be constructed.
 
 ⚠️ **`fallback_model` assumes a comparable capability tier, not identical behavior.**
 `bind_tools()` normalizes per-provider tool schemas, but parallel-tool-calls and
@@ -265,7 +282,7 @@ the case for going remote once there's more than one consumer.
 | Phase | Deliverable |
 |---|---|
 | v0.1 ✅ | Config schema + single-agent ReAct graph + CLI `run`, one model provider (Anthropic, since that's the known-good baseline), config/graph-compiler unit tests (§11) using a fake chat model — done, including `research-lookup` running end to end |
-| v0.2 | Multi-provider model layer, tool registry (MCP + native tools), fallback models — `ollama` landed early (see `local-echo` example below); `openai`/`google`/`bedrock` + fallback chaining still open |
+| v0.2 | Multi-provider model layer, tool registry (MCP + native tools), fallback models — `ollama`, `openai`, and real `.with_fallbacks()` chaining done (§4); MCP tools and `google`/`bedrock` still open |
 | v0.3 | Supervisor/subgraph composition (multi-agent), checkpointer persistence |
 | v0.4 | Corpus: inlined skill tiers + `SkillRegistry`/`load_skill` lazy tool, guidebooks + retriever-node fallback; Memory & RAG (§13): `knowledge_bases:` retriever tool, opt-in long-term memory via LangGraph `Store` |
 | v0.5 | `serve` + streaming API, human-in-the-loop approval gates, A2A client (`type: a2a` tool binding) + `ops-triage` complex example (Decision 4) |
@@ -338,6 +355,9 @@ name: research-lookup
 model:
   provider: anthropic
   model: claude-sonnet-4-6
+fallback_model:
+  provider: ollama       # a real, key-free fallback — the local-echo model,
+  model: llama3.2:1b     # already pulled, reused here instead of a second copy
 graph: single          # built-in ReAct topology, conditional-edge router
 tools:
   - web_fetch           # fetches a URL and returns stripped/truncated text —
@@ -348,13 +368,14 @@ skills:
     - citation_style    # examples/agents/research-lookup/skills/citation_style.md
 ```
 
-Built exactly as sketched, with two changes made while wiring it for real:
+Built exactly as sketched, with changes made while wiring it for real:
 
-- **`fallback_model` is omitted, not just unused.** §4's fix (resolving the silent
-  no-op) means `resolve_agent_model()` now raises `NotImplementedError` if it's set —
-  correct behavior, but it means a config meant to actually *run* in v0.1 can't
-  include the field it was originally drafted with. It comes back once v0.2 wires
-  fallback chaining for real.
+- **`fallback_model` was dropped, then added back once real.** §4's fix (resolving the
+  silent no-op) meant `resolve_agent_model()` raised `NotImplementedError` if it was
+  set, so it couldn't ship in a v0.1 config meant to actually run. Once v0.2 wired real
+  `.with_fallbacks()` chaining, it went back in — using `ollama`/`llama3.2:1b` rather
+  than a second paid provider, since a fallback that costs nothing to actually exercise
+  is worth more here than a second cloud provider would be.
 - **Tool loading needed a real fix, not just a registration call.** Agent directory
   names aren't required to be valid Python identifiers — `research-lookup` isn't —
   so `--tools-module`'s dotted `importlib.import_module` path can't reach it. §7's
@@ -369,6 +390,23 @@ handling, an integration test running the real config + real `tools.py` through
 no real network), and a real CLI subprocess run that fails at exactly the expected
 point (a missing `ANTHROPIC_API_KEY` at the real Anthropic call), not a bug in the
 framework code.
+
+**The `fallback_model` addition got a fourth, dual-real-provider verification** —
+`resolve_agent_model()` called directly with no `ANTHROPIC_API_KEY` set: the primary
+call genuinely failed, `.with_fallbacks()` caught it, and `llama3.2:1b` answered for
+real ("2 + 2 equals 4."). This is the strongest verification in the repo so far —
+two real providers, no mocks, no fakes, the actual `.with_fallbacks()` mechanics.
+
+⚠️ **Running the same fallback through the CLI with `web_fetch` in play surfaced a
+real, separate finding, not a framework bug:** `llama3.2:1b` calls `web_fetch`
+persistently — even for "what is 2+2, don't use tools" — and sometimes with a
+malformed URL (`httpx.UnsupportedProtocol`), or a URL blocked by this machine's egress
+proxy (`httpx.ProxyError: 403`). A 1B-parameter local model is simply an unreliable
+tool-caller. Isolating the fallback mechanism itself (no tools bound, called directly)
+proved it works; running the full `research-lookup` example live end-to-end is honestly
+gated on the fallback model's own tool-calling competence, not on anything this
+framework controls. Worth knowing before picking a "free/local" fallback model for an
+agent that has tools — small models trade capability for cost in exactly this way.
 
 ### Example: `examples/agents/local-echo/config.yaml` — **built, proves local-model support**
 

@@ -1,8 +1,26 @@
 import pytest
 from langchain_core.language_models.chat_models import BaseChatModel
+from langchain_core.language_models.fake_chat_models import GenericFakeChatModel
+from langchain_core.messages import AIMessage, HumanMessage
+from langchain_core.tools import tool
 
 from framework.config_schema import AgentConfig, ModelConfig
 from framework.model_provider import resolve_agent_model, resolve_model
+
+
+class FakeToolCallingChatModel(GenericFakeChatModel):
+    """See tests/test_graph_compiler.py for why this override is needed:
+    GenericFakeChatModel.bind_tools raises NotImplementedError (the base
+    class's default)."""
+
+    def bind_tools(self, tools, *, tool_choice=None, **kwargs):
+        return self
+
+
+@tool
+def noop(text: str) -> str:
+    """No-op tool."""
+    return text
 
 
 def test_resolves_anthropic_model():
@@ -26,9 +44,22 @@ def test_resolves_ollama_model():
     assert model.model == "llama3.2"
 
 
+def test_resolves_openai_model():
+    # ChatOpenAI validates credentials eagerly at construction, unlike
+    # ChatAnthropic/ChatOllama (confirmed by hand) — a dummy key is required
+    # just to build the object, real or not.
+    model = resolve_model(
+        ModelConfig(
+            provider="openai", model="gpt-4o-mini", kwargs={"api_key": "test-key"}
+        )
+    )
+    assert isinstance(model, BaseChatModel)
+    assert model.model_name == "gpt-4o-mini"
+
+
 def test_unsupported_provider_raises_not_implemented():
     with pytest.raises(NotImplementedError, match="v0.2"):
-        resolve_model(ModelConfig(provider="openai", model="gpt-4o-mini"))
+        resolve_model(ModelConfig(provider="google", model="gemini-1.5"))
 
 
 def test_resolve_agent_model_with_no_fallback():
@@ -39,12 +70,41 @@ def test_resolve_agent_model_with_no_fallback():
     assert isinstance(model, BaseChatModel)
 
 
-def test_resolve_agent_model_raises_on_configured_fallback():
+def test_resolve_agent_model_falls_back_when_primary_fails(monkeypatch):
+    primary = FakeToolCallingChatModel(messages=iter([]))  # empty -> raises on invoke
+    fallback = FakeToolCallingChatModel(messages=iter([AIMessage(content="fallback!")]))
+
+    def fake_resolve_model(model_config: ModelConfig):
+        return primary if model_config.provider == "anthropic" else fallback
+
+    monkeypatch.setattr("framework.model_provider.resolve_model", fake_resolve_model)
+
     config = AgentConfig(
         name="a",
         model=ModelConfig(provider="anthropic", model="claude-sonnet-4-6"),
         fallback_model=ModelConfig(provider="openai", model="gpt-4o-mini"),
     )
-    with pytest.raises(NotImplementedError, match="fallback_model"):
-        resolve_agent_model(config)
+    runnable = resolve_agent_model(config)
+    result = runnable.invoke([HumanMessage("hi")])
+    assert result.content == "fallback!"
 
+
+def test_resolve_agent_model_binds_tools_before_chaining_fallback(monkeypatch):
+    primary = FakeToolCallingChatModel(messages=iter([]))
+    fallback = FakeToolCallingChatModel(
+        messages=iter([AIMessage(content="fallback with tools")])
+    )
+
+    def fake_resolve_model(model_config: ModelConfig):
+        return primary if model_config.provider == "anthropic" else fallback
+
+    monkeypatch.setattr("framework.model_provider.resolve_model", fake_resolve_model)
+
+    config = AgentConfig(
+        name="a",
+        model=ModelConfig(provider="anthropic", model="claude-sonnet-4-6"),
+        fallback_model=ModelConfig(provider="openai", model="gpt-4o-mini"),
+    )
+    runnable = resolve_agent_model(config, tools=[noop])
+    result = runnable.invoke([HumanMessage("hi")])
+    assert result.content == "fallback with tools"

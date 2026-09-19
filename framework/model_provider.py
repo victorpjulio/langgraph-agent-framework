@@ -1,21 +1,26 @@
 """Model provider layer (§4): resolves an agent's model config into a bound
-LangChain chat model.
+LangChain chat model, and assembles the full runnable an agent node calls —
+primary model, tools bound, fallback model chained if configured.
 
 Built on `init_chat_model`, which already dispatches across providers generically —
 that's deliberate: providers are added to `_SUPPORTED_PROVIDERS` one at a time as their
-package dependency is added, not by rewriting this module. `anthropic` (v0.1) and
-`ollama` (added for local-model support) are wired up; `openai`/`google`/`bedrock` are
-still v0.2 scope.
+package dependency is added, not by rewriting this module. `anthropic` (v0.1),
+`ollama` (local-model support), and `openai` are wired up; `google`/`bedrock` are
+still open.
 """
 
 from __future__ import annotations
 
+from collections.abc import Sequence
+
 from langchain.chat_models import init_chat_model
 from langchain_core.language_models.chat_models import BaseChatModel
+from langchain_core.runnables import Runnable
+from langchain_core.tools import BaseTool
 
 from framework.config_schema import AgentConfig, ModelConfig
 
-_SUPPORTED_PROVIDERS = {"anthropic", "ollama"}
+_SUPPORTED_PROVIDERS = {"anthropic", "ollama", "openai"}
 
 
 def resolve_model(config: ModelConfig) -> BaseChatModel:
@@ -29,16 +34,27 @@ def resolve_model(config: ModelConfig) -> BaseChatModel:
     )
 
 
-def resolve_agent_model(config: AgentConfig) -> BaseChatModel:
-    """Resolves an agent's primary model. Raises loudly if `fallback_model` is
-    set, rather than silently ignoring it — fallback chaining via
-    `.with_fallbacks()` is v0.2 scope (§4), and a configured-but-inert fallback
-    is exactly the kind of gap this module's other checks are meant to surface,
-    not hide."""
-    if config.fallback_model is not None:
-        raise NotImplementedError(
-            "fallback_model is configured but fallback chaining is not wired up "
-            "until the v0.2 multi-provider model layer lands (PROJECT.md §4)"
-        )
-    return resolve_model(config.model)
+def resolve_agent_model(
+    config: AgentConfig, tools: Sequence[BaseTool] = ()
+) -> Runnable:
+    """Builds the runnable an agent node actually invokes.
+
+    Tools are bound to the primary and (if configured) the fallback model
+    *before* `.with_fallbacks()` wraps them — never the other order.
+    `RunnableWithFallbacks.bind_tools` proxies to the wrapped runnable via a
+    `typing.get_type_hints` introspection that raises a bare `NameError` under
+    this stack's langchain-core/Python combination — confirmed by hand, not
+    assumed — so binding tools has to happen before the wrapping, not after.
+    """
+    primary: Runnable = resolve_model(config.model)
+    if tools:
+        primary = primary.bind_tools(list(tools))
+
+    if config.fallback_model is None:
+        return primary
+
+    fallback: Runnable = resolve_model(config.fallback_model)
+    if tools:
+        fallback = fallback.bind_tools(list(tools))
+    return primary.with_fallbacks([fallback])
 

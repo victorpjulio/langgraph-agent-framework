@@ -49,9 +49,15 @@ def compile_agent_graph(
             "graph-builder references land in v0.3+)"
         )
 
-    model = model or resolve_agent_model(config)
     tools = tool_registry.resolve(config.tools)
-    bound_model = model.bind_tools(tools) if tools else model
+
+    if model is not None:
+        # test-injection seam: the caller supplied a model directly, so there's
+        # no fallback to chain — bind tools ourselves rather than going through
+        # resolve_agent_model, which needs the full AgentConfig.
+        bound_model = model.bind_tools(tools) if tools else model
+    else:
+        bound_model = resolve_agent_model(config, tools)
 
     def call_model(state: AgentState) -> dict[str, Any]:
         return {"messages": [bound_model.invoke(state["messages"])]}

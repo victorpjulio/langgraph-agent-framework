@@ -2,6 +2,9 @@ name: research-lookup
 model:
   provider: anthropic
   model: claude-sonnet-4-6
+fallback_model:
+  provider: ollama       # a real, key-free fallback — falls through to a local
+  model: llama3.2:1b     # model if Anthropic is unreachable or unauthenticated
 graph: single          # built-in ReAct topology, conditional-edge router (§2)
 tools:
   - web_fetch           # examples/agents/research-lookup/tools.py
@@ -11,7 +14,3 @@ skills:
                          # NOTE: parsed by config_schema (§1) but not yet loaded into
                          # the system prompt — the skill loader is §10/v0.4 scope.
 
-# fallback_model deliberately omitted: resolve_agent_model() (§4) raises
-# NotImplementedError if it's set, rather than silently no-op'ing it, until the
-# v0.2 multi-provider model layer lands. See PROJECT.md's "Decisions" note on
-# the fallback_model inconsistency fix.

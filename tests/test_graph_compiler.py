@@ -76,9 +76,19 @@ def test_unsupported_graph_type_raises_not_implemented():
         compile_agent_graph(config, ToolRegistry(), model=GenericFakeChatModel(messages=iter([])))
 
 
-def test_configured_fallback_model_raises_when_resolving_for_real():
+def test_configured_fallback_model_is_used_when_primary_fails(monkeypatch):
+    primary = FakeToolCallingChatModel(messages=iter([]))  # empty -> raises on invoke
+    fallback = FakeToolCallingChatModel(messages=iter([AIMessage(content="from fallback")]))
+
+    def fake_resolve_model(model_config):
+        return primary if model_config.provider == "anthropic" else fallback
+
+    monkeypatch.setattr("framework.model_provider.resolve_model", fake_resolve_model)
+
     config = _config(tools=[])
     config.fallback_model = ModelConfig(provider="openai", model="gpt-4o-mini")
-    with pytest.raises(NotImplementedError, match="fallback_model"):
-        compile_agent_graph(config, ToolRegistry())  # no model override -> real resolution path
+
+    graph = compile_agent_graph(config, ToolRegistry())  # no model override -> real resolution path
+    result = graph.invoke({"messages": [HumanMessage("hi")], "scratch": {}})
+    assert result["messages"][-1].content == "from fallback"
 
