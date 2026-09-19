@@ -103,6 +103,13 @@ etc.). `resolve_agent_model(config, tools)` assembles the full runnable an agent
 calls: primary model, tools bound, fallback model (also tools-bound) chained via
 `.with_fallbacks()` if configured. `google_vertexai`/`bedrock` remain open.
 
+📌 **Future hook for §14: fallback's try/except boundary is the natural place to feed
+a shared reliability tracker**, once §14's `ReliabilityTracker` exists — recording
+success/failure there requires no change to fallback's own behavior (it still always
+tries primary first, every time), it just also reports outcomes for the *router* to
+read before its own future calls. Not built yet; noted here so whoever touches
+`resolve_agent_model()` next knows this seam is expected.
+
 ⚠️ **Tools must bind *before* `.with_fallbacks()` wraps, never after — confirmed by
 hand, not assumed.** `RunnableWithFallbacks.bind_tools` proxies to the wrapped runnable
 via a `typing.get_type_hints` introspection that raises a bare `NameError`
@@ -297,7 +304,8 @@ conflate with either:
 
 - **Not fallback (§4).** Fallback is *reactive to failure* — it only fires once the
   primary provider's call actually errors. This is *proactive* — picking a provider
-  before any call happens, based on what the task looks like.
+  before any call happens, based on what the task looks like. They stay separate
+  mechanisms even where they share data — see the reliability tracker below.
 - **Not the `supervisor` topology (§2, v0.3).** Supervisor routes between **worker
   agents/nodes**, each with its own fixed model in its own config. This routes between
   **providers for one agent's own model call**. Routing-between-agents and routing-
@@ -315,8 +323,9 @@ fresh inside `call_model` when a router is configured — `bind_tools` is cheap 
 so this is a performance non-issue, but it's a real structural change to how
 `graph_compiler.py` builds the node closure.
 
-**Four criteria, decided on discussion, each mapped to something mechanically
-computable — no LLM classifier call needed for v0:**
+**Four *declared* criteria, decided on discussion, each mapped to something
+mechanically computable — no LLM classifier call needed for v0 — plus a fifth that's
+*empirical, not declared* (below):**
 
 | Criterion | How it's evaluated, without calling a model |
 |---|---|
@@ -324,6 +333,49 @@ computable — no LLM classifier call needed for v0:**
 | Specialist tool availability | If the agent has tools bound, a candidate must declare `supports_tools: true` to be eligible at all. **Hard filter**, not a preference — this is directly informed by this session's own finding that a bad tool-caller (`llama3.2:1b`) isn't "worse but usable," it's actively wrong. |
 | Task complexity & capability | Each candidate declares `handles: [tags]`; score by how many tags match a lightweight keyword scan of the latest human message. **Soft rank** among whatever survives the hard filters above — this is the one criterion closest to "content-aware," and keyword-matching is the honest limit of what's inferable without an LLM call. |
 | Speed & latency needs | Each candidate declares a `speed_tier` (`fast`/`medium`/`slow`) as a static property, not inferred per-message — latency preference isn't really something you read out of message text. **Tiebreaker** after capability-tag scoring: among equally-good matches, prefer the faster tier. |
+| Reliability | **Not declared in config at all** — a rolling, runtime-observed track record per candidate. See the shared tracker below; it's a filter stage of its own, not a fifth static field. |
+
+⚠️ **Reliability and "confidence" aren't the same kind of thing as the other four, and
+"confidence" specifically doesn't reduce to something computable without cost.** The
+first four are static properties someone declares in YAML. Reliability can only be
+known by observing actual outcomes over time — it's a track record, not a fact. A
+uniform, cross-provider "confidence" score doesn't exist to read: chat APIs don't
+expose calibrated confidence consistently (Anthropic doesn't surface log-probs the way
+OpenAI does, and log-probs are a poor correctness proxy even where available), and
+models are notoriously bad at calibrated self-reported confidence even when asked
+directly. Getting a real confidence signal means a self-assessment or grader call —
+the same cost/latency tradeoff already excluded from v0 as the `custom_router` escape
+hatch's job, not a built-in's. So this design folds "confidence" into reliability as
+one empirically-tracked metric, rather than building a second, weaker mechanism next
+to it.
+
+**A shared `ReliabilityTracker`, owned by neither fallback nor the router.** Per-
+candidate rolling outcome counts (in-memory for v0 — no cross-restart persistence yet;
+that's a natural fit for §13's `Store` once it exists, not a v0.3 blocker). Two
+mechanically-detectable signals feed it, deliberately excluding anything that would
+need a grader call:
+- **API/transport errors** — timeouts, auth failures, non-2xx responses.
+- **Tool-call schema validation failures** — a tool call whose args don't match the
+  tool's schema is a concrete, mechanically-detectable event, and it's the closest
+  computable proxy to what `llama3.2:1b` actually did wrong (it *didn't* error — it
+  produced a wrong-but-well-formed answer, which this can't catch; only a grader call
+  could, and that's explicitly out of scope).
+- **What it can't see, and shouldn't pretend to**: semantic correctness of a free-text
+  answer — the actual `research-lookup`/`mcp-demo` failure mode this session ("uvg"
+  instead of "uryyb") was well-formed and error-free. No mechanically-computable
+  signal catches that; only a grader call or human feedback would, and both are
+  out-of-band mechanisms, not something this tracker does.
+
+Who touches it:
+- **Fallback (§4) feeds it, unchanged.** The only place a success/failure outcome is
+  actually *observed* today is inside `.with_fallbacks()`'s try/except boundary in
+  `resolve_agent_model()` — that's already the natural recording point, so this adds
+  an observation hook there without changing fallback's own behavior at all. Fallback
+  still always tries primary first, every time; it just also reports what happened.
+- **The router (§14) reads it**, as a filter stage: a candidate whose rolling error
+  rate crosses a threshold is treated as temporarily ineligible (circuit-breaker
+  style — "open"), with periodic re-probing ("half-open") to check recovery, rather
+  than being permanently excluded or silently left in the rotation.
 
 **Config shape, matching this project's own established pattern of "declarative
 built-ins, code escape hatch"** (the same shape `graph:` already uses for topologies):
@@ -356,9 +408,13 @@ model_router:
 Algorithm, in order — deterministic and declarative, no model call before the real one:
 1. **Filter**: drop any candidate whose `context_window` can't fit the estimated input
    size, and (if the agent has tools) any candidate with `supports_tools: false`.
-2. **Rank** survivors by `handles`-tag match count against the latest human message.
-3. **Tiebreak** by `speed_tier` (fast > medium > slow).
-4. If *no* candidate survives step 1 (input too large for everything, or no tool-capable
+2. **Filter (reliability)**: drop any candidate the `ReliabilityTracker` currently
+   considers "open" (error rate over threshold), unless *every* candidate is open, in
+   which case fall through rather than leaving the agent with nothing — see the error
+   case in step 5.
+3. **Rank** survivors by `handles`-tag match count against the latest human message.
+4. **Tiebreak** by `speed_tier` (fast > medium > slow).
+5. If *no* candidate survives step 1 (input too large for everything, or no tool-capable
    candidate exists), raise a clear error naming which constraint failed — never
    silently pick something that will truncate or break, consistent with this project's
    "raise loudly, don't degrade quietly" pattern (§4's `NotImplementedError`s, §3's MCP
