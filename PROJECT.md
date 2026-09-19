@@ -264,7 +264,7 @@ the case for going remote once there's more than one consumer.
 
 | Phase | Deliverable |
 |---|---|
-| v0.1 | Config schema + single-agent ReAct graph + CLI `run`, one model provider (Anthropic, since that's the known-good baseline), config/graph-compiler unit tests (§11) using a fake chat model |
+| v0.1 ✅ | Config schema + single-agent ReAct graph + CLI `run`, one model provider (Anthropic, since that's the known-good baseline), config/graph-compiler unit tests (§11) using a fake chat model — done, including `research-lookup` running end to end |
 | v0.2 | Multi-provider model layer, tool registry (MCP + native tools), fallback models |
 | v0.3 | Supervisor/subgraph composition (multi-agent), checkpointer persistence |
 | v0.4 | Corpus: inlined skill tiers + `SkillRegistry`/`load_skill` lazy tool, guidebooks + retriever-node fallback; Memory & RAG (§13): `knowledge_bases:` retriever tool, opt-in long-term memory via LangGraph `Store` |
@@ -331,27 +331,44 @@ langgraph-agent-framework/
   pyproject.toml          # packages = ["framework"]; examples/ excluded from wheel
 ```
 
-### Example: `examples/agents/research-lookup/config.yaml`
+### Example: `examples/agents/research-lookup/config.yaml` — **built, v0.1 complete**
 
 ```yaml
 name: research-lookup
 model:
   provider: anthropic
   model: claude-sonnet-4-6
-fallback_model:
-  provider: openai
-  model: gpt-4o-mini
 graph: single          # built-in ReAct topology, conditional-edge router
 tools:
-  - web_search
+  - web_fetch           # fetches a URL and returns stripped/truncated text —
+                         # renamed from the originally-sketched web_search, since
+                         # a fetch tool needs no search-API key to be self-contained
 skills:
   agent:
     - citation_style    # examples/agents/research-lookup/skills/citation_style.md
 ```
 
-This is the smallest config that touches every open layer at once — model provider +
-fallback (§4), one tool binding (§3), one inlined agent-local skill (§10) — and should
-be the first thing the graph compiler is tested against once §1/§2 exist.
+Built exactly as sketched, with two changes made while wiring it for real:
+
+- **`fallback_model` is omitted, not just unused.** §4's fix (resolving the silent
+  no-op) means `resolve_agent_model()` now raises `NotImplementedError` if it's set —
+  correct behavior, but it means a config meant to actually *run* in v0.1 can't
+  include the field it was originally drafted with. It comes back once v0.2 wires
+  fallback chaining for real.
+- **Tool loading needed a real fix, not just a registration call.** Agent directory
+  names aren't required to be valid Python identifiers — `research-lookup` isn't —
+  so `--tools-module`'s dotted `importlib.import_module` path can't reach it. §7's
+  CLI now loads a colocated `<agent-dir>/tools.py` by file path
+  (`importlib.util.spec_from_file_location`) as the default, with `--tools-module`
+  kept as an explicit override for anyone shipping tools as a real installed
+  package instead.
+
+Verified three ways: unit tests for `web_fetch`'s HTML-stripping/truncation/error
+handling, an integration test running the real config + real `tools.py` through
+`run_agent()` with only `httpx.get` and the model faked (§11 — no real provider API,
+no real network), and a real CLI subprocess run that fails at exactly the expected
+point (a missing `ANTHROPIC_API_KEY` at the real Anthropic call), not a bug in the
+framework code.
 
 ### Example: `ops-triage` — the complex, `businessconnect`-shaped example (Decision 4)
 
