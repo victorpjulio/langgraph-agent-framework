@@ -389,14 +389,15 @@ this package supports, not something only example code uses), pinned via the sam
 resolve-then-pin discipline (`==1.1.0`, confirmed against live PyPI, not guessed).
 
 No tools needed — the point is proving the model-provider path, not exercising §3
-again. Verified two ways: a faked-model integration test (§11 — this pytest suite
-still never depends on a real provider or a locally-running server, Ollama included),
-and a real, unfaked CLI run against the actual Ollama server running on this machine
-(`localhost:11434`, confirmed serving via a plain `curl`) — which reached the real
-server and failed with a clean `ollama._types.ResponseError: model 'llama3.2:1b' not
-found (status code: 404)`, because no model has actually been pulled. Same shape as
-`research-lookup`'s missing-`ANTHROPIC_API_KEY` failure: the framework code is provably
-correct up to the exact boundary of a resource nobody's provisioned yet.
+again. Verified three ways: a faked-model integration test (§11 — this pytest suite
+still never depends on a real provider or a locally-running server, Ollama included);
+a real, unfaked CLI run against the actual Ollama server running on this machine
+(`localhost:11434`, confirmed serving via a plain `curl`) before the model was pulled —
+reached the real server and failed with a clean `ollama._types.ResponseError: model
+'llama3.2:1b' not found (status code: 404)`, the correct failure point for a resource
+nobody's provisioned yet, same shape as `research-lookup`'s missing-`ANTHROPIC_API_KEY`
+failure; and, after `ollama pull llama3.2:1b`, a fully live run producing a real
+generated reply — the path has no remaining gap between config and actual inference.
 
 Also confirmed as a second local-model path, requiring no code changes: `ModelConfig.
 kwargs` already passes through to `init_chat_model`, so `provider: openai` +
