@@ -19,7 +19,9 @@ uv sync --extra dev --extra examples
 # list agents under a directory of <name>/config.yaml subdirectories
 uv run python -m framework --agents-dir examples/agents list
 
-# run one (needs ANTHROPIC_API_KEY set — only the primary provider is supported today)
+# run one — needs a real credential for whichever provider(s) the agent's
+# config.yaml names; research-lookup's fallback_model is a local ollama model,
+# so it still answers even with no ANTHROPIC_API_KEY set, just from the fallback
 export ANTHROPIC_API_KEY=...
 uv run python -m framework --agents-dir examples/agents run research-lookup "what's on example.com?"
 

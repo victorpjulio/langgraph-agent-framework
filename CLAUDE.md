@@ -12,20 +12,25 @@ design reference (`claude-agent-framework`) and its parent repo use.
 `langchain-core`. The first attempt at those pins (written from general knowledge, not
 checked) guessed `langgraph==0.2.60` / `langchain-core==0.3.28` — both are now at major
 version `1.x`, and the guessed pins failed dependency resolution outright rather than
-just being stale. The procedure that actually works: add the dependency **unpinned**,
-run `uv sync`, read back what it resolved against live PyPI, *then* pin that exact
-version. Never write a version number into `pyproject.toml` you haven't seen `uv`
-actually resolve.
+just being stale. It happened again with `mcp`: `langchain-mcp-adapters` needs
+`mcp==1.30.0` (`FastMCP` still under `mcp.server.fastmcp`), while a standalone install
+of `mcp` resolves `2.2.0`, where `FastMCP` was renamed to `MCPServer`. Two unrelated
+packages, same lesson: resolve every dependency **in this project's actual
+environment**, never standalone and never from memory. The procedure that works: add
+the dependency **unpinned**, run `uv sync`, read back what it resolved, *then* pin
+that exact version. Never write a version number into `pyproject.toml` you haven't
+seen `uv` actually resolve here.
 
 ## An unbuilt feature raises, it never silently no-ops
 
 Every not-yet-implemented path in this codebase raises `NotImplementedError` naming the
-milestone that will add it: non-`anthropic` providers, non-`single` graph types,
-`mcp`/`a2a` tool bindings, a configured `fallback_model`. This was a deliberate fix, not
-the original design — `fallback_model` initially validated fine and was then silently
-never read by anything, which is worse than an error because it looks wired up. If you
-add a config field with no execution path yet, either wire a loud check where it's
-resolved, or don't add the field until you're building the thing that reads it.
+milestone that will add it: non-`single` graph types, `type: a2a` tool bindings, a
+configured `fallback_model` (until fallback chaining existed). This was a deliberate
+fix, not the original design — `fallback_model` initially validated fine and was then
+silently never read by anything, which is worse than an error because it looks wired
+up. If you add a config field with no execution path yet, either wire a loud check
+where it's resolved, or don't add the field until you're building the thing that reads
+it.
 
 ## Agent directory names are not guaranteed valid Python identifiers
 
@@ -34,6 +39,59 @@ resolved, or don't add the field until you're building the thing that reads it.
 exactly this reason — `importlib.import_module` on a dotted path silently can't reach a
 directory like that. Don't reintroduce dotted-import assumptions into anything that
 walks `examples/agents/*` by name.
+
+## Bind tools before `.with_fallbacks()` wraps, never after
+
+`RunnableWithFallbacks.bind_tools` proxies to the wrapped runnable via a
+`typing.get_type_hints` introspection that raises a bare `NameError` (`BaseTool`
+unresolved) under this stack's langchain-core/Python combination — confirmed by hand.
+`resolve_agent_model()` in `framework/model_provider.py` binds tools to the primary and
+fallback models individually first, *then* calls `.with_fallbacks()` on the
+already-bound runnables. If you're touching that function, preserve that order — it's
+not stylistic, the reverse order crashes.
+
+## Provider credential validation splits into two camps — know which one before writing a test
+
+`ChatAnthropic`, `ChatOllama`, `ChatBedrock`, and `ChatBedrockConverse` are **lazy** —
+they construct fine with zero credentials and only fail at the actual API call.
+`ChatOpenAI`, `ChatGoogleGenerativeAI`, and `ChatVertexAI` are **eager** — they raise
+immediately at construction (`pydantic.ValidationError` or `GoogleAuthError`) without a
+credential-shaped kwarg (`api_key=...` for the first two, `project=`/`location=` for
+Vertex). Every provider test in `tests/test_model_provider.py` follows this split —
+lazy providers need no kwargs, eager ones need a dummy credential just to build the
+object. Adding an eighth provider means checking which camp it's in by hand, not
+assuming.
+
+## Every tool `langchain-mcp-adapters` returns is async-only
+
+`StructuredTool.invoke()` on one raises `NotImplementedError: StructuredTool does not
+support sync invocation` — confirmed by hand. `tool_registry.py`'s `_bridge_to_sync`
+wraps each one in a rebuilt `StructuredTool` whose sync `func` does
+`asyncio.run(async_tool.ainvoke(...))`. This is safe only because nothing in this
+framework's call stack has an event loop already running — don't call `_bridge_to_sync`
+output from inside an `async def`, and don't assume this pattern generalizes to a
+future async entry point without rethinking it.
+
+## `streamable-http` (server) and `streamable_http` (client) are different strings
+
+`FastMCP.run(transport=...)` (server side) spells it with a hyphen. The
+`langchain-mcp-adapters` connection dict (client side, `_build_connection()` in
+`tool_registry.py`) spells it with an underscore. Neither side will tell you clearly if
+you use the wrong one for that side — it just fails to connect. Confirmed by hand, not
+obvious from either library's docs alone.
+
+## This sandbox blocks binding a listening socket entirely — different from the ollama-CLI finding
+
+A bare `socket.bind(('127.0.0.1', PORT))` raises `PermissionError: Operation not
+permitted` here, confirmed by hand — no local HTTP/MCP test server can be spun up and
+tested against from within this session, regardless of implementation correctness.
+This is **not** the same restriction as the `ollama` CLI's blocked *outgoing* dial
+(`dial tcp ... operation not permitted`) found earlier — that one blocks a specific
+binary's egress; this one blocks *any* process from listening at all. Outgoing
+connections work fine (confirmed: a resolve attempt against an unlisted port fails with
+a real `ExceptionGroup` from genuine client code, not a permission error). If a task
+needs a real listening server to test against, it has to be started outside this
+sandbox (the user's own terminal) — same pattern as `ollama pull`.
 
 ## Tests never hit a real provider API or the real network
 
@@ -44,7 +102,10 @@ trivial subclass overriding `bind_tools` to a no-op. HTTP calls (e.g. `web_fetch
 faked by monkeypatching the client call (`httpx.get`), not by mocking the tool itself —
 the point is proving the real tool logic against a fake transport, not skipping the
 logic. `compile_agent_graph()` and `run_agent()` both accept an optional `model=`
-override for exactly this; use it instead of inventing a new seam.
+override for exactly this; use it instead of inventing a new seam. Real subprocesses
+(the MCP stdio tests) are the one exception to "no real X" — a local subprocess is
+neither a provider API nor the network, and testing against the real fixture server
+catches things a mock can't (e.g. the async-only-tool finding above).
 
 ## `examples/` is not shipped — its dependencies aren't core dependencies either
 
