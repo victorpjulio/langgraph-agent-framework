@@ -1,0 +1,10 @@
+name: triage-supervisor
+model:
+  provider: anthropic
+  model: supervisor-fake
+graph: supervisor
+workers:
+  - name: research
+    config: workers/worker_research.yaml
+  - name: billing
+    config: workers/worker_billing.yaml

@@ -18,21 +18,18 @@ own. Omitting both keeps the original no-persistence behavior exactly as before.
 from __future__ import annotations
 
 import argparse
-import importlib
-import importlib.util
 import sys
 from contextlib import contextmanager
 from pathlib import Path
 
 from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.messages import HumanMessage
-from langchain_core.tools import BaseTool
 from langgraph.checkpoint.base import BaseCheckpointSaver
 from langgraph.checkpoint.sqlite import SqliteSaver
 
+from framework.agent_loader import build_tool_registry
 from framework.config_schema import load_agent_config
 from framework.graph_compiler import compile_agent_graph
-from framework.tool_registry import ToolRegistry
 
 DEFAULT_AGENTS_DIR = Path("agents")
 
@@ -41,28 +38,6 @@ def discover_agents(agents_dir: Path) -> list[str]:
     if not agents_dir.is_dir():
         return []
     return sorted(p.parent.name for p in agents_dir.glob("*/config.yaml"))
-
-
-def _load_colocated_tools(agent_dir: Path) -> list[BaseTool]:
-    tools_path = agent_dir / "tools.py"
-    if not tools_path.exists():
-        return []
-    spec = importlib.util.spec_from_file_location(f"{agent_dir.name}_tools", tools_path)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)  # type: ignore[union-attr]
-    return getattr(module, "TOOLS", [])
-
-
-def _load_tool_registry(agent_dir: Path, tools_module: str | None) -> ToolRegistry:
-    registry = ToolRegistry()
-    if tools_module:
-        module = importlib.import_module(tools_module)
-        tools: list[BaseTool] = getattr(module, "TOOLS", [])
-    else:
-        tools = _load_colocated_tools(agent_dir)
-    for t in tools:
-        registry.register(t)
-    return registry
 
 
 @contextmanager
@@ -90,14 +65,19 @@ def run_agent(
     """`model` is a test-injection seam (mirrors compile_agent_graph's) — the
     real CLI path never passes it, so `run` always resolves a real model.
     `checkpointer`/`thread_id` must both be set or both be None — see `main()`'s
-    validation; this function itself doesn't re-check that combination."""
+    validation; this function itself doesn't re-check that combination.
+
+    Unlike `framework.agent_loader.load_and_compile_agent` (used for
+    supervisor workers, §2), this keeps its own loading here rather than
+    delegating, specifically to support `--tools-module` — a CLI-only
+    override workers don't need."""
     agent_dir = agents_dir / name
     config_path = agent_dir / "config.yaml"
     if not config_path.exists():
         raise FileNotFoundError(f"no agent named {name!r} under {agents_dir}")
 
     config = load_agent_config(config_path)
-    registry = _load_tool_registry(agent_dir, tools_module)
+    registry = build_tool_registry(agent_dir, tools_module)
     graph = compile_agent_graph(config, registry, model=model, checkpointer=checkpointer)
 
     invoke_config = {"configurable": {"thread_id": thread_id}} if thread_id else None

@@ -44,6 +44,39 @@ def resolve_model(config: ModelConfig) -> BaseChatModel:
     )
 
 
+def wrap_with_tracked_fallback(
+    primary: Runnable,
+    primary_key: tuple[str, str],
+    fallback: Runnable,
+    fallback_key: tuple[str, str],
+    tracker: ReliabilityTracker,
+) -> Runnable:
+    """Shared by `resolve_agent_model` (below) and the supervisor topology's
+    own model resolution (§2, `graph_compiler.py`) — both need "try primary,
+    record the outcome, fall back and record that outcome too" and neither
+    should duplicate the try/except. `primary`/`fallback` must already have
+    whatever per-model transform (tools bound, structured-output schema
+    applied) they need — this wraps two finished runnables, it doesn't build
+    them."""
+
+    def _invoke_with_tracking(input):
+        try:
+            result = primary.invoke(input)
+            tracker.record_success(*primary_key)
+            return result
+        except Exception:
+            tracker.record_failure(*primary_key)
+            try:
+                result = fallback.invoke(input)
+                tracker.record_success(*fallback_key)
+                return result
+            except Exception:
+                tracker.record_failure(*fallback_key)
+                raise
+
+    return RunnableLambda(_invoke_with_tracking)
+
+
 def resolve_agent_model(
     config: AgentConfig,
     tools: Sequence[BaseTool] = (),
@@ -58,6 +91,10 @@ def resolve_agent_model(
     `typing.get_type_hints` introspection that raises a bare `NameError` under
     this stack's langchain-core/Python combination — confirmed by hand, not
     assumed — so binding tools has to happen before the wrapping, not after.
+    (The same proxy also silently *drops the fallback* for
+    `with_structured_output` instead of raising — confirmed by hand in
+    `graph_compiler.py`'s supervisor model resolution — so this "bind before
+    wrap" rule generalizes to any per-model transform, not just tools.)
 
     Only meaningful for the fixed-`model` path — a `model_router`-configured
     agent never calls this (see `framework/model_router.py` instead).
@@ -86,26 +123,11 @@ def resolve_agent_model(
     # replaces .with_fallbacks() (which has no hook for "which one actually
     # ran") only when a tracker is supplied; the no-tracker path above is
     # untouched.
-    primary_provider, primary_model = config.model.provider, config.model.model
-    fallback_provider, fallback_model = (
-        config.fallback_model.provider,
-        config.fallback_model.model,
+    return wrap_with_tracked_fallback(
+        primary,
+        (config.model.provider, config.model.model),
+        fallback,
+        (config.fallback_model.provider, config.fallback_model.model),
+        reliability_tracker,
     )
-
-    def _invoke_with_tracking(input):
-        try:
-            result = primary.invoke(input)
-            reliability_tracker.record_success(primary_provider, primary_model)
-            return result
-        except Exception:
-            reliability_tracker.record_failure(primary_provider, primary_model)
-            try:
-                result = fallback.invoke(input)
-                reliability_tracker.record_success(fallback_provider, fallback_model)
-                return result
-            except Exception:
-                reliability_tracker.record_failure(fallback_provider, fallback_model)
-                raise
-
-    return RunnableLambda(_invoke_with_tracking)
 

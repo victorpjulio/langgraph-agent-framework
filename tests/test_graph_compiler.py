@@ -4,6 +4,7 @@ from pathlib import Path
 import pytest
 from langchain_core.language_models.fake_chat_models import GenericFakeChatModel
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
+from langchain_core.runnables import RunnableLambda
 from langchain_core.tools import tool
 
 from framework.config_schema import (
@@ -12,11 +13,13 @@ from framework.config_schema import (
     ModelConfig,
     ModelRouterConfig,
     ToolBinding,
+    load_agent_config,
 )
 from framework.graph_compiler import compile_agent_graph
 from framework.tool_registry import ToolRegistry
 
 MCP_ECHO_SERVER = str(Path(__file__).parent / "fixtures" / "mcp_echo_server.py")
+SUPERVISOR_FIXTURE = Path(__file__).parent / "fixtures" / "supervisor_agent.yaml"
 
 
 @tool
@@ -32,6 +35,26 @@ class FakeToolCallingChatModel(GenericFakeChatModel):
 
     def bind_tools(self, tools, *, tool_choice=None, **kwargs):
         return self
+
+
+class FakeStructuredOutputChatModel(GenericFakeChatModel):
+    """`GenericFakeChatModel.with_structured_output` raises NotImplementedError
+    (confirmed by hand) — this override parses each canned AIMessage's content
+    as JSON into the requested schema, so the supervisor node's structured-
+    output calls can be tested without a real provider's tool-calling-based
+    structured-output implementation."""
+
+    def bind_tools(self, tools, *, tool_choice=None, **kwargs):
+        return self
+
+    def with_structured_output(self, schema, **kwargs):
+        model = self
+
+        def _parse(input):
+            message = model.invoke(input)
+            return schema.model_validate_json(message.content)
+
+        return RunnableLambda(_parse)
 
 
 def _config(tools: list[str]) -> AgentConfig:
@@ -82,8 +105,8 @@ def test_single_topology_loops_through_tool_call_then_ends():
 
 def test_unsupported_graph_type_raises_not_implemented():
     config = _config(tools=[])
-    config.graph = "supervisor"
-    with pytest.raises(NotImplementedError, match="v0.3"):
+    config.graph = "pipeline"  # still not built — "supervisor" is (v0.3)
+    with pytest.raises(NotImplementedError, match="pipeline"):
         compile_agent_graph(config, ToolRegistry(), model=GenericFakeChatModel(messages=iter([])))
 
 
@@ -163,4 +186,91 @@ def test_model_router_picks_candidate_per_call_through_real_compiled_graph(monke
 
     result2 = graph.invoke({"messages": [HumanMessage("please summarize this")]})
     assert result2["messages"][-1].content == "from summarizer"
+
+
+def test_supervisor_routes_to_worker_then_finishes(monkeypatch):
+    """§2/v0.3: real compiled worker subgraphs (loaded from their own
+    config.yaml via framework.agent_loader, exactly as a supervisor built from
+    a real config file would), a real StateGraph with a real conditional edge
+    reading scratch["next"] — the only fake pieces are the three models
+    (supervisor + two workers), resolved via one monkeypatch covering both
+    resolve_agent_model's and _resolve_supervisor_model's calls into
+    framework.model_provider.resolve_model."""
+    supervisor_decision_1 = AIMessage(
+        content='{"next": "research", "task": "Look up information about widgets"}'
+    )
+    supervisor_decision_2 = AIMessage(
+        content='{"next": "FINISH", "task": "Widgets are small manufactured parts."}'
+    )
+    supervisor_fake = FakeStructuredOutputChatModel(
+        messages=iter([supervisor_decision_1, supervisor_decision_2])
+    )
+    research_fake = GenericFakeChatModel(
+        messages=iter([AIMessage(content="Widgets are small manufactured parts.")])
+    )
+    billing_fake = GenericFakeChatModel(messages=iter([]))  # never called in this scenario
+
+    def fake_resolve_model(model_config):
+        return {
+            "supervisor-fake": supervisor_fake,
+            "worker-research-fake": research_fake,
+            "worker-billing-fake": billing_fake,
+        }[model_config.model]
+
+    monkeypatch.setattr("framework.model_provider.resolve_model", fake_resolve_model)
+    monkeypatch.setattr("framework.graph_compiler.resolve_model", fake_resolve_model)
+
+    config = load_agent_config(SUPERVISOR_FIXTURE)
+    graph = compile_agent_graph(config, ToolRegistry())
+
+    result = graph.invoke({"messages": [HumanMessage("what are widgets?")], "scratch": {}})
+
+    assert result["messages"][-1].content == "Widgets are small manufactured parts."
+    assert result["scratch"]["next"] == "FINISH"
+    # supervisor's routing instruction, the worker's real answer, and the
+    # supervisor's final relay all landed in shared message history:
+    contents = [m.content for m in result["messages"]]
+    assert "Look up information about widgets" in contents
+
+
+def test_supervisor_raises_on_unknown_worker_name(monkeypatch):
+    bad_decision = AIMessage(content='{"next": "nonexistent", "task": "x"}')
+    supervisor_fake = FakeStructuredOutputChatModel(messages=iter([bad_decision]))
+
+    def fake_resolve_model(model_config):
+        return supervisor_fake
+
+    monkeypatch.setattr("framework.model_provider.resolve_model", fake_resolve_model)
+    monkeypatch.setattr("framework.graph_compiler.resolve_model", fake_resolve_model)
+
+    config = load_agent_config(SUPERVISOR_FIXTURE)
+    graph = compile_agent_graph(config, ToolRegistry())
+
+    with pytest.raises(ValueError, match="unknown worker"):
+        graph.invoke({"messages": [HumanMessage("hi")], "scratch": {}})
+
+
+def test_supervisor_uses_fallback_model_for_its_own_decision(monkeypatch):
+    """The supervisor's own model resolution goes through
+    _resolve_supervisor_model, not resolve_agent_model — this proves
+    with_structured_output is bound to each candidate before .with_fallbacks()
+    wraps them (confirmed by hand elsewhere that the reverse order silently
+    drops the fallback), for the supervisor path specifically."""
+    primary = FakeStructuredOutputChatModel(messages=iter([]))  # empty -> raises
+    fallback_decision = AIMessage(content='{"next": "FINISH", "task": "done via fallback"}')
+    fallback = FakeStructuredOutputChatModel(messages=iter([fallback_decision]))
+
+    def fake_resolve_model(model_config):
+        return primary if model_config.model == "supervisor-fake" else fallback
+
+    monkeypatch.setattr("framework.model_provider.resolve_model", fake_resolve_model)
+    monkeypatch.setattr("framework.graph_compiler.resolve_model", fake_resolve_model)
+
+    config = load_agent_config(SUPERVISOR_FIXTURE)
+    config.fallback_model = ModelConfig(provider="openai", model="supervisor-fallback-fake")
+
+    graph = compile_agent_graph(config, ToolRegistry())
+    result = graph.invoke({"messages": [HumanMessage("hi")], "scratch": {}})
+
+    assert result["messages"][-1].content == "done via fallback"
 

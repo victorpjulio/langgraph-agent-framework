@@ -1,0 +1,10 @@
+name: triage-supervisor
+model:
+  provider: ollama
+  model: qwen3.8
+graph: supervisor
+workers:
+  - name: math
+    config: workers/math_worker.yaml
+  - name: research
+    config: workers/research_worker.yaml

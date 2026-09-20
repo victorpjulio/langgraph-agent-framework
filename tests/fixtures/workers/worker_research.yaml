@@ -1,0 +1,4 @@
+name: research-worker
+model:
+  provider: anthropic
+  model: worker-research-fake

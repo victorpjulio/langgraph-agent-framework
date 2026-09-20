@@ -40,7 +40,7 @@ exactly this reason — `importlib.import_module` on a dotted path silently can'
 directory like that. Don't reintroduce dotted-import assumptions into anything that
 walks `examples/agents/*` by name.
 
-## Bind tools before `.with_fallbacks()` wraps, never after
+## Bind tools before `.with_fallbacks()` wraps, never after — and this generalizes beyond tools
 
 `RunnableWithFallbacks.bind_tools` proxies to the wrapped runnable via a
 `typing.get_type_hints` introspection that raises a bare `NameError` (`BaseTool`
@@ -49,6 +49,32 @@ unresolved) under this stack's langchain-core/Python combination — confirmed b
 fallback models individually first, *then* calls `.with_fallbacks()` on the
 already-bound runnables. If you're touching that function, preserve that order — it's
 not stylistic, the reverse order crashes.
+
+**`.with_structured_output()` hits the same rule, but fails silently instead of
+crashing** — confirmed by hand in the supervisor topology (§2): calling it on a
+`RunnableWithFallbacks` doesn't raise, it just returns `primary.with_structured_
+output(...)` and drops the fallback runnable entirely. Worse than the tools case
+precisely because nothing tells you. `wrap_with_tracked_fallback()` in
+`model_provider.py` exists specifically so any new per-model transform (bind tools,
+bind structured output, whatever comes next) can reuse the same bind-first-then-wrap
+shape without re-discovering this. Assume any `BaseChatModel` method proxied through
+`RunnableWithFallbacks.__getattr__` is untrustworthy until checked by hand — some
+crash loudly, some silently drop half the runnable, and there's no way to tell which
+without testing the specific method.
+
+## A model can be reliable at one task shape and unreliable at another — reliability isn't one number
+
+`qwen3.8` is a fine tool-caller (§3's MCP tests) and a fine chat model, but the first
+live run of the supervisor topology (§2) had it return a full sentence, then the
+literal computed answer, in a structured `next` field meant to hold one of a fixed set
+of worker names — both syntactically valid JSON, both semantically wrong. Confirmed by
+hand: adding an explicit system prompt naming every valid `next` value fixed it
+completely, live, immediately. The `ReliabilityTracker` (§14) tracks per-*candidate*
+outcomes, not per-model-and-task-shape — if a model is reliable at tool-calling but
+unreliable at multi-choice routing, that's two different reliability profiles the
+tracker currently can't distinguish. Not fixed, just worth knowing before assuming one
+observed failure (or one observed success) generalizes to a different task shape for
+the same model.
 
 ## Provider credential validation splits into two camps — know which one before writing a test
 

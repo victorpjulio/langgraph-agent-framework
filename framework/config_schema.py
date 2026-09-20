@@ -107,12 +107,22 @@ class ModelRouterConfig(BaseModel):
         return self
 
 
+class WorkerConfig(BaseModel):
+    """One worker in a `graph: supervisor` agent (§2). `config` is a path to the
+    worker's own, independent agent config.yaml — resolved to an absolute path
+    at load time (see `_resolve_worker_paths`), the same way `extends` is."""
+
+    name: str
+    config: str
+
+
 class AgentConfig(BaseModel):
     name: str
     model: ModelConfig | None = None
     fallback_model: ModelConfig | None = None
     model_router: ModelRouterConfig | None = None
     graph: str = "single"
+    workers: list[WorkerConfig] = Field(default_factory=list)
     tools: list[ToolRef] = Field(default_factory=list)
     skills: SkillsConfig = Field(default_factory=SkillsConfig)
     guidebooks: list[str] = Field(default_factory=list)
@@ -129,6 +139,12 @@ class AgentConfig(BaseModel):
             raise ValueError("model and model_router are mutually exclusive")
         if self.model is None and self.model_router is None:
             raise ValueError("one of model or model_router is required")
+        return self
+
+    @model_validator(mode="after")
+    def _check_supervisor_has_workers(self) -> "AgentConfig":
+        if self.graph == "supervisor" and not self.workers:
+            raise ValueError("graph: supervisor requires at least one entry in workers")
         return self
 
 
@@ -156,6 +172,12 @@ def _load_merged_raw(path: Path) -> dict[str, Any]:
     if extends:
         parent_path = (path.parent / extends).resolve()
         raw = _merge(_load_merged_raw(parent_path), raw)
+    if raw.get("workers"):
+        # Resolved here, not in WorkerConfig itself, for the same reason `extends`
+        # is resolved here: only the loader knows which file's directory a
+        # relative path is relative to.
+        for worker in raw["workers"]:
+            worker["config"] = str((path.parent / worker["config"]).resolve())
     return raw
 
 

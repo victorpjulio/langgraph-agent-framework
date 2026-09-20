@@ -38,7 +38,7 @@ YAML agent/tool definitions with `extends`-based inheritance and environment pro
 - `prompts` / `skills` — layered system-prompt fragments: framework defaults → shared
   skills → agent-local overrides, same precedence rule the original uses.
 
-### 2. Graph compiler (the hard part)
+### 2. Graph compiler (the hard part) — **`single` and `supervisor` built; `pipeline` still open**
 Translates a config into a `langgraph.graph.StateGraph`: builds the typed state schema,
 registers nodes (LLM call, tool-call, router, subgraph-as-node for composed agents),
 and wires edges including conditional routing. This is the piece with no direct analog
@@ -47,14 +47,48 @@ Ship a small set of built-in topologies (single-agent ReAct loop, supervisor +
 worker sub-agents, linear pipeline) before supporting fully custom graphs, so most
 users never write graph code.
 
-**Supervisor topology, reconciled with Decision 2.** The idiomatic LangGraph supervisor
-pattern routes via `Command(goto=...)`, which Decision 2 excludes from built-ins. The
-conditional-edge equivalent: force the supervisor node's output into structured form
-(`{next: <worker_name>, task: str}`), write it to state, and use one generic
-conditional-edge function that reads `state["next"]` and returns it as the destination.
-The worker list comes from config (`workers: [...]`), so the router function itself is
-generic and fully declarative — no `Command` needed, and the built-in stays consistent
-with Decision 2 rather than quietly contradicting it.
+**Supervisor topology, reconciled with Decision 2, built as sketched.** The idiomatic
+LangGraph supervisor pattern routes via `Command(goto=...)`, which Decision 2 excludes
+from built-ins. The conditional-edge equivalent, exactly as designed: the supervisor
+node's output is forced into structured form (`{next: <worker_name>, task: str}`, a
+Pydantic `SupervisorDecision`), written to `scratch["next"]` (not a new top-level state
+field — §5's `scratch` was already earmarked for exactly this), and one generic
+conditional-edge function reads it to pick the destination. Workers come entirely from
+config (`workers: [{name, config: <path to the worker's own config.yaml>}]`) — each
+worker is compiled via `framework/agent_loader.py`'s `load_and_compile_agent()` (the
+same loader the CLI itself now uses, extracted from `cli.py` to avoid duplicating
+tool-loading logic) and added as a compiled subgraph node directly — confirmed by hand
+that a compiled `StateGraph` works as a node in a parent `StateGraph` with zero
+state-shape translation, exactly what §5's "punt full subgraph-state-mapping" decision
+was betting on.
+
+⚠️ **A second, worse instance of the "bind before `.with_fallbacks()` wraps" bug
+(§4) — this one doesn't raise, it silently drops the fallback.** `.with_structured_
+output()` on a `RunnableWithFallbacks` doesn't crash the way `.bind_tools()` does; it
+just returns `primary.with_structured_output(...)` and drops the fallback runnable
+entirely — confirmed by hand: invoking it with primary rigged to fail propagated the
+raw exception instead of trying the fallback. Same fix, same rule, generalized: bind
+`with_structured_output` to *each* candidate before `.with_fallbacks()` wraps them.
+The tracked-fallback wiring itself (§14) got factored out of `model_provider.py` into
+a shared `wrap_with_tracked_fallback()` so the supervisor's own model resolution
+doesn't duplicate that try/except.
+
+⚠️ **A real, live finding, not a code bug: a small local model needs an explicit
+system prompt naming the valid `next` values, or it happily returns syntactically-
+valid-but-semantically-wrong structured output.** Confirmed by hand against
+`qwen3.8`: with no system message — just the `SupervisorDecision` schema's field
+names for guidance — the model returned a full sentence, and on a repeat run the
+literal computed answer, in the `next` field instead of a worker name. Both were
+valid JSON matching the schema; neither was a valid routing decision. Fixed by
+prepending a `SystemMessage` naming every worker and the `FINISH` sentinel
+explicitly, not persisted into shared message history (each supervisor turn gets
+it fresh, ephemeral to that one call) — after which the same live model routed a
+math question to the `math` worker and a geography question to `research`
+correctly, both producing correct final answers with no `ANTHROPIC_API_KEY`
+anywhere. This is the same class of finding as `llama3.2:1b`'s tool-calling
+unreliability (§14) — reliability isn't one global property of a model, it's
+task-shape-dependent; `qwen3.8` is a fine tool-caller and a fine chat model but
+needed real prompt engineering to be a fine *router* specifically.
 
 ### 3. Tool registry — **MCP built (stdio transport); `type: a2a` still open**
 Wraps both MCP servers (via `langchain-mcp-adapters`) and plain LangChain `@tool`
@@ -672,7 +706,7 @@ this, not settled by this sketch.
 |---|---|
 | v0.1 ✅ | Config schema + single-agent ReAct graph + CLI `run`, one model provider (Anthropic, since that's the known-good baseline), config/graph-compiler unit tests (§11) using a fake chat model — done, including `research-lookup` running end to end |
 | v0.2 ✅ | Multi-provider model layer, tool registry (MCP + native tools), fallback models — all seven providers (§4), real `.with_fallbacks()` chaining, and MCP over stdio + streamable-http + SSE (§3) done. One honest gap: HTTP MCP verified only to "reaches real connection code, fails correctly" — a live round trip needs a server started outside this sandbox's bind restriction. |
-| v0.3 | Supervisor/subgraph composition (multi-agent), ~~checkpointer persistence~~ ✅ (§5, SQLite), ~~dynamic model routing~~ ✅ (§14, `framework/model_router.py` + `ReliabilityTracker` — verified live: the same real config routes a "debug" prompt to Anthropic and a "summarize" prompt to a local ollama model, with no ANTHROPIC_API_KEY set, failing only on the candidate that genuinely needed it) |
+| v0.3 ✅ | ~~Supervisor/subgraph composition (multi-agent)~~ ✅ (§2 — verified live: a real two-worker supervisor, real local models, no mocking, correctly routes a math question to one worker and a geography question to the other, both producing correct final answers), ~~checkpointer persistence~~ ✅ (§5, SQLite), ~~dynamic model routing~~ ✅ (§14, `framework/model_router.py` + `ReliabilityTracker` — verified live: the same real config routes a "debug" prompt to Anthropic and a "summarize" prompt to a local ollama model, with no ANTHROPIC_API_KEY set, failing only on the candidate that genuinely needed it) |
 | v0.4 | Corpus: inlined skill tiers + `SkillRegistry`/`load_skill` lazy tool, guidebooks + retriever-node fallback; Memory & RAG (§13): `knowledge_bases:` retriever tool, opt-in long-term memory via LangGraph `Store` |
 | v0.5 | `serve` + streaming API, human-in-the-loop approval gates, A2A client (`type: a2a` tool binding) + `ops-triage` complex example (Decision 4) |
 | v0.6 | Auth plugin interface, LangSmith/OTel observability, docs + example agents; resource authorization (§15) — identity-in-config + pluggable `Authorizer` + `authorize` node, paired here with the auth plugin work since both are about who's allowed to do what, though §15's A2A-identity-propagation sub-piece needs v0.5's A2A client to exist first |
@@ -878,6 +912,38 @@ kwargs` already passes through to `init_chat_model`, so `provider: openai` +
 server (vLLM, LM Studio, Ollama's own OpenAI-compat endpoint) once `openai` itself is
 unrestricted in v0.2 — `ollama` isn't the only way into a local model, just the first
 one wired up.
+
+### Example: `examples/agents/triage-supervisor/` — **built, proves the supervisor topology**
+
+```yaml
+# examples/agents/triage-supervisor/config.yaml
+name: triage-supervisor
+model: {provider: ollama, model: qwen3.8}
+graph: supervisor
+workers:
+  - name: math
+    config: workers/math_worker.yaml
+  - name: research
+    config: workers/research_worker.yaml
+```
+
+Each worker (`workers/math_worker.yaml`, `workers/research_worker.yaml`) is a
+complete, independent `graph: single` agent config in its own right — nothing about
+being a "worker" changes its shape, which is exactly the point of compiling workers
+via the same `load_and_compile_agent()` the CLI itself uses (§2/§7).
+
+Verified live end to end, no `ANTHROPIC_API_KEY` anywhere, no mocking at all — the
+model, the routing decision, and both workers are the real local `ollama`/`qwen3.8`:
+`"What is 15% of 40?"` correctly routed to `math` and answered `"15% of 40 is 6."`;
+`"what is the capital of France?"` correctly routed to `research` and answered
+correctly. Getting there needed one real fix, not just a passing test: the first
+live attempts failed with the supervisor returning syntactically-valid-but-wrong
+structured output (a full sentence, then a computed answer, in the `next` field) —
+fixed by adding an explicit system prompt naming the workers and the `FINISH`
+sentinel, per §2's note above. Same shape as `research-lookup`'s and `mcp-demo`'s
+`llama3.2:1b` finding: a real gap surfaced by testing against an actual model, not
+a fake one, and fixed with a real code change, not just documented as a known
+limitation.
 
 ### Example: `ops-triage` — the complex, `businessconnect`-shaped example (Decision 4)
 

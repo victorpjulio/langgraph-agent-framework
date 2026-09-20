@@ -1,10 +1,11 @@
 """Graph compiler (§2): compiles an AgentConfig into a runnable LangGraph graph.
 
-v0.1 scope: `graph: single` only — a one-node ReAct loop (agent -> tools -> agent,
-routed by the prebuilt `tools_condition`, never `Command`, per Decision 2). The
-`supervisor`/`pipeline` topologies and custom graph-builder references are v0.3+
-(PROJECT.md §2) — requesting them raises NotImplementedError naming the gap rather
-than silently falling back to `single`.
+Two topologies now: `single` (v0.1) — a one-node ReAct loop (agent -> tools ->
+agent, routed by the prebuilt `tools_condition`, never `Command`, per Decision
+2) — and `supervisor` (v0.3) — see `_compile_supervisor_graph`. `pipeline` and
+custom graph-builder references are still open (PROJECT.md §2) — requesting
+them raises NotImplementedError naming the gap rather than silently falling
+back to `single`.
 
 §14 (v0.3): when `config.model_router` is set, `call_model` resolves (and binds
 tools to) a model *fresh on every visit* via `framework.model_router`, instead of
@@ -13,6 +14,7 @@ once at compile time — only there is there real conversation content to route 
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Annotated, Any
 
 from langgraph.checkpoint.base import BaseCheckpointSaver
@@ -21,24 +23,43 @@ from langgraph.graph.message import add_messages
 from langgraph.graph.state import CompiledStateGraph
 from langgraph.prebuilt import ToolNode, tools_condition
 from langchain_core.language_models.chat_models import BaseChatModel
+from langchain_core.messages import AIMessage, SystemMessage
+from langchain_core.runnables import Runnable
+from pydantic import BaseModel
 from typing_extensions import TypedDict
 
 from framework.config_schema import AgentConfig
-from framework.model_provider import resolve_agent_model
+from framework.model_provider import resolve_agent_model, resolve_model, wrap_with_tracked_fallback
 from framework.model_router import resolve_router_model
 from framework.reliability import ReliabilityTracker
 from framework.tool_registry import ToolRegistry
 
-_SUPPORTED_GRAPHS = {"single"}
+_SUPPORTED_GRAPHS = {"single", "supervisor"}
 
 
 class AgentState(TypedDict):
-    """Default state schema (§5): one shared schema for the whole graph — a
-    per-node-namespaced `scratch` dict is the escape hatch for private working
-    memory once a topology with more than one node exists (v0.3+)."""
+    """Default state schema (§5): one shared schema for the whole graph, used
+    identically by the top-level graph and every worker subgraph in a
+    `supervisor` topology — confirmed by hand that a compiled `StateGraph`
+    works as a node in another `StateGraph` with no state-shape translation,
+    as long as they share this same schema (§5's "punts full subgraph-state-
+    mapping" decision paying off exactly as anticipated). `scratch["next"]` is
+    the supervisor's routing decision — control-flow state, not memory, but §5
+    already earmarked `scratch` as the escape hatch for a multi-node topology
+    needing somewhere to put per-node state, and this is that moment."""
 
     messages: Annotated[list, add_messages]
     scratch: dict[str, Any]
+
+
+class SupervisorDecision(BaseModel):
+    """Structured output for the supervisor node (§2). `next` must be a
+    configured worker's name, or the literal `"FINISH"` sentinel meaning the
+    supervisor considers the task done. `task` is the instruction handed to
+    that worker — or, when `next == "FINISH"`, the final answer itself."""
+
+    next: str
+    task: str
 
 
 def compile_agent_graph(
@@ -51,11 +72,28 @@ def compile_agent_graph(
 ) -> CompiledStateGraph:
     if config.graph not in _SUPPORTED_GRAPHS:
         raise NotImplementedError(
-            f"graph={config.graph!r} is not wired up yet — v0.1 only supports "
-            "'single' (PROJECT.md §2: 'supervisor'/'pipeline' and custom "
-            "graph-builder references land in v0.3+)"
+            f"graph={config.graph!r} is not wired up yet — only 'single' and "
+            "'supervisor' are (PROJECT.md §2: 'pipeline' and custom "
+            "graph-builder references are still open)"
         )
 
+    if config.graph == "supervisor":
+        return _compile_supervisor_graph(
+            config, model=model, checkpointer=checkpointer, reliability_tracker=reliability_tracker
+        )
+    return _compile_single_graph(
+        config, tool_registry, model=model, checkpointer=checkpointer, reliability_tracker=reliability_tracker
+    )
+
+
+def _compile_single_graph(
+    config: AgentConfig,
+    tool_registry: ToolRegistry,
+    *,
+    model: BaseChatModel | None,
+    checkpointer: BaseCheckpointSaver | None,
+    reliability_tracker: ReliabilityTracker | None,
+) -> CompiledStateGraph:
     tools = tool_registry.resolve(config.tools)
 
     if model is not None:
@@ -96,5 +134,120 @@ def compile_agent_graph(
         builder.add_edge("tools", "agent")
     else:
         builder.add_edge("agent", END)
+
+    return builder.compile(checkpointer=checkpointer)
+
+
+def _resolve_supervisor_model(
+    config: AgentConfig,
+    *,
+    model: BaseChatModel | None,
+    reliability_tracker: ReliabilityTracker | None,
+) -> Runnable:
+    """Binds `SupervisorDecision` structured output to each candidate *before*
+    `.with_fallbacks()` wraps them — never after. Confirmed by hand:
+    `RunnableWithFallbacks`'s attribute-proxy for `with_structured_output`
+    doesn't raise the way `bind_tools` does — it silently *drops the
+    fallback*, returning only `primary.with_structured_output(...)`. Same bug
+    class as §4's tools-binding-order rule, worse failure mode (silent, not
+    loud), different method hitting it. `model_router` isn't supported here
+    yet — combining per-turn dynamic routing with structured-output decision-
+    making is real, unscoped complexity, not something to half-build."""
+    if model is not None:
+        return model.with_structured_output(SupervisorDecision)
+    if config.model_router is not None:
+        raise NotImplementedError(
+            "graph: supervisor doesn't support model_router for its own "
+            "decision model yet — set model/fallback_model instead"
+        )
+
+    primary = resolve_model(config.model).with_structured_output(SupervisorDecision)
+    if config.fallback_model is None:
+        return primary
+
+    fallback = resolve_model(config.fallback_model).with_structured_output(SupervisorDecision)
+    if reliability_tracker is None:
+        return primary.with_fallbacks([fallback])
+
+    return wrap_with_tracked_fallback(
+        primary,
+        (config.model.provider, config.model.model),
+        fallback,
+        (config.fallback_model.provider, config.fallback_model.model),
+        reliability_tracker,
+    )
+
+
+def _compile_supervisor_graph(
+    config: AgentConfig,
+    *,
+    model: BaseChatModel | None,
+    checkpointer: BaseCheckpointSaver | None,
+    reliability_tracker: ReliabilityTracker | None,
+) -> CompiledStateGraph:
+    """Reconciled with Decision 2 (PROJECT.md §2): the idiomatic LangGraph
+    supervisor pattern routes via `Command(goto=...)`, excluded from built-ins.
+    The conditional-edge equivalent used here instead: the supervisor node
+    writes a structured `{next, task}` decision into `scratch`, and one
+    generic conditional-edge function reads `scratch["next"]` to pick the
+    destination — no `Command` needed, worker list comes entirely from config.
+    """
+    from framework.agent_loader import load_and_compile_agent  # lazy: see that
+    # module's own comment — breaks the graph_compiler <-> agent_loader cycle.
+
+    worker_names = [w.name for w in config.workers]
+    structured_model = _resolve_supervisor_model(
+        config, model=model, reliability_tracker=reliability_tracker
+    )
+    # Confirmed by hand against a real local model (qwen3.8): without an
+    # explicit system message naming the valid `next` values, a real model
+    # will happily return syntactically-valid structured output that's
+    # semantically wrong for this task — a full sentence, or the actual
+    # computed answer, in the `next` field instead of a worker name. The
+    # Pydantic field names alone (`next`, `task`) aren't enough guidance.
+    system_prompt = SystemMessage(
+        content=(
+            f"You are a supervisor managing these workers: {', '.join(worker_names)}. "
+            "Given the conversation so far, decide which worker should act next to "
+            'make progress, or set next="FINISH" if the task is already answered. '
+            f'`next` must be exactly one of: {", ".join([*worker_names, "FINISH"])} '
+            "— nothing else, not a sentence, not an answer. `task` is the specific "
+            "instruction for that worker, or, only when next is FINISH, the final "
+            "answer to give the user."
+        )
+    )
+
+    def supervisor_node(state: AgentState) -> dict[str, Any]:
+        decision = structured_model.invoke([system_prompt, *state["messages"]])
+        if decision.next != "FINISH" and decision.next not in worker_names:
+            raise ValueError(
+                f"supervisor selected unknown worker {decision.next!r}; "
+                f"valid values: {[*worker_names, 'FINISH']}"
+            )
+        # `task` means "the instruction for the next worker" when routing, and
+        # "the final answer" when next == FINISH — uniformly just the message
+        # content, no routing-arrow prefix. A prefix would leak internal
+        # plumbing into conversation content a worker itself reads as context,
+        # and would make FINISH's "final answer" read as a routing note instead
+        # of an answer.
+        return {
+            "messages": [AIMessage(content=decision.task)],
+            "scratch": {**state.get("scratch", {}), "next": decision.next},
+        }
+
+    def _route_from_supervisor(state: AgentState) -> str:
+        next_worker = state.get("scratch", {}).get("next")
+        return END if next_worker in (None, "FINISH") else next_worker
+
+    builder = StateGraph(AgentState)
+    builder.add_node("supervisor", supervisor_node)
+    builder.add_edge(START, "supervisor")
+
+    for worker in config.workers:
+        worker_graph = load_and_compile_agent(Path(worker.config))
+        builder.add_node(worker.name, worker_graph)
+        builder.add_edge(worker.name, "supervisor")
+
+    builder.add_conditional_edges("supervisor", _route_from_supervisor)
 
     return builder.compile(checkpointer=checkpointer)

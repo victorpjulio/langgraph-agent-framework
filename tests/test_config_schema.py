@@ -115,3 +115,25 @@ def test_model_router_accepts_agent_config_with_no_model():
     )
     assert config.model is None
     assert config.model_router.candidates[0].provider == "ollama"
+
+
+def test_supervisor_requires_at_least_one_worker():
+    with pytest.raises(ValueError, match="requires at least one entry in workers"):
+        AgentConfig.model_validate(
+            {
+                "name": "sup",
+                "model": {"provider": "anthropic", "model": "x"},
+                "graph": "supervisor",
+            }
+        )
+
+
+def test_supervisor_worker_config_paths_resolve_to_absolute():
+    config = load_agent_config(FIXTURES / "supervisor_agent.yaml")
+    assert config.graph == "supervisor"
+    assert len(config.workers) == 2
+    for worker in config.workers:
+        assert Path(worker.config).is_absolute()
+        assert Path(worker.config).exists()
+    assert config.workers[0].name == "research"
+    assert config.workers[0].config.endswith("workers/worker_research.yaml")
