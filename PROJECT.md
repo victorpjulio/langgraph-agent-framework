@@ -919,6 +919,7 @@ tools:
   - kafka_lag
   - pagerduty_incidents
   - github_lookup
+  - find_root_cause          # examples/agents/ops-triage/tools.py — see below
   - {type: a2a, name: memory_recall, url: http://localhost:8101, skill: recall}
   - {type: a2a, name: memory_write, url: http://localhost:8101, skill: remember}
   - {type: a2a, name: knowledge_base, url: http://localhost:8102, skill: retrieve}
@@ -928,6 +929,27 @@ guidebooks:
   - ops-triage.md   # ### Case: sections; below-threshold fallback calls the
                      # knowledge_base A2A tool above, not a local retriever node
 ```
+
+**`find_root_cause` — a domain-agnostic correlation algorithm, not a ported
+subsystem.** Informed by a real Apple-internal alert-correlation pipeline (Kafka
+ingestion → TigerGraph topology → PagerDuty status), examined and confirmed to
+already separate cleanly: the actual correlation core there is pure graph analysis
+with zero PagerDuty/alert-specific logic in it — BFS a dependency adjacency to depth
+N, compute each active node's fan-in among other active nodes, pick the induced
+subgraph's leaves (tie-broken by highest fan-in) as root causes, and derive a
+`single_alert`/`common_dependency`/`deepest_downstream`/`ambiguous` label from the
+fan-in shape for free. Only that core is worth lifting — the real system's entity
+resolution (PagerDuty title parsing, alias lists) and its hardcoded three-state
+"active" signal are genuinely alert-specific and stay out, per the same Non-goals
+reasoning that keeps `ac_auth` and the alert-correlation subsystem itself out of
+core. `find_root_cause(active_entities: set[str], adjacency: dict[str, set[str]])`
+takes plain data — for the example, a stubbed in-memory adjacency; a real deployment
+would source it from `tigergraph_query` or any other topology-shaped tool, not a
+framework dependency. Needs no new framework machinery at all — no config schema
+addition, no graph-compiler change — which is exactly why it belongs here as a tool
+inside an example, not as a new numbered section: the framework's tool registry
+(§3) already handles an arbitrary computational tool like this one identically to
+`web_fetch`.
 
 `ops-triage` exercises nearly every open component at once: multi-provider fallback
 (§4), a wide local tool set mirroring `businessconnect`'s shape (§3), the guidebook +
