@@ -140,16 +140,30 @@ connect to a real local subprocess; `url` (+ optional `transport: sse`, defaulti
 different strings for the two sides of the same transport, not a typo either side
 could get away with copying from the other.
 
-⚠️ **The HTTP paths are verified only up to "reaches real connection code and fails
-correctly," not a live round trip** — this sandbox denies binding a listening TCP
-socket at all (confirmed by hand: even a bare `socket.bind()` on localhost raises
-`PermissionError: Operation not permitted`), which is a different restriction from the
-earlier finding that only *outgoing* dials from certain CLI binaries were blocked.
-Outgoing connections from Python work fine — a resolve attempt against a real,
-unlisted port fails with a genuine `ExceptionGroup` from real client connection code,
-not a bug — but a real, live server-round-trip test needs a listening process started
-outside this sandbox (same shape as the `ollama pull` pattern: something the user runs
-in their own terminal, verified from here after).
+⚠️→✅ **The HTTP paths are now verified live, not just "reaches real connection
+code and fails correctly."** This sandbox denies binding a listening TCP socket at
+all (confirmed by hand: even a bare `socket.bind()` on localhost raises
+`PermissionError: Operation not permitted`) — so the user started `tests/fixtures/
+mcp_http_echo_server.py streamable-http` manually, outside this sandbox, same
+pattern as `ollama pull`. Once it was up: real tool discovery, a real invocation
+through `ToolRegistry` directly, and a real invocation through a full compiled
+graph with `ToolNode` dispatch — all against the actual running server, no mocking.
+The negative case stays covered too: a resolve attempt against a genuinely unlisted
+port still fails with a real `ExceptionGroup` from actual client connection code,
+now on a dedicated port distinct from the live server's so the two tests can't
+collide depending on whether that server happens to be up.
+
+⚠️ **A second instance of the same class of restriction, this time hitting our own
+test code, not a third-party binary.** Confirmed by hand: `socket.create_connection`
+(raw, low-level) raises the same `PermissionError` as `socket.bind()`, even when the
+target is genuinely reachable — proven seconds apart by a real MCP round trip
+succeeding through `httpx` (what our actual client code uses) against the exact
+same port a raw socket connect couldn't reach. This is the identical pattern already
+documented for the `ollama` CLI's blocked raw dial, just discovered a second time
+via a test's own reachability probe rather than a third-party binary. The live-HTTP
+test's `_http_mcp_server_reachable()` helper uses `urllib.request` (stdlib, goes
+through whatever this sandbox's proxying actually is) instead of raw sockets for
+exactly this reason.
 
 **RAG and memory are both just tool bindings, not special-cased.** A knowledge-base
 retriever or a memory read/write pair can be either a native `@tool` or an MCP server —
@@ -727,7 +741,7 @@ this, not settled by this sketch.
 | Phase | Deliverable |
 |---|---|
 | v0.1 ✅ | Config schema + single-agent ReAct graph + CLI `run`, one model provider (Anthropic, since that's the known-good baseline), config/graph-compiler unit tests (§11) using a fake chat model — done, including `research-lookup` running end to end |
-| v0.2 ✅ | Multi-provider model layer, tool registry (MCP + native tools), fallback models — all seven providers (§4), real `.with_fallbacks()` chaining, and MCP over stdio + streamable-http + SSE (§3) done. One honest gap: HTTP MCP verified only to "reaches real connection code, fails correctly" — a live round trip needs a server started outside this sandbox's bind restriction. |
+| v0.2 ✅ | Multi-provider model layer, tool registry (MCP + native tools), fallback models — all seven providers (§4), real `.with_fallbacks()` chaining, and MCP over stdio + streamable-http + SSE (§3) done, **including a live HTTP round trip** (a real server started outside this sandbox, then a real tool discovery + invocation through `ToolRegistry` and a full compiled graph) — v0.2's last loose end is closed. |
 | v0.3 ✅ | ~~Supervisor/subgraph composition (multi-agent)~~ ✅ (§2 — verified live: a real two-worker supervisor, real local models, no mocking, correctly routes a math question to one worker and a geography question to the other, both producing correct final answers), ~~checkpointer persistence~~ ✅ (§5, SQLite), ~~dynamic model routing~~ ✅ (§14, `framework/model_router.py` + `ReliabilityTracker` — verified live: the same real config routes a "debug" prompt to Anthropic and a "summarize" prompt to a local ollama model, with no ANTHROPIC_API_KEY set, failing only on the candidate that genuinely needed it) |
 | v0.4 | Corpus: inlined skill tiers + `SkillRegistry`/`load_skill` lazy tool, guidebooks + retriever-node fallback; Memory & RAG (§13): `knowledge_bases:` retriever tool, opt-in long-term memory via LangGraph `Store` |
 | v0.5 | `serve` + streaming API, human-in-the-loop approval gates, A2A client (`type: a2a` tool binding) + `ops-triage` complex example (Decision 4) |

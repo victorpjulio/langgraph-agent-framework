@@ -124,16 +124,23 @@ future async entry point without rethinking it.
 you use the wrong one for that side — it just fails to connect. Confirmed by hand, not
 obvious from either library's docs alone.
 
-## This sandbox blocks binding a listening socket entirely — different from the ollama-CLI finding
+## This sandbox blocks raw sockets — both binding and connecting — but not real HTTP clients
 
 A bare `socket.bind(('127.0.0.1', PORT))` raises `PermissionError: Operation not
 permitted` here, confirmed by hand — no local HTTP/MCP test server can be spun up and
 tested against from within this session, regardless of implementation correctness.
-This is **not** the same restriction as the `ollama` CLI's blocked *outgoing* dial
-(`dial tcp ... operation not permitted`) found earlier — that one blocks a specific
-binary's egress; this one blocks *any* process from listening at all. Outgoing
-connections work fine (confirmed: a resolve attempt against an unlisted port fails with
-a real `ExceptionGroup` from genuine client code, not a permission error). If a task
+**The same is true of `socket.create_connection` (raw, low-level outgoing connect)** —
+confirmed by hand a second time, on our own test code this time: it raised the exact
+same `PermissionError` against a port that was genuinely reachable, proven seconds
+apart by a real MCP round trip succeeding through `httpx` (what our actual client
+code uses) against that identical port. **Higher-level HTTP clients (`httpx`, `urllib.
+request`) go through whatever this sandbox's proxying actually is and work fine; raw
+`socket` calls — bind or connect — don't.** This is the same class of restriction as
+the `ollama` CLI's blocked raw dial (`dial tcp ... operation not permitted`) found
+earlier — that one blocked a specific binary's egress; this blocks the `socket` module
+directly, for both directions. If you need a reachability check in a test, use
+`urllib.request`/`httpx`, never `socket.create_connection` — `tests/test_tool_
+registry.py`'s `_http_mcp_server_reachable()` learned this the hard way. If a task
 needs a real listening server to test against, it has to be started outside this
 sandbox (the user's own terminal) — same pattern as `ollama pull`.
 

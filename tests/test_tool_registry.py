@@ -1,4 +1,6 @@
 import sys
+import urllib.error
+import urllib.request
 from pathlib import Path
 
 import pytest
@@ -8,6 +10,13 @@ from framework.config_schema import ToolBinding
 from framework.tool_registry import ToolRegistry, _build_connection
 
 MCP_ECHO_SERVER = str(Path(__file__).parent / "fixtures" / "mcp_echo_server.py")
+# The live HTTP server (started manually, outside this sandbox — see
+# test_mcp_binding_over_real_http_transport) listens on 8791. The "nothing is
+# listening" negative test below deliberately uses a different port so it
+# doesn't spuriously start passing/failing depending on whether that server
+# happens to be up when the suite runs.
+HTTP_MCP_LIVE_PORT = 8791
+HTTP_MCP_NOTHING_LISTENING_PORT = 18791
 
 
 @tool
@@ -83,10 +92,57 @@ def test_mcp_binding_with_url_reaches_real_connection_code_and_fails_cleanly():
     "nothing is listening," not at a bug in connection construction/dispatch."""
     registry = ToolRegistry()
     binding = ToolBinding(
-        type="mcp", name="nothing-here", url="http://127.0.0.1:8791/mcp"
+        type="mcp",
+        name="nothing-here",
+        url=f"http://127.0.0.1:{HTTP_MCP_NOTHING_LISTENING_PORT}/mcp",
     )
     with pytest.raises(ExceptionGroup):
         registry.resolve([binding])
+
+
+def _http_mcp_server_reachable(port: int = HTTP_MCP_LIVE_PORT) -> bool:
+    """Uses `urllib.request` (stdlib), deliberately not `socket.create_
+    connection` — confirmed by hand: raw socket connects are denied in this
+    sandbox (`PermissionError: Operation not permitted`) even when the target
+    is genuinely reachable via a real HTTP client, the same pattern already
+    documented for the `ollama` CLI binary's blocked raw dial, just hitting a
+    plain reachability probe this time instead of a third-party binary."""
+    try:
+        urllib.request.urlopen(f"http://127.0.0.1:{port}/mcp", timeout=1)
+        return True
+    except urllib.error.HTTPError:
+        return True  # reached the server; it just didn't like a bare GET
+    except OSError:
+        return False
+
+
+@pytest.mark.skipif(
+    not _http_mcp_server_reachable(),
+    reason=(
+        "needs `uv run python tests/fixtures/mcp_http_echo_server.py "
+        "streamable-http` running on 127.0.0.1:8791, started manually outside "
+        "this sandbox (binding a listening socket here is denied — confirmed "
+        "by hand). Skips cleanly when it isn't there, so the suite's "
+        "'never hits the real network by default' invariant stays true; runs "
+        "for real whenever that server happens to be up."
+    ),
+)
+def test_mcp_binding_over_real_http_transport():
+    """The one MCP transport this suite otherwise only verifies to "reaches
+    real connection code, fails correctly" (§3) — confirmed live, for real:
+    real tool discovery and a real invocation against a real streamable-http
+    MCP server, round-tripping through the actual sync bridge. Verified by
+    hand outside this test too, including through a full compiled graph with
+    ToolNode dispatch — this test covers the ToolRegistry-level round trip."""
+    registry = ToolRegistry()
+    binding = ToolBinding(
+        type="mcp", name="echo-http", url=f"http://127.0.0.1:{HTTP_MCP_LIVE_PORT}/mcp"
+    )
+    resolved = registry.resolve([binding])
+
+    assert [t.name for t in resolved] == ["echo_reverse"]
+    result = resolved[0].invoke({"text": "hello streamable-http"})
+    assert result[0]["text"] == "ptth-elbamaerts olleh"
 
 
 def test_mcp_binding_without_command_raises_value_error():
