@@ -479,32 +479,54 @@ same relationship as §4 to Anthropic/OpenAI/etc.
 and aren't the same problem:**
 
 1. **Identity has nowhere to live today, and `AgentState` (§5) is the wrong place for
-   it.** Confirmed by hand: `graph.invoke(input, config={"configurable": {...}})`
-   delivers `configurable` to any node function accepting a `config: RunnableConfig`
-   parameter, and — critically — `configurable` is **not** part of checkpointed state.
-   That's exactly right for identity: "who is running this turn" is a property of the
-   invocation, not conversation content, and it shouldn't get persisted into a
-   checkpoint alongside `messages` or be replayable/resumable as if it were history.
-   So identity is threaded via `config={"configurable": {"identity": ...}}` at
-   `run_agent()`/CLI invocation time, read by an `authorize` node (below) via its
-   `config` parameter — not a new `AgentState` field.
+   it — and it turns out to be two identity concepts, not one.** Confirmed by hand:
+   `graph.invoke(input, config={"configurable": {...}})` delivers `configurable` to
+   any node function accepting a `config: RunnableConfig` parameter, and —
+   critically — `configurable` is **not** part of checkpointed state. That's exactly
+   right for identity: "who is running this turn" is a property of the invocation, not
+   conversation content, and it shouldn't get persisted into a checkpoint alongside
+   `messages` or be replayable/resumable as if it were history. But a real integration
+   guide for the system this section is informed by draws a hard line between two
+   token types with different failure modes if confused: a **user token** (the actual
+   end-user's credential, used for permission checks — "does *this person* have
+   access") and a **service token** (the framework's own bot identity, derived from
+   its own certificate, used for lifecycle/system operations done *as the service
+   itself*, not on the end user's behalf). Conflating them is a named failure mode in
+   that guide, not a hypothetical — so `configurable` needs both:
+   `{"identity": ..., "service_identity": ...}`, read by whichever node needs which
+   one. `authorize`-style checks (below) always use `identity`; anything a tool does
+   that isn't gated on the end user's own permissions (registering a resource it just
+   created, say) would use `service_identity` instead. Neither is a new `AgentState`
+   field — both live in `configurable`, for the same reason identity alone did.
 2. **A pluggable `Authorizer` interface, called per-tool, not per-agent.** Only tools
    that declare an authorization requirement get checked; a generic tool like
    `web_fetch` has no "resource" concept and is never gated. This mirrors the real
    system's own client shape almost exactly — its `authorize()` call takes flat
    `resource_type` + `resource_id` + `action` parameters and builds the full
    `{subject, resource, action}` triple internally — so the framework-side interface
-   is deliberately just as flat, and deliberately **binary** (`allow: bool`, no
-   third "needs approval" state) — the real policy this was informed by returns
-   exactly that, no more: `allow` plus a debug `context` object, nothing tri-state.
-   An earlier sketch of this section speculated a `needs_approval` outcome tying into
-   §6's `interrupt()`; the real system doesn't have that shape at the policy layer
-   (application-level sharing/approval is a separate workflow, one level up, not part
-   of the authorization check itself), so this design doesn't invent one either:
+   is deliberately just as flat. The *role* check is binary (`allow: bool`, no
+   third "needs approval" state — the real policy this was informed by returns
+   exactly that, no more: `allow` plus a debug `context` object, nothing tri-state; an
+   earlier sketch of this section speculated a `needs_approval` outcome tying into
+   §6's `interrupt()`, which the real system doesn't have at the policy layer, so this
+   design doesn't invent one either). But the *separate* ownership/topology check
+   that combines with it is genuinely tri-state in the real integration — found,
+   `NOT_FOUND` (404-worthy — the resource just isn't in this workspace), or
+   `UNAVAILABLE` (the topology system is down, but the role check itself still
+   answered — a fail-open/fail-closed choice the *caller* has to make explicitly, not
+   something this framework should decide silently on anyone's behalf). So the
+   decision object carries both, independently:
 
 ```python
 class AuthorizationDecision(BaseModel):
-    allow: bool
+    allow: bool                        # the role check — binary, no third state
+    resource_verified: bool | None     # the ownership/topology check — None means
+                                        # unavailable, not denied; True/False is a
+                                        # real found/not-found answer. Whether an
+                                        # unavailable check should be treated as fail-
+                                        # open or fail-closed is a decision for
+                                        # whoever configures the Authorizer, not a
+                                        # default this framework should pick quietly.
     reason: str | None = None
 
 class Authorizer(Protocol):
@@ -541,12 +563,17 @@ tools:
 agents with no protected tools get the exact same graph shape as today. For each
 pending tool call in the latest AI message: no `authorization:` config → pass through
 unchanged; otherwise extract `resource_id` via `resource_id_from`, call
-`Authorizer.check(identity, resource_type, action, resource_id)`, and on denial,
-**don't call the real tool at all** — synthesize a `ToolMessage` saying access was
-denied so the agent can react (apologize, try something else) without the real tool
-ever executing. This keeps the check a hard gate, not an advisory one, the same
-"raise/deny loudly, don't degrade quietly" posture as everything else unbuilt-but-
-guarded in this codebase.
+`Authorizer.check(identity, resource_type, action, resource_id)`. `allow=False` is an
+unconditional deny — **don't call the real tool at all**, synthesize a `ToolMessage`
+saying access was denied so the agent can react (apologize, try something else)
+without the real tool ever executing. `resource_verified=None` (topology check
+unavailable) is *not* automatically a deny — the `authorize` node reads the
+`Authorizer`'s own configured fail-open/fail-closed policy to decide, rather than this
+framework silently picking one on the config author's behalf. This keeps the role
+check a hard gate, not an advisory one, the same "raise/deny loudly, don't degrade
+quietly" posture as everything else unbuilt-but-guarded in this codebase — while still
+leaving room for the one part of this that's a genuine, named-in-the-source policy
+choice rather than a correctness question.
 
 ⚠️ **Real cross-milestone dependency, same shape as §14's tie to §13's `Store`:**
 identity needs to reach a remote agent across a `type: a2a` tool call (§3/§8, v0.5) —
