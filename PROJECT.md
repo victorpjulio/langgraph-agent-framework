@@ -504,34 +504,56 @@ and aren't the same problem:**
    system's own client shape almost exactly — its `authorize()` call takes flat
    `resource_type` + `resource_id` + `action` parameters and builds the full
    `{subject, resource, action}` triple internally — so the framework-side interface
-   is deliberately just as flat. The *role* check is binary (`allow: bool`, no
-   third "needs approval" state — the real policy this was informed by returns
-   exactly that, no more: `allow` plus a debug `context` object, nothing tri-state; an
-   earlier sketch of this section speculated a `needs_approval` outcome tying into
-   §6's `interrupt()`, which the real system doesn't have at the policy layer, so this
-   design doesn't invent one either). But the *separate* ownership/topology check
-   that combines with it is genuinely tri-state in the real integration — found,
-   `NOT_FOUND` (404-worthy — the resource just isn't in this workspace), or
-   `UNAVAILABLE` (the topology system is down, but the role check itself still
-   answered — a fail-open/fail-closed choice the *caller* has to make explicitly, not
-   something this framework should decide silently on anyone's behalf). So the
-   decision object carries both, independently:
+   is deliberately just as flat, **plus one parameter this design was missing until a
+   closer look at the source: `workspace`.** Every real call is workspace-scoped —
+   authorization is always evaluated *within* a workspace, and a role granted in one
+   workspace implies nothing in another. `workspace` isn't tool-binding config (a
+   `read_notebook` tool doesn't have one fixed workspace — the calling context does),
+   so it's sourced from `configurable` alongside `identity`, not from YAML. The *role*
+   check itself is binary (`allow: bool`, no third "needs approval" state — the real
+   policy returns exactly that, no more: `allow` plus a debug `context` object,
+   nothing tri-state; an earlier sketch of this section speculated a `needs_approval`
+   outcome tying into §6's `interrupt()`, which the real system doesn't have at the
+   policy layer, so this design doesn't invent one either). The *separate*
+   ownership/topology check that combines with it is genuinely **four-state**, not
+   binary and not the two-state `bool | None` an earlier pass here used — the real
+   integration distinguishes an *expected* no-check (`SKIPPED`, for workspace-level
+   operations like list/create that have no specific resource yet) from a *failed*
+   check (`UNAVAILABLE`, the topology system is down but the role check still
+   answered) from an actual found/not-found answer. Collapsing skipped and
+   unavailable into one `None` value was throwing away real information:
 
 ```python
+from enum import Enum
+
+class ResourceVerification(str, Enum):
+    VERIFIED = "verified"          # role check passed AND resource confirmed to
+                                    # belong to this workspace
+    NOT_VERIFIED = "not_verified"  # resource doesn't belong to this workspace —
+                                    # 404-worthy, not 403-worthy
+    SKIPPED = "skipped"            # workspace-level operation, no resource_id to
+                                    # verify — expected, not a failure
+    UNAVAILABLE = "unavailable"    # the topology/ownership system itself is down;
+                                    # the role check still answered. Fail-open vs.
+                                    # fail-closed here is a decision for whoever
+                                    # configures the Authorizer, not a default this
+                                    # framework should pick quietly.
+
 class AuthorizationDecision(BaseModel):
-    allow: bool                        # the role check — binary, no third state
-    resource_verified: bool | None     # the ownership/topology check — None means
-                                        # unavailable, not denied; True/False is a
-                                        # real found/not-found answer. Whether an
-                                        # unavailable check should be treated as fail-
-                                        # open or fail-closed is a decision for
-                                        # whoever configures the Authorizer, not a
-                                        # default this framework should pick quietly.
+    allow: bool                                # the role check — binary, no third state
+    resource_verification: ResourceVerification
     reason: str | None = None
 
 class Authorizer(Protocol):
     def check(
-        self, identity: Identity, resource_type: str, resource_id: str, action: str
+        self,
+        identity: Identity,
+        workspace: str,
+        resource_type: str,
+        resource_id: str | None,     # None for workspace-level checks — see below
+        action: str,                 # owner | editor | executor | viewer — the real
+                                      # role hierarchy; "readonly" is a deprecated
+                                      # alias for "executor", not a fifth peer value
     ) -> AuthorizationDecision: ...
 
 class Identity(BaseModel):
@@ -542,7 +564,10 @@ class Identity(BaseModel):
                                         # framework never reads this itself
 ```
 
-**Config shape** — authorization metadata lives on the tool binding, not the agent:
+**Config shape** — authorization metadata lives on the tool binding, not the agent.
+`resource_id_from` is optional: omitting it means a workspace-level check (no specific
+resource yet — list, "can I create"), matching `resource_id=None` above and the real
+integration's own `resource_id=""` convention for that case:
 
 ```yaml
 authorizer: myproject.auth:oma_authorizer   # dotted ref, agent-level, optional
@@ -550,11 +575,15 @@ tools:
   - name: read_notebook
     authorization:
       resource_type: notebook
-      action: viewer            # owner|editor|executor|viewer — a role-hierarchy
-                                 # check, not an arbitrary verb; deliberately
-                                 # matching the real system's own action vocabulary
-                                 # rather than inventing a parallel one
-      resource_id_from: notebook_id   # which tool-call arg supplies the resource id
+      action: viewer                 # owner|editor|executor|viewer
+      resource_id_from: notebook_id  # which tool-call arg supplies the resource id
+  - name: create_notebook
+    authorization:
+      resource_type: notebook
+      action: editor                 # workspace-level check: no resource_id_from,
+                                      # nothing exists yet to check ownership of —
+                                      # the authorize node passes resource_id=None
+                                      # and expects resource_verification=SKIPPED
   - name: web_fetch    # no `authorization:` block -> never checked
 ```
 
@@ -562,20 +591,45 @@ tools:
 `agent` and `tools` — only when at least one bound tool declares `authorization:`, so
 agents with no protected tools get the exact same graph shape as today. For each
 pending tool call in the latest AI message: no `authorization:` config → pass through
-unchanged; otherwise extract `resource_id` via `resource_id_from`, call
-`Authorizer.check(identity, resource_type, action, resource_id)`. `allow=False` is an
-unconditional deny — **don't call the real tool at all**, synthesize a `ToolMessage`
-saying access was denied so the agent can react (apologize, try something else)
-without the real tool ever executing. `resource_verified=None` (topology check
-unavailable) is *not* automatically a deny — the `authorize` node reads the
-`Authorizer`'s own configured fail-open/fail-closed policy to decide, rather than this
-framework silently picking one on the config author's behalf. This keeps the role
-check a hard gate, not an advisory one, the same "raise/deny loudly, don't degrade
+unchanged; otherwise extract `resource_id` via `resource_id_from` (or pass `None` if
+absent — a workspace-level check), call `Authorizer.check(identity, workspace,
+resource_type, resource_id, action)`. `allow=False` is an unconditional deny — **don't
+call the real tool at all**, synthesize a `ToolMessage` saying access was denied so the
+agent can react (apologize, try something else) without the real tool ever executing.
+`resource_verification=UNAVAILABLE` is *not* automatically a deny — the `authorize`
+node reads the `Authorizer`'s own configured fail-open/fail-closed policy to decide,
+rather than this framework silently picking one on the config author's behalf;
+`SKIPPED` is not a failure at all and never gates anything on its own. This keeps the
+role check a hard gate, not an advisory one, the same "raise/deny loudly, don't degrade
 quietly" posture as everything else unbuilt-but-guarded in this codebase — while still
-leaving room for the one part of this that's a genuine, named-in-the-source policy
-choice rather than a correctness question.
+leaving room for the parts of this that are genuine, named-in-the-source policy
+choices rather than correctness questions.
+
+⚠️ **A third pattern this design doesn't address at all, named here so it isn't
+mistaken for already-covered: filtering a result set by access, not gating one call.**
+A real "list resources in a workspace" flow is: one workspace-level role check, then a
+*paginated, filtered* query against the topology/ownership system for which resources
+the caller can actually see, then a domain-data fetch scoped to just those IDs. That's
+structurally different from "check once, then allow or deny one tool call" — it's
+authorization-scoped *filtering of a collection*, not a binary gate on a single
+resource. Forcing it through the `authorize` node above would be the wrong shape
+entirely (there's no single `resource_id` to check before the tool runs — the whole
+point is discovering which ids are visible). A `list_*`-style tool needs its own
+integration path, likely calling something registry-shaped directly rather than going
+through `Authorizer.check()` at all. Not designed here — deliberately left as a named
+gap rather than bent to fit the single-resource shape above.
 
 ⚠️ **Real cross-milestone dependency, same shape as §14's tie to §13's `Store`:**
+identity needs to reach a remote agent across a `type: a2a` tool call (§3/§8, v0.5) —
+that's a wire-format concern (a header or field carrying `Identity`) that doesn't
+exist yet because A2A itself isn't built yet. This section can't fully close until
+§8's A2A client does.
+
+**Open, deliberately unresolved here:** how a *native* tool reference (currently a
+bare string in `tools:`) attaches an `authorization:` block without inventing a
+fourth `ToolRef` shape — likely `ToolBinding` grows a `type: native` variant reusing
+its existing `name` field, but that's a real schema decision for whoever implements
+this, not settled by this sketch.
 identity needs to reach a remote agent across a `type: a2a` tool call (§3/§8, v0.5) —
 that's a wire-format concern (a header or field carrying `Identity`) that doesn't
 exist yet because A2A itself isn't built yet. This section can't fully close until
