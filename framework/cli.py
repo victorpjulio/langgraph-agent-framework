@@ -8,6 +8,11 @@ path rather than dotted import — agent directory names aren't required to be
 valid Python identifiers (`research-lookup` isn't), so `importlib.import_module`
 can't reach them. `--tools-module` remains as an explicit dotted-path override
 for anyone who *does* want to ship tools as a real installed package.
+
+`--checkpoint-db` + `--thread-id` (v0.3, §5) give `run` real cross-invocation
+persistence via `SqliteSaver` — confirmed by hand that a second `run_agent()` call
+against the same db file and thread id sees the first call's messages, not just its
+own. Omitting both keeps the original no-persistence behavior exactly as before.
 """
 
 from __future__ import annotations
@@ -16,11 +21,14 @@ import argparse
 import importlib
 import importlib.util
 import sys
+from contextlib import contextmanager
 from pathlib import Path
 
 from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.messages import HumanMessage
 from langchain_core.tools import BaseTool
+from langgraph.checkpoint.base import BaseCheckpointSaver
+from langgraph.checkpoint.sqlite import SqliteSaver
 
 from framework.config_schema import load_agent_config
 from framework.graph_compiler import compile_agent_graph
@@ -57,6 +65,18 @@ def _load_tool_registry(agent_dir: Path, tools_module: str | None) -> ToolRegist
     return registry
 
 
+@contextmanager
+def _checkpointer_context(checkpoint_db: str | None):
+    """`SqliteSaver.from_conn_string` is itself a context manager — confirmed by
+    hand. `nullcontext(None)` keeps the no-persistence path identical to before
+    this existed: no checkpointer, no thread_id in config."""
+    if checkpoint_db is None:
+        yield None
+    else:
+        with SqliteSaver.from_conn_string(checkpoint_db) as saver:
+            yield saver
+
+
 def run_agent(
     name: str,
     prompt: str,
@@ -64,9 +84,13 @@ def run_agent(
     tools_module: str | None = None,
     *,
     model: BaseChatModel | None = None,
+    checkpointer: BaseCheckpointSaver | None = None,
+    thread_id: str | None = None,
 ) -> str:
     """`model` is a test-injection seam (mirrors compile_agent_graph's) — the
-    real CLI path never passes it, so `run` always resolves a real model."""
+    real CLI path never passes it, so `run` always resolves a real model.
+    `checkpointer`/`thread_id` must both be set or both be None — see `main()`'s
+    validation; this function itself doesn't re-check that combination."""
     agent_dir = agents_dir / name
     config_path = agent_dir / "config.yaml"
     if not config_path.exists():
@@ -74,8 +98,14 @@ def run_agent(
 
     config = load_agent_config(config_path)
     registry = _load_tool_registry(agent_dir, tools_module)
-    graph = compile_agent_graph(config, registry, model=model)
-    result = graph.invoke({"messages": [HumanMessage(prompt)], "scratch": {}})
+    graph = compile_agent_graph(config, registry, model=model, checkpointer=checkpointer)
+
+    invoke_config = {"configurable": {"thread_id": thread_id}} if thread_id else None
+    # NOTE: no "scratch" key here, deliberately — omitting a state key on invoke()
+    # preserves its checkpointed value rather than resetting it (confirmed by
+    # hand); nothing reads state["scratch"] yet, so this is a no-op today but
+    # would silently reset it every turn once something does, if it were passed.
+    result = graph.invoke({"messages": [HumanMessage(prompt)]}, config=invoke_config)
     return result["messages"][-1].content
 
 
@@ -98,6 +128,16 @@ def main(argv: list[str] | None = None) -> None:
         default=None,
         help="dotted path to a module exposing a TOOLS list of native tools",
     )
+    run_parser.add_argument(
+        "--checkpoint-db",
+        default=None,
+        help="SQLite file to persist conversation state in — requires --thread-id",
+    )
+    run_parser.add_argument(
+        "--thread-id",
+        default=None,
+        help="conversation id to persist/resume — requires --checkpoint-db",
+    )
 
     args = parser.parse_args(argv)
 
@@ -108,8 +148,21 @@ def main(argv: list[str] | None = None) -> None:
         for name in agents:
             print(name)
     elif args.command == "run":
+        if bool(args.checkpoint_db) != bool(args.thread_id):
+            print(
+                "--checkpoint-db and --thread-id must be used together", file=sys.stderr
+            )
+            raise SystemExit(1)
         try:
-            output = run_agent(args.agent, args.prompt, args.agents_dir, args.tools_module)
+            with _checkpointer_context(args.checkpoint_db) as checkpointer:
+                output = run_agent(
+                    args.agent,
+                    args.prompt,
+                    args.agents_dir,
+                    args.tools_module,
+                    checkpointer=checkpointer,
+                    thread_id=args.thread_id,
+                )
         except FileNotFoundError as exc:
             print(str(exc), file=sys.stderr)
             raise SystemExit(1) from exc

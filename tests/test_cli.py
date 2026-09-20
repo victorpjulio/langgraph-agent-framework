@@ -83,14 +83,18 @@ def test_main_list_reports_when_no_agents_found(tmp_path: Path, capsys):
 def test_main_run_delegates_to_run_agent(agents_dir: Path, monkeypatch, capsys):
     calls = {}
 
-    def fake_run_agent(name, prompt, agents_dir_arg, tools_module):
+    def fake_run_agent(name, prompt, agents_dir_arg, tools_module, *, checkpointer, thread_id):
         calls["args"] = (name, prompt, agents_dir_arg, tools_module)
+        calls["checkpointer"] = checkpointer
+        calls["thread_id"] = thread_id
         return "the answer"
 
     monkeypatch.setattr(cli, "run_agent", fake_run_agent)
     main(["--agents-dir", str(agents_dir), "run", "greeter", "what is up"])
 
     assert calls["args"] == ("greeter", "what is up", agents_dir, None)
+    assert calls["checkpointer"] is None
+    assert calls["thread_id"] is None
     assert capsys.readouterr().out.strip() == "the answer"
 
 
@@ -99,3 +103,57 @@ def test_main_run_missing_agent_exits_nonzero(agents_dir: Path, capsys):
         main(["--agents-dir", str(agents_dir), "run", "nope", "hi"])
     assert exc_info.value.code == 1
     assert "nope" in capsys.readouterr().err
+
+
+def test_main_run_requires_checkpoint_db_and_thread_id_together(agents_dir: Path, capsys):
+    with pytest.raises(SystemExit) as exc_info:
+        main(
+            [
+                "--agents-dir",
+                str(agents_dir),
+                "run",
+                "greeter",
+                "hi",
+                "--checkpoint-db",
+                "somewhere.db",
+            ]
+        )
+    assert exc_info.value.code == 1
+    assert "must be used together" in capsys.readouterr().err
+
+
+def test_run_agent_persists_across_separate_calls_via_sqlite(agents_dir: Path, tmp_path: Path):
+    """Not mocked: a real SqliteSaver file, two separate run_agent() calls (each
+    opening its own SqliteSaver context, simulating two separate CLI process
+    invocations) sharing a thread_id. The second call's fake model asserts on how
+    many messages it actually saw, proving history was loaded from disk, not
+    just that the function returned something."""
+    db_path = str(tmp_path / "convo.db")
+    seen_message_counts = []
+
+    class RecordingFakeModel(GenericFakeChatModel):
+        def bind_tools(self, tools, *, tool_choice=None, **kwargs):
+            return self
+
+        def invoke(self, messages, *args, **kwargs):
+            seen_message_counts.append(len(messages))
+            return super().invoke(messages, *args, **kwargs)
+
+    with cli._checkpointer_context(db_path) as checkpointer:
+        model1 = RecordingFakeModel(messages=iter([AIMessage(content="turn one")]))
+        run_agent(
+            "greeter", "hello", agents_dir, model=model1,
+            checkpointer=checkpointer, thread_id="conversation-1",
+        )
+
+    with cli._checkpointer_context(db_path) as checkpointer:
+        model2 = RecordingFakeModel(messages=iter([AIMessage(content="turn two")]))
+        output = run_agent(
+            "greeter", "again", agents_dir, model=model2,
+            checkpointer=checkpointer, thread_id="conversation-1",
+        )
+
+    assert output == "turn two"
+    # turn 1: just "hello" (1 message). turn 2: "hello" + turn-1's AI reply +
+    # "again" (3 messages) -- proves the second call loaded turn 1's history.
+    assert seen_message_counts == [1, 3]

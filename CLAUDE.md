@@ -93,6 +93,26 @@ a real `ExceptionGroup` from genuine client code, not a permission error). If a 
 needs a real listening server to test against, it has to be started outside this
 sandbox (the user's own terminal) — same pattern as `ollama pull`.
 
+## Omitting a state key on `.invoke()` preserves it; passing it resets it
+
+Confirmed by hand: with a checkpointer attached, `graph.invoke({"messages": [...]})`
+(no `scratch` key at all) keeps `scratch`'s prior checkpointed value; `graph.invoke(
+{"messages": [...], "scratch": {}})` wipes it back to empty every single call. The CLI
+used to pass `"scratch": {}` unconditionally — harmless before persistence existed
+(nothing to wipe), a live bug the moment it did. Fixed by dropping the key from the
+invoke call entirely, not by special-casing it only for checkpointed runs. If you add a
+second state field, default to *not* including it in the invoke payload unless you
+specifically mean to overwrite it this turn.
+
+## `SqliteSaver.from_conn_string()` is a context manager, not a plain constructor
+
+It's typed `Iterator[SqliteSaver]` and has to be used as `with SqliteSaver.
+from_conn_string(path) as saver:`. `framework/cli.py`'s `_checkpointer_context()`
+wraps this (and the no-persistence `None` case) behind one context manager so
+`main()` doesn't need two code paths. Confirmed by hand that a second, separate
+`with` block against the same db file and `thread_id` — simulating a second CLI
+process — sees the first block's messages, not just its own.
+
 ## Tests never hit a real provider API or the real network
 
 Model calls are faked with `langchain_core.language_models.fake_chat_models.

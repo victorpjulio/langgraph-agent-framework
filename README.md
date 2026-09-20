@@ -25,6 +25,12 @@ uv run python -m framework --agents-dir examples/agents list
 export ANTHROPIC_API_KEY=...
 uv run python -m framework --agents-dir examples/agents run research-lookup "what's on example.com?"
 
+# persist a conversation across separate runs — same --thread-id resumes it
+uv run python -m framework --agents-dir examples/agents run local-echo "remember: 42" \
+  --checkpoint-db /tmp/convo.db --thread-id demo
+uv run python -m framework --agents-dir examples/agents run local-echo "what did I say to remember?" \
+  --checkpoint-db /tmp/convo.db --thread-id demo
+
 # run the test suite
 uv run pytest tests/ -v
 ```

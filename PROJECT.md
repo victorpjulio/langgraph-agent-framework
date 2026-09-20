@@ -155,7 +155,7 @@ forced-tool-choice semantics genuinely differ across providers — a fallback fi
 mid-conversation can change how tool calls come back, not just which model answers.
 Document this as a known limitation rather than building a translation layer for it.
 
-### 5. State & persistence
+### 5. State & persistence — **checkpointer persistence built (v0.3), SQLite not Postgres/Redis**
 LangGraph requires an explicit state schema (TypedDict/Pydantic). **v0.1–v0.3 default:
 one shared flat schema for the whole graph** — `messages` (LangGraph's `add_messages`
 reducer) plus a generic `scratch: dict[str, Any]` namespaced by node name for private
@@ -163,10 +163,21 @@ working memory. This punts full subgraph-state-mapping (explicit per-node read/w
 transforms between parent and child schemas) until a real multi-agent example actually
 needs isolation — a shared schema means workers can technically read each other's
 scratch space, which is an accepted v0 tradeoff, not an oversight. Checkpointing uses
-LangGraph's `BaseCheckpointSaver` interface: in-memory for local dev, Postgres/Redis-
-backed for anything long-running — same role as the original's
-`session_manager.py`/`valkey_client.py`, but via LangGraph's own checkpointer
-abstraction instead of bespoke code.
+LangGraph's `BaseCheckpointSaver` interface: `SqliteSaver` (real, file-backed,
+cross-process persistence — confirmed live: a second CLI process, same db file and
+`--thread-id`, correctly recalled a fact from the first process's turn) when
+`--checkpoint-db`+`--thread-id` are both given on `run`, no checkpointer (today's
+original behavior, unchanged) otherwise. Postgres/Redis-backed remain open — SQLite
+covers "persists across CLI invocations on one machine," not "shared across multiple
+running instances," which is what a real deployment (§8, `serve`) would need.
+
+⚠️ **A real footgun found while wiring this: omitting a state key on `.invoke()`
+preserves its checkpointed value; passing it resets it — confirmed by hand.** The CLI
+used to unconditionally pass `"scratch": {}` on every call. Once persistence exists,
+that would silently wipe `scratch` every single turn instead of leaving it alone.
+Nothing reads `state["scratch"]` yet, so this was a latent bug, not (yet) an active
+one — fixed by dropping the key from the invoke call entirely rather than special-
+casing it only for checkpointed runs.
 
 ### 6. Human-in-the-loop
 Feature the original doesn't have: LangGraph's `interrupt()` gives a real pause/resume
@@ -646,7 +657,7 @@ this, not settled by this sketch.
 |---|---|
 | v0.1 ✅ | Config schema + single-agent ReAct graph + CLI `run`, one model provider (Anthropic, since that's the known-good baseline), config/graph-compiler unit tests (§11) using a fake chat model — done, including `research-lookup` running end to end |
 | v0.2 ✅ | Multi-provider model layer, tool registry (MCP + native tools), fallback models — all seven providers (§4), real `.with_fallbacks()` chaining, and MCP over stdio + streamable-http + SSE (§3) done. One honest gap: HTTP MCP verified only to "reaches real connection code, fails correctly" — a live round trip needs a server started outside this sandbox's bind restriction. |
-| v0.3 | Supervisor/subgraph composition (multi-agent), checkpointer persistence; dynamic model routing (§14) — paired here for scheduling only, not because the two are related |
+| v0.3 | Supervisor/subgraph composition (multi-agent), ~~checkpointer persistence~~ ✅ (§5, SQLite); dynamic model routing (§14) — paired here for scheduling only, not because the two are related |
 | v0.4 | Corpus: inlined skill tiers + `SkillRegistry`/`load_skill` lazy tool, guidebooks + retriever-node fallback; Memory & RAG (§13): `knowledge_bases:` retriever tool, opt-in long-term memory via LangGraph `Store` |
 | v0.5 | `serve` + streaming API, human-in-the-loop approval gates, A2A client (`type: a2a` tool binding) + `ops-triage` complex example (Decision 4) |
 | v0.6 | Auth plugin interface, LangSmith/OTel observability, docs + example agents; resource authorization (§15) — identity-in-config + pluggable `Authorizer` + `authorize` node, paired here with the auth plugin work since both are about who's allowed to do what, though §15's A2A-identity-propagation sub-piece needs v0.5's A2A client to exist first |
