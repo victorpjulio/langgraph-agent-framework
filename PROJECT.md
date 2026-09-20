@@ -492,12 +492,14 @@ and aren't the same problem:**
    access") and a **service token** (the framework's own bot identity, derived from
    its own certificate, used for lifecycle/system operations done *as the service
    itself*, not on the end user's behalf). Conflating them is a named failure mode in
-   that guide, not a hypothetical — so `configurable` needs both:
-   `{"identity": ..., "service_identity": ...}`, read by whichever node needs which
-   one. `authorize`-style checks (below) always use `identity`; anything a tool does
-   that isn't gated on the end user's own permissions (registering a resource it just
-   created, say) would use `service_identity` instead. Neither is a new `AgentState`
-   field — both live in `configurable`, for the same reason identity alone did.
+   that guide, not a hypothetical — so `configurable` needs both (plus `workspace`,
+   introduced in point 2 below — `configurable` ends up carrying three keys, not two):
+   `{"identity": ..., "service_identity": ..., "workspace": ...}`, read by whichever
+   node needs which one. `authorize`-style checks (below) always use `identity`;
+   anything a tool does that isn't gated on the end user's own permissions
+   (registering a resource it just created, say) would use `service_identity`
+   instead. None of these are a new `AgentState` field — all three live in
+   `configurable`, for the same reason identity alone did.
 2. **A pluggable `Authorizer` interface, called per-tool, not per-agent.** Only tools
    that declare an authorization requirement get checked; a generic tool like
    `web_fetch` has no "resource" concept and is never gated. This mirrors the real
@@ -620,16 +622,6 @@ through `Authorizer.check()` at all. Not designed here — deliberately left as 
 gap rather than bent to fit the single-resource shape above.
 
 ⚠️ **Real cross-milestone dependency, same shape as §14's tie to §13's `Store`:**
-identity needs to reach a remote agent across a `type: a2a` tool call (§3/§8, v0.5) —
-that's a wire-format concern (a header or field carrying `Identity`) that doesn't
-exist yet because A2A itself isn't built yet. This section can't fully close until
-§8's A2A client does.
-
-**Open, deliberately unresolved here:** how a *native* tool reference (currently a
-bare string in `tools:`) attaches an `authorization:` block without inventing a
-fourth `ToolRef` shape — likely `ToolBinding` grows a `type: native` variant reusing
-its existing `name` field, but that's a real schema decision for whoever implements
-this, not settled by this sketch.
 identity needs to reach a remote agent across a `type: a2a` tool call (§3/§8, v0.5) —
 that's a wire-format concern (a header or field carrying `Identity`) that doesn't
 exist yet because A2A itself isn't built yet. This section can't fully close until
