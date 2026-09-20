@@ -274,3 +274,25 @@ def test_supervisor_uses_fallback_model_for_its_own_decision(monkeypatch):
 
     assert result["messages"][-1].content == "done via fallback"
 
+
+def test_flatten_for_supervisor_recasts_ai_messages_as_human():
+    """Regression guard for a real, live finding (PROJECT.md §2): even one
+    prior AIMessage in history reliably breaks a real local model's
+    tool-calling-based structured output — confirmed fully isolated from any
+    graph. Don't let this get "simplified away" without re-reading why it's
+    here."""
+    from framework.graph_compiler import _flatten_for_supervisor
+
+    original = [
+        HumanMessage("what is 15% of 40?"),
+        AIMessage(content="Calculate 15% of 40."),
+        AIMessage(content="15% of 40 is 6."),
+    ]
+    flattened = _flatten_for_supervisor(original)
+
+    assert flattened[0] is original[0]  # HumanMessage untouched
+    assert isinstance(flattened[1], HumanMessage)
+    assert flattened[1].content == "Progress so far: Calculate 15% of 40."
+    assert isinstance(flattened[2], HumanMessage)
+    assert flattened[2].content == "Progress so far: 15% of 40 is 6."
+

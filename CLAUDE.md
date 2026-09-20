@@ -67,14 +67,32 @@ without testing the specific method.
 `qwen3.8` is a fine tool-caller (§3's MCP tests) and a fine chat model, but the first
 live run of the supervisor topology (§2) had it return a full sentence, then the
 literal computed answer, in a structured `next` field meant to hold one of a fixed set
-of worker names — both syntactically valid JSON, both semantically wrong. Confirmed by
-hand: adding an explicit system prompt naming every valid `next` value fixed it
-completely, live, immediately. The `ReliabilityTracker` (§14) tracks per-*candidate*
-outcomes, not per-model-and-task-shape — if a model is reliable at tool-calling but
-unreliable at multi-choice routing, that's two different reliability profiles the
-tracker currently can't distinguish. Not fixed, just worth knowing before assuming one
-observed failure (or one observed success) generalizes to a different task shape for
-the same model.
+of worker names — both syntactically valid JSON, both semantically wrong. Fixed by
+adding an explicit system prompt naming every valid `next` value. The
+`ReliabilityTracker` (§14) tracks per-*candidate* outcomes, not per-model-and-task-
+shape — if a model is reliable at tool-calling but unreliable at multi-choice routing,
+that's two different reliability profiles the tracker currently can't distinguish. Not
+fixed, just worth knowing before assuming one observed failure (or success) generalizes
+to a different task shape for the same model.
+
+## Any prior `AIMessage` in history breaks a local model's structured output — confirmed fully isolated from any graph
+
+The system-prompt fix above wasn't the whole story — it only fixed the supervisor's
+*first* call. The *second* call (after a worker had responded) kept failing with a
+bare word or an empty completion instead of JSON. Isolated completely outside
+LangGraph — a plain `[system, human, one AIMessage]` list sent to `qwen3.8.with_
+structured_output()` — reproduced it 6/6, proving it has nothing to do with graphs,
+retries, or this codebase's control flow: it's specifically **any** prior assistant-
+role turn in the message history, not just consecutive ones. `.with_retry()` does
+nothing for this — the same broken input produces the same broken output every
+attempt, and retrying a deterministic failure changes nothing (confirmed by hand
+before reaching for the real fix). The fix: `graph_compiler.py`'s
+`_flatten_for_supervisor()` recasts every `AIMessage` as a `HumanMessage`-shaped
+"Progress so far: ..." note before it reaches the supervisor's own structured-output
+call — presentation-only, never touching what's actually stored in shared state. If
+you add a second `.with_structured_output()` call anywhere in this codebase, check by
+hand whether it has the same problem with real prior assistant turns in its input —
+don't assume a single-turn test generalizes to multi-turn use for a local model.
 
 ## Provider credential validation splits into two camps — know which one before writing a test
 

@@ -31,6 +31,10 @@ uv run python -m framework --agents-dir examples/agents run local-echo "remember
 uv run python -m framework --agents-dir examples/agents run local-echo "what did I say to remember?" \
   --checkpoint-db /tmp/convo.db --thread-id demo
 
+# a multi-agent supervisor (graph: supervisor) routing to one of several
+# workers — triage-supervisor is entirely local, no credential needed
+uv run python -m framework --agents-dir examples/agents run triage-supervisor "What is 15% of 40?"
+
 # run the test suite
 uv run pytest tests/ -v
 ```

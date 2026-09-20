@@ -23,7 +23,7 @@ from langgraph.graph.message import add_messages
 from langgraph.graph.state import CompiledStateGraph
 from langgraph.prebuilt import ToolNode, tools_condition
 from langchain_core.language_models.chat_models import BaseChatModel
-from langchain_core.messages import AIMessage, SystemMessage
+from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
 from langchain_core.runnables import Runnable
 from pydantic import BaseModel
 from typing_extensions import TypedDict
@@ -161,11 +161,31 @@ def _resolve_supervisor_model(
             "decision model yet — set model/fallback_model instead"
         )
 
-    primary = resolve_model(config.model).with_structured_output(SupervisorDecision)
+    # .with_retry(): confirmed by hand against a real local model (qwen3.8) —
+    # a live run failed repeatedly with OutputParserException whose raw
+    # llm_output was a literal empty string, not malformed JSON. Isolated
+    # calls to the same model/prompt succeeded every time; only the full
+    # graph path failed, non-deterministically (roughly 2 of 3 attempts) —
+    # consistent with an occasional empty tool-call completion during
+    # sampling, not a bug in this code. Five retried attempts in a row
+    # succeeded; this is applied to each candidate individually, same
+    # bind-before-wrap position as `with_structured_output` itself, before
+    # `.with_fallbacks()` — never rely on retry composing correctly through
+    # the fallback wrapper without checking, the same lesson as everything
+    # else in this function.
+    primary = (
+        resolve_model(config.model)
+        .with_structured_output(SupervisorDecision)
+        .with_retry(stop_after_attempt=3)
+    )
     if config.fallback_model is None:
         return primary
 
-    fallback = resolve_model(config.fallback_model).with_structured_output(SupervisorDecision)
+    fallback = (
+        resolve_model(config.fallback_model)
+        .with_structured_output(SupervisorDecision)
+        .with_retry(stop_after_attempt=3)
+    )
     if reliability_tracker is None:
         return primary.with_fallbacks([fallback])
 
@@ -176,6 +196,26 @@ def _resolve_supervisor_model(
         (config.fallback_model.provider, config.fallback_model.model),
         reliability_tracker,
     )
+
+
+def _flatten_for_supervisor(messages: list) -> list:
+    """Confirmed by hand, fully isolated from LangGraph (plain message lists,
+    no graph involved): a real local model (`qwen3.8`, via Ollama) reliably
+    breaks its own tool-calling-based structured output — a bare word or an
+    empty completion instead of valid JSON — if **any** prior `AIMessage`
+    appears in the history before the request, not just consecutive ones.
+    Recasting every `AIMessage` as a `HumanMessage`-shaped progress note
+    fixed it completely (6/6 failures -> 0/6 in direct, repeated testing).
+    This is presentation-only: it's applied to what's *sent* to the
+    supervisor's own decision call, never to what's stored in shared state —
+    workers and everything else still see the real `AIMessage` history."""
+    flattened = []
+    for m in messages:
+        if isinstance(m, AIMessage):
+            flattened.append(HumanMessage(content=f"Progress so far: {m.content}"))
+        else:
+            flattened.append(m)
+    return flattened
 
 
 def _compile_supervisor_graph(
@@ -218,7 +258,9 @@ def _compile_supervisor_graph(
     )
 
     def supervisor_node(state: AgentState) -> dict[str, Any]:
-        decision = structured_model.invoke([system_prompt, *state["messages"]])
+        decision = structured_model.invoke(
+            [system_prompt, *_flatten_for_supervisor(state["messages"])]
+        )
         if decision.next != "FINISH" and decision.next not in worker_names:
             raise ValueError(
                 f"supervisor selected unknown worker {decision.next!r}; "

@@ -73,22 +73,44 @@ The tracked-fallback wiring itself (§14) got factored out of `model_provider.py
 a shared `wrap_with_tracked_fallback()` so the supervisor's own model resolution
 doesn't duplicate that try/except.
 
-⚠️ **A real, live finding, not a code bug: a small local model needs an explicit
-system prompt naming the valid `next` values, or it happily returns syntactically-
-valid-but-semantically-wrong structured output.** Confirmed by hand against
-`qwen3.8`: with no system message — just the `SupervisorDecision` schema's field
-names for guidance — the model returned a full sentence, and on a repeat run the
-literal computed answer, in the `next` field instead of a worker name. Both were
-valid JSON matching the schema; neither was a valid routing decision. Fixed by
-prepending a `SystemMessage` naming every worker and the `FINISH` sentinel
-explicitly, not persisted into shared message history (each supervisor turn gets
-it fresh, ephemeral to that one call) — after which the same live model routed a
-math question to the `math` worker and a geography question to `research`
-correctly, both producing correct final answers with no `ANTHROPIC_API_KEY`
-anywhere. This is the same class of finding as `llama3.2:1b`'s tool-calling
-unreliability (§14) — reliability isn't one global property of a model, it's
-task-shape-dependent; `qwen3.8` is a fine tool-caller and a fine chat model but
-needed real prompt engineering to be a fine *router* specifically.
+⚠️ **Two real, live findings, not code bugs — the second is the deeper one, and the
+first fix alone wasn't sufficient.** Confirmed by hand against `qwen3.8`:
+
+1. **A small local model needs an explicit system prompt naming the valid `next`
+   values, or it happily returns syntactically-valid-but-semantically-wrong
+   structured output.** With no system message — just the `SupervisorDecision`
+   schema's field names for guidance — the model returned a full sentence, and on
+   a repeat run the literal computed answer, in the `next` field instead of a
+   worker name. Both were valid JSON matching the schema; neither was a valid
+   routing decision. Fixed by prepending a `SystemMessage` naming every worker and
+   the `FINISH` sentinel explicitly, not persisted into shared message history
+   (each supervisor turn gets it fresh, ephemeral to that one call).
+2. **That fix alone wasn't enough — the real, deeper bug only showed up on the
+   *second* supervisor call, once a worker had already responded.** Isolated,
+   fully outside any graph: a plain message list `[system, human, one AIMessage]`
+   sent to `.with_structured_output()` reliably breaks `qwen3.8`'s tool-calling
+   output (a bare word like `"FINISH"`, or an empty completion) — confirmed it's
+   **any** prior `AIMessage` in history, not just consecutive ones, and confirmed
+   `.with_retry()` doesn't help (the same broken input produces the same broken
+   output every attempt; retrying a deterministic failure mode changes nothing).
+   The fix that actually worked, confirmed 6/6 in isolation and 8/8 live through
+   the real CLI after: recast every `AIMessage` as a `HumanMessage`-shaped
+   "Progress so far: ..." note before it reaches the supervisor's own structured-
+   output call (`_flatten_for_supervisor()`) — presentation-only, applied to what
+   the supervisor *sees* for its own decision, never to what's stored in shared
+   state. After both fixes, the same live model routed a math question to `math`
+   and a geography question to `research` correctly, both producing correct final
+   answers, with no `ANTHROPIC_API_KEY` anywhere, across 8 consecutive live runs
+   with zero failures.
+
+This is the same class of finding as `llama3.2:1b`'s tool-calling unreliability
+(§14) — reliability isn't one global property of a model, it's task-shape- *and*
+message-shape-dependent; `qwen3.8` is a fine tool-caller and a fine chat model but
+needed both real prompt engineering *and* a real fix to what conversation shape it
+was asked to route on before it became a reliable router. Worth knowing before
+assuming any single-turn test of a local model's structured output generalizes to
+multi-turn use — it doesn't, and the two failure modes here required two different
+fixes, not one.
 
 ### 3. Tool registry — **MCP built (stdio transport); `type: a2a` still open**
 Wraps both MCP servers (via `langchain-mcp-adapters`) and plain LangChain `@tool`
@@ -934,16 +956,20 @@ via the same `load_and_compile_agent()` the CLI itself uses (§2/§7).
 
 Verified live end to end, no `ANTHROPIC_API_KEY` anywhere, no mocking at all — the
 model, the routing decision, and both workers are the real local `ollama`/`qwen3.8`:
-`"What is 15% of 40?"` correctly routed to `math` and answered `"15% of 40 is 6."`;
+`"What is 15% of 40?"` correctly routed to `math` and answered correctly;
 `"what is the capital of France?"` correctly routed to `research` and answered
-correctly. Getting there needed one real fix, not just a passing test: the first
-live attempts failed with the supervisor returning syntactically-valid-but-wrong
-structured output (a full sentence, then a computed answer, in the `next` field) —
-fixed by adding an explicit system prompt naming the workers and the `FINISH`
-sentinel, per §2's note above. Same shape as `research-lookup`'s and `mcp-demo`'s
-`llama3.2:1b` finding: a real gap surfaced by testing against an actual model, not
-a fake one, and fixed with a real code change, not just documented as a known
-limitation.
+correctly — both confirmed across 8 consecutive live runs with zero failures. Getting
+there needed two real fixes, not just a passing test (full diagnosis in §2 above):
+an explicit system prompt naming the workers and the `FINISH` sentinel (fixes
+syntactically-valid-but-semantically-wrong output on the *first* call), and — the
+deeper bug, only visible once a worker had actually responded — recasting prior
+`AIMessage` history as `HumanMessage`-shaped progress notes before the supervisor's
+own structured-output call, confirmed by hand fully outside any graph that even one
+prior assistant-role turn reliably breaks `qwen3.8`'s tool-calling output on Ollama.
+Same shape as `research-lookup`'s and `mcp-demo`'s `llama3.2:1b` finding: a real gap
+surfaced by testing against an actual model, not a fake one, and fixed with a real
+code change, not just documented as a known limitation — except this one needed
+isolating the exact message shape that broke it before the fix was even findable.
 
 ### Example: `ops-triage` — the complex, `businessconnect`-shaped example (Decision 4)
 
