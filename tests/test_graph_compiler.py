@@ -6,7 +6,13 @@ from langchain_core.language_models.fake_chat_models import GenericFakeChatModel
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from langchain_core.tools import tool
 
-from framework.config_schema import AgentConfig, ModelConfig, ToolBinding
+from framework.config_schema import (
+    AgentConfig,
+    ModelCandidate,
+    ModelConfig,
+    ModelRouterConfig,
+    ToolBinding,
+)
 from framework.graph_compiler import compile_agent_graph
 from framework.tool_registry import ToolRegistry
 
@@ -119,4 +125,42 @@ def test_mcp_tool_works_through_a_real_compiled_graph():
     assert len(tool_messages) == 1
     assert tool_messages[0].content[0]["text"] == "olleh"
     assert result["messages"][-1].content == "reversed it for you"
+
+
+def test_model_router_picks_candidate_per_call_through_real_compiled_graph(monkeypatch):
+    """§14: no model= override this time — the graph's own call_model closure
+    must call into framework.model_router fresh, not resolve once at compile
+    time. Two separate invocations of the SAME compiled graph route to two
+    different fake models based on each prompt's content."""
+    debug_model = GenericFakeChatModel(messages=iter([AIMessage(content="from debugger")]))
+    summarize_model = GenericFakeChatModel(messages=iter([AIMessage(content="from summarizer")]))
+
+    def fake_resolve_model(model_config):
+        return debug_model if model_config.provider == "anthropic" else summarize_model
+
+    monkeypatch.setattr("framework.model_router.resolve_model", fake_resolve_model)
+
+    config = AgentConfig(
+        name="routed-agent",
+        model_router=ModelRouterConfig(
+            candidates=[
+                ModelCandidate(
+                    provider="anthropic", model="claude-sonnet-4-6",
+                    context_window=200000, speed_tier="medium", handles=["debug"],
+                ),
+                ModelCandidate(
+                    provider="ollama", model="qwen3.8",
+                    context_window=32000, speed_tier="fast", handles=["summarize"],
+                    default=True,
+                ),
+            ]
+        ),
+    )
+    graph = compile_agent_graph(config, ToolRegistry())
+
+    result1 = graph.invoke({"messages": [HumanMessage("please debug this code")]})
+    assert result1["messages"][-1].content == "from debugger"
+
+    result2 = graph.invoke({"messages": [HumanMessage("please summarize this")]})
+    assert result2["messages"][-1].content == "from summarizer"
 

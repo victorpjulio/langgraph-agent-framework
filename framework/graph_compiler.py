@@ -5,6 +5,10 @@ routed by the prebuilt `tools_condition`, never `Command`, per Decision 2). The
 `supervisor`/`pipeline` topologies and custom graph-builder references are v0.3+
 (PROJECT.md §2) — requesting them raises NotImplementedError naming the gap rather
 than silently falling back to `single`.
+
+§14 (v0.3): when `config.model_router` is set, `call_model` resolves (and binds
+tools to) a model *fresh on every visit* via `framework.model_router`, instead of
+once at compile time — only there is there real conversation content to route on.
 """
 
 from __future__ import annotations
@@ -21,6 +25,8 @@ from typing_extensions import TypedDict
 
 from framework.config_schema import AgentConfig
 from framework.model_provider import resolve_agent_model
+from framework.model_router import resolve_router_model
+from framework.reliability import ReliabilityTracker
 from framework.tool_registry import ToolRegistry
 
 _SUPPORTED_GRAPHS = {"single"}
@@ -41,6 +47,7 @@ def compile_agent_graph(
     *,
     model: BaseChatModel | None = None,
     checkpointer: BaseCheckpointSaver | None = None,
+    reliability_tracker: ReliabilityTracker | None = None,
 ) -> CompiledStateGraph:
     if config.graph not in _SUPPORTED_GRAPHS:
         raise NotImplementedError(
@@ -53,14 +60,31 @@ def compile_agent_graph(
 
     if model is not None:
         # test-injection seam: the caller supplied a model directly, so there's
-        # no fallback to chain — bind tools ourselves rather than going through
-        # resolve_agent_model, which needs the full AgentConfig.
+        # no fallback/routing to do — bind tools ourselves rather than going
+        # through resolve_agent_model/model_router, neither of which apply here.
         bound_model = model.bind_tools(tools) if tools else model
-    else:
-        bound_model = resolve_agent_model(config, tools)
 
-    def call_model(state: AgentState) -> dict[str, Any]:
-        return {"messages": [bound_model.invoke(state["messages"])]}
+        def call_model(state: AgentState) -> dict[str, Any]:
+            return {"messages": [bound_model.invoke(state["messages"])]}
+
+    elif config.model_router is not None:
+        # §14: fresh resolution every time this node runs, not once here.
+        def call_model(state: AgentState) -> dict[str, Any]:
+            routed_model = resolve_router_model(
+                config.model_router,
+                state["messages"],
+                tools=tools,
+                tracker=reliability_tracker,
+            )
+            return {"messages": [routed_model.invoke(state["messages"])]}
+
+    else:
+        bound_model = resolve_agent_model(
+            config, tools, reliability_tracker=reliability_tracker
+        )
+
+        def call_model(state: AgentState) -> dict[str, Any]:
+            return {"messages": [bound_model.invoke(state["messages"])]}
 
     builder = StateGraph(AgentState)
     builder.add_node("agent", call_model)

@@ -16,10 +16,11 @@ from collections.abc import Sequence
 
 from langchain.chat_models import init_chat_model
 from langchain_core.language_models.chat_models import BaseChatModel
-from langchain_core.runnables import Runnable
+from langchain_core.runnables import Runnable, RunnableLambda
 from langchain_core.tools import BaseTool
 
 from framework.config_schema import AgentConfig, ModelConfig
+from framework.reliability import ReliabilityTracker
 
 _SUPPORTED_PROVIDERS = {
     "anthropic",
@@ -44,7 +45,10 @@ def resolve_model(config: ModelConfig) -> BaseChatModel:
 
 
 def resolve_agent_model(
-    config: AgentConfig, tools: Sequence[BaseTool] = ()
+    config: AgentConfig,
+    tools: Sequence[BaseTool] = (),
+    *,
+    reliability_tracker: ReliabilityTracker | None = None,
 ) -> Runnable:
     """Builds the runnable an agent node actually invokes.
 
@@ -54,7 +58,15 @@ def resolve_agent_model(
     `typing.get_type_hints` introspection that raises a bare `NameError` under
     this stack's langchain-core/Python combination — confirmed by hand, not
     assumed — so binding tools has to happen before the wrapping, not after.
+
+    Only meaningful for the fixed-`model` path — a `model_router`-configured
+    agent never calls this (see `framework/model_router.py` instead).
     """
+    if config.model is None:
+        raise ValueError(
+            "resolve_agent_model() needs config.model set; a model_router-"
+            "configured agent should go through framework.model_router instead"
+        )
     primary: Runnable = resolve_model(config.model)
     if tools:
         primary = primary.bind_tools(list(tools))
@@ -65,5 +77,35 @@ def resolve_agent_model(
     fallback: Runnable = resolve_model(config.fallback_model)
     if tools:
         fallback = fallback.bind_tools(list(tools))
-    return primary.with_fallbacks([fallback])
+
+    if reliability_tracker is None:
+        return primary.with_fallbacks([fallback])
+
+    # §14: fallback feeds the shared ReliabilityTracker, unchanged behavior
+    # otherwise — primary is still always tried first, every time. This
+    # replaces .with_fallbacks() (which has no hook for "which one actually
+    # ran") only when a tracker is supplied; the no-tracker path above is
+    # untouched.
+    primary_provider, primary_model = config.model.provider, config.model.model
+    fallback_provider, fallback_model = (
+        config.fallback_model.provider,
+        config.fallback_model.model,
+    )
+
+    def _invoke_with_tracking(input):
+        try:
+            result = primary.invoke(input)
+            reliability_tracker.record_success(primary_provider, primary_model)
+            return result
+        except Exception:
+            reliability_tracker.record_failure(primary_provider, primary_model)
+            try:
+                result = fallback.invoke(input)
+                reliability_tracker.record_success(fallback_provider, fallback_model)
+                return result
+            except Exception:
+                reliability_tracker.record_failure(fallback_provider, fallback_model)
+                raise
+
+    return RunnableLambda(_invoke_with_tracking)
 

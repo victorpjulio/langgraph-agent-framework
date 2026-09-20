@@ -7,6 +7,7 @@ from langchain_core.tools import tool
 from framework import model_provider
 from framework.config_schema import AgentConfig, ModelConfig
 from framework.model_provider import resolve_agent_model, resolve_model
+from framework.reliability import ReliabilityTracker
 
 
 class FakeToolCallingChatModel(GenericFakeChatModel):
@@ -172,3 +173,47 @@ def test_resolve_agent_model_binds_tools_before_chaining_fallback(monkeypatch):
     runnable = resolve_agent_model(config, tools=[noop])
     result = runnable.invoke([HumanMessage("hi")])
     assert result.content == "fallback with tools"
+
+
+def test_resolve_agent_model_feeds_reliability_tracker_on_fallback(monkeypatch):
+    """§14: fallback's existing try/except boundary feeds the shared
+    ReliabilityTracker, without changing fallback's own behavior — primary is
+    still always tried first, every time."""
+    primary = FakeToolCallingChatModel(messages=iter([]))  # empty -> raises
+    fallback = FakeToolCallingChatModel(messages=iter([AIMessage(content="ok")]))
+
+    def fake_resolve_model(model_config: ModelConfig):
+        return primary if model_config.provider == "anthropic" else fallback
+
+    monkeypatch.setattr("framework.model_provider.resolve_model", fake_resolve_model)
+
+    config = AgentConfig(
+        name="a",
+        model=ModelConfig(provider="anthropic", model="claude-sonnet-4-6"),
+        fallback_model=ModelConfig(provider="openai", model="gpt-4o-mini"),
+    )
+    tracker = ReliabilityTracker(min_samples=1)
+    runnable = resolve_agent_model(config, reliability_tracker=tracker)
+    result = runnable.invoke([HumanMessage("hi")])
+
+    assert result.content == "ok"
+    assert tracker.is_open("anthropic", "claude-sonnet-4-6") is True  # primary failed
+    assert tracker.is_open("openai", "gpt-4o-mini") is False  # fallback succeeded
+
+
+def test_resolve_agent_model_records_success_without_tracker_change_in_behavior(monkeypatch):
+    primary = FakeToolCallingChatModel(messages=iter([AIMessage(content="primary ok")]))
+
+    monkeypatch.setattr("framework.model_provider.resolve_model", lambda cfg: primary)
+
+    config = AgentConfig(
+        name="a",
+        model=ModelConfig(provider="anthropic", model="claude-sonnet-4-6"),
+        fallback_model=ModelConfig(provider="openai", model="gpt-4o-mini"),
+    )
+    tracker = ReliabilityTracker(min_samples=1)
+    runnable = resolve_agent_model(config, reliability_tracker=tracker)
+    result = runnable.invoke([HumanMessage("hi")])
+
+    assert result.content == "primary ok"
+    assert tracker.is_open("anthropic", "claude-sonnet-4-6") is False

@@ -2,7 +2,13 @@ from pathlib import Path
 
 import pytest
 
-from framework.config_schema import AgentConfig, ToolBinding, load_agent_config
+from framework.config_schema import (
+    AgentConfig,
+    ModelCandidate,
+    ModelRouterConfig,
+    ToolBinding,
+    load_agent_config,
+)
 
 FIXTURES = Path(__file__).parent / "fixtures"
 
@@ -49,3 +55,63 @@ def test_rejects_unknown_provider():
 def test_requires_name_and_model():
     with pytest.raises(ValueError):
         AgentConfig.model_validate({"model": {"provider": "anthropic", "model": "x"}})
+
+
+def test_requires_one_of_model_or_model_router():
+    with pytest.raises(ValueError, match="one of model or model_router"):
+        AgentConfig.model_validate({"name": "a"})
+
+
+def test_model_and_model_router_are_mutually_exclusive():
+    with pytest.raises(ValueError, match="mutually exclusive"):
+        AgentConfig.model_validate(
+            {
+                "name": "a",
+                "model": {"provider": "anthropic", "model": "x"},
+                "model_router": {
+                    "candidates": [
+                        {
+                            "provider": "ollama", "model": "y", "context_window": 1,
+                            "speed_tier": "fast", "default": True,
+                        }
+                    ]
+                },
+            }
+        )
+
+
+def test_model_router_criteria_requires_exactly_one_default():
+    with pytest.raises(ValueError, match="exactly one candidate with default"):
+        ModelRouterConfig(
+            candidates=[
+                ModelCandidate(
+                    provider="ollama", model="a", context_window=1, speed_tier="fast"
+                ),
+                ModelCandidate(
+                    provider="anthropic", model="b", context_window=1, speed_tier="fast"
+                ),
+            ]
+        )
+
+
+def test_model_router_custom_strategy_requires_custom_router():
+    with pytest.raises(ValueError, match="requires custom_router"):
+        ModelRouterConfig(strategy="custom")
+
+
+def test_model_router_accepts_agent_config_with_no_model():
+    config = AgentConfig.model_validate(
+        {
+            "name": "routed-agent",
+            "model_router": {
+                "candidates": [
+                    {
+                        "provider": "ollama", "model": "y", "context_window": 1,
+                        "speed_tier": "fast", "default": True,
+                    }
+                ]
+            },
+        }
+    )
+    assert config.model is None
+    assert config.model_router.candidates[0].provider == "ollama"

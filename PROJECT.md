@@ -330,7 +330,7 @@ re-ranking a query before retrieving — where a plain MCP tool or Store call is
 passthrough. Default to native tools for both in v0; the `ops-triage` example below is
 the case for going remote once there's more than one consumer.
 
-### 14. Dynamic model routing — pick a provider based on task criteria, not fixed config
+### 14. Dynamic model routing — **built** — pick a provider based on task criteria, not fixed config
 
 Distinct from two things already built, worth stating plainly since it's easy to
 conflate with either:
@@ -474,6 +474,21 @@ Algorithm, in order — deterministic and declarative, no model call before the 
 "decide which model to use based on content" and "resolve one already-decided model"
 are different concerns, the same reason `tool_registry.py` is separate from
 `model_provider.py` rather than merged into it.
+
+**Built as sketched, `ReliabilityTracker` included, verified three ways:** a real
+`ReliabilityTracker` (`framework/reliability.py`) with a rolling per-candidate window,
+fed from `resolve_agent_model()`'s fallback try/except (§4, unchanged behavior
+otherwise) and read by `select_candidate()` as the circuit-breaker filter stage.
+Verified: unit tests for the criteria pipeline (hard filters, tag ranking, speed
+tiebreak, the "everyone's open" fallthrough), a real compiled-graph test proving two
+separate `graph.invoke()` calls against the *same* compiled graph route to two
+different fake models based on each prompt's content (not resolved once at compile
+time), and a live CLI run against `examples/agents/model-router-demo/config.yaml`
+with no `ANTHROPIC_API_KEY` set — a "summarize" prompt correctly answered from the
+local `ollama`/`qwen3.8` candidate, and a "debug" prompt correctly routed to the
+`anthropic` candidate and failed at exactly the expected point (the missing key),
+proving the routing decision itself was real, not defaulting to whichever candidate
+happened to work.
 
 ### 15. Resource authorization — identity propagation + a pluggable `Authorizer`
 
@@ -657,7 +672,7 @@ this, not settled by this sketch.
 |---|---|
 | v0.1 ✅ | Config schema + single-agent ReAct graph + CLI `run`, one model provider (Anthropic, since that's the known-good baseline), config/graph-compiler unit tests (§11) using a fake chat model — done, including `research-lookup` running end to end |
 | v0.2 ✅ | Multi-provider model layer, tool registry (MCP + native tools), fallback models — all seven providers (§4), real `.with_fallbacks()` chaining, and MCP over stdio + streamable-http + SSE (§3) done. One honest gap: HTTP MCP verified only to "reaches real connection code, fails correctly" — a live round trip needs a server started outside this sandbox's bind restriction. |
-| v0.3 | Supervisor/subgraph composition (multi-agent), ~~checkpointer persistence~~ ✅ (§5, SQLite); dynamic model routing (§14) — paired here for scheduling only, not because the two are related |
+| v0.3 | Supervisor/subgraph composition (multi-agent), ~~checkpointer persistence~~ ✅ (§5, SQLite), ~~dynamic model routing~~ ✅ (§14, `framework/model_router.py` + `ReliabilityTracker` — verified live: the same real config routes a "debug" prompt to Anthropic and a "summarize" prompt to a local ollama model, with no ANTHROPIC_API_KEY set, failing only on the candidate that genuinely needed it) |
 | v0.4 | Corpus: inlined skill tiers + `SkillRegistry`/`load_skill` lazy tool, guidebooks + retriever-node fallback; Memory & RAG (§13): `knowledge_bases:` retriever tool, opt-in long-term memory via LangGraph `Store` |
 | v0.5 | `serve` + streaming API, human-in-the-loop approval gates, A2A client (`type: a2a` tool binding) + `ops-triage` complex example (Decision 4) |
 | v0.6 | Auth plugin interface, LangSmith/OTel observability, docs + example agents; resource authorization (§15) — identity-in-config + pluggable `Authorizer` + `authorize` node, paired here with the auth plugin work since both are about who's allowed to do what, though §15's A2A-identity-propagation sub-piece needs v0.5's A2A client to exist first |

@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Any, Literal, Union
 
 import yaml
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 # Values match init_chat_model's real provider-dispatch keys exactly (confirmed
 # against langchain.chat_models.base._BUILTIN_PROVIDERS) — "google" was in an
@@ -68,10 +68,50 @@ class KnowledgeBaseConfig(BaseModel):
     backend: str
 
 
+class ModelCandidate(BaseModel):
+    """One option in a `model_router`'s `criteria` strategy (§14). Static,
+    declared properties only — `default` marks the tiebreak-of-last-resort
+    among filter survivors, not an override of the hard filters."""
+
+    provider: Provider
+    model: str
+    context_window: int
+    speed_tier: Literal["fast", "medium", "slow"]
+    supports_tools: bool = False
+    handles: list[str] = Field(default_factory=list)
+    default: bool = False
+    kwargs: dict[str, Any] = Field(default_factory=dict)
+
+
+class ModelRouterConfig(BaseModel):
+    """§14: pick a provider per model-call based on task criteria, instead of
+    one fixed `model`. `strategy: criteria` is the only built-in — declarative,
+    no LLM classifier call. `strategy: custom` is the escape hatch, mirroring
+    `graph:`'s custom-builder-function pattern (§2)."""
+
+    strategy: Literal["criteria", "custom"] = "criteria"
+    candidates: list[ModelCandidate] = Field(default_factory=list)
+    custom_router: str | None = None
+
+    @model_validator(mode="after")
+    def _check_strategy_requirements(self) -> "ModelRouterConfig":
+        if self.strategy == "criteria":
+            defaults = [c for c in self.candidates if c.default]
+            if len(defaults) != 1:
+                raise ValueError(
+                    "model_router with strategy: criteria requires exactly one "
+                    f"candidate with default: true, found {len(defaults)}"
+                )
+        elif self.strategy == "custom" and not self.custom_router:
+            raise ValueError("model_router with strategy: custom requires custom_router")
+        return self
+
+
 class AgentConfig(BaseModel):
     name: str
-    model: ModelConfig
+    model: ModelConfig | None = None
     fallback_model: ModelConfig | None = None
+    model_router: ModelRouterConfig | None = None
     graph: str = "single"
     tools: list[ToolRef] = Field(default_factory=list)
     skills: SkillsConfig = Field(default_factory=SkillsConfig)
@@ -80,6 +120,16 @@ class AgentConfig(BaseModel):
     memory: bool = False
     a2a_skills: list[str] = Field(default_factory=list)
     port: int | None = None
+
+    @model_validator(mode="after")
+    def _check_model_selection(self) -> "AgentConfig":
+        # model_router (§14) and model/fallback_model (§4) are mutually exclusive
+        # — one agent, one model-selection strategy, per PROJECT.md §14.
+        if self.model is not None and self.model_router is not None:
+            raise ValueError("model and model_router are mutually exclusive")
+        if self.model is None and self.model_router is None:
+            raise ValueError("one of model or model_router is required")
+        return self
 
 
 def _read_yaml(path: Path) -> dict[str, Any]:
