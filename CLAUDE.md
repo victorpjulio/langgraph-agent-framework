@@ -257,4 +257,41 @@ exception type through this sandbox's proxy. Not yet fixed — the check would n
 inspect the error body for the proxy's own `"proxy_error"` shape and treat *that*
 specifically as unreachable, distinct from a real HTTP error from the target.
 
+## `StructuredTool.from_function` works fine with a zero-argument function — confirmed by hand, don't assume it needs a dummy arg
+
+`framework/guidebook.py`'s reader tool takes no arguments — it just returns the whole
+guidebook file plus instructions. `StructuredTool.from_function(func=lambda: ..., ...)`
+built one cleanly (`.args == {}`), and `tool.invoke({})` calls it correctly. No need to
+invent a placeholder parameter "because tools need args" — they don't, if the tool
+genuinely doesn't need any input to do its job.
+
+## A guidebook self-indexes; a plain knowledge base doesn't — that's the one real difference between them, not a smaller version of the same thing
+
+`framework/guidebook.py`'s `_ensure_indexed()` reads `config.path`, splits it into
+sections, and calls `.add_texts()` automatically — `knowledge_base.py` never does this
+on its own, callers must call `ingest_texts()` themselves. This isn't an inconsistency:
+a knowledge base's content can come from anywhere (a caller decides what to ingest and
+when), but a guidebook's content is *already fully declared in config* — there's
+nothing else it could index but the one file `path` already names, so requiring a
+separate manual ingest step for guidebooks specifically would just be busywork with no
+real choice behind it. If a future config field lets a knowledge base *also* declare a
+single source file directly, self-indexing would become the right default there too —
+but don't backport self-indexing into the general `knowledge_bases:` case just for
+symmetry; it doesn't have a `path` to index from today.
+
+## `InMemoryVectorStore.store` is a real public attribute — safe to use for an idempotent-reindex check, but only for this one backend
+
+Confirmed by hand: `InMemoryVectorStore(embedding).store` is a plain `{}` (not
+underscore-prefixed, not a private implementation detail) that's empty only on a
+freshly constructed store, not one `knowledge_base.build_vector_store()` just loaded
+from an existing `persist_path`. `guidebook.py`'s `_ensure_indexed()` uses `if
+store.store: return` to index a guidebook exactly once per `persist_path`, confirmed by
+a real test (`test_ensure_indexed_is_idempotent_across_recompiles`) that a second
+`build_guidebook_tools()` call against the same `persist_path` doesn't double the
+sections. This check is `in_memory`-specific — nothing here generalizes to a future
+backend automatically; whoever wires up a second one needs its own "is this freshly
+built or already populated" signal, not an assumption that every `VectorStore` exposes
+something equivalent to `.store`.
+
+
 

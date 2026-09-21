@@ -314,3 +314,35 @@ flowchart LR
 
 There's no CLI ingest command yet — call `framework.knowledge_base.ingest_texts(config,
 texts)` directly to populate a knowledge base.
+
+### Guidebooks (`framework/guidebook.py`)
+
+A `guidebooks:` entry is a Markdown file with `### `-headed sections (the runbook
+pattern, generalized), plus a fallback retriever over that same content — no `tools:`
+entry needed, same always-on treatment as knowledge bases. Unlike a knowledge base, a
+guidebook indexes itself automatically the first time it's used; there's nothing to
+`ingest_texts` for.
+
+```yaml
+guidebooks:
+  - path: guidebooks/widgets.md   # ### Case: / ### Scenario: sections
+    confidence_threshold: 0.90     # advisory — the model self-assesses, not a computed score
+    retriever:                      # same KnowledgeBaseConfig shape as knowledge_bases above
+      name: widgets_guidebook
+      backend: in_memory
+      embedding: {provider: ollama, model: nomic-embed-text}
+      persist_path: /tmp/widgets_guidebook.json
+```
+
+```mermaid
+flowchart TD
+    Agent["agent node"] -->|"read_widgets_guidebook"| Reader["reader tool<br/>(whole file + instructions)"]
+    Reader -->|"confident match"| Answer["answers directly"]
+    Reader -->|"below threshold"| Fallback["widgets_guidebook tool<br/>(searches the same sections)"]
+```
+
+The reader tool's own returned text names the fallback tool by its real configured
+name, so the model always knows what to call next — nothing in the graph forces the
+fallback call; it's the model's own judgment, same "no orchestration code" shape as the
+rest of this framework.
+

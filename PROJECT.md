@@ -277,7 +277,7 @@ LangSmith tracing is a native fit for LangGraph and should be the default when a
 `LANGSMITH_API_KEY` is set; fall back to structured logging + OpenTelemetry spans
 otherwise, so it's not a hard dependency.
 
-### 10. Corpus structure (skills, guidebooks, plugins)
+### 10. Corpus structure (skills, guidebooks, plugins) — guidebook fallback **built**, lazy skill tier still open
 
 The original's corpus is two mechanisms wearing one name: an **SDK-native lazy tier**
 (`.claude/skills/`, discovered and loaded on-demand by the Claude Code CLI itself via
@@ -286,13 +286,13 @@ always concatenated into the system prompt by `skill_loader.py`). The lazy mecha
 Claude-CLI-specific — it has no LangChain/LangGraph equivalent — so it has to be
 rebuilt rather than ported, while the inlined tiers carry over almost unchanged.
 
-**Lazy tier — rebuilt, not ported.** A `SkillRegistry` scans `skills/<name>/SKILL.md`
-at graph-compile time and keeps only the frontmatter (`name` + `description`) in
-context. Any node whose config lists `skills:` gets one generic `load_skill(name: str)`
-tool bound to it; the model calls it to pull the full body in on demand. Because this
-is a plain LangChain tool rather than a CLI-native feature, it works identically across
-every provider — this is the one place where being provider-agnostic actually simplifies
-the port.
+**Lazy tier — rebuilt, not ported. Not built yet.** A `SkillRegistry` scans
+`skills/<name>/SKILL.md` at graph-compile time and keeps only the frontmatter (`name` +
+`description`) in context. Any node whose config lists `skills:` gets one generic
+`load_skill(name: str)` tool bound to it; the model calls it to pull the full body in on
+demand. Because this is a plain LangChain tool rather than a CLI-native feature, it
+works identically across every provider — this is the one place where being
+provider-agnostic actually simplifies the port.
 
 **Inlined tiers — same precedence, same mechanism.** First match wins, content is
 string-inlined into the node's system prompt at graph-build time:
@@ -309,25 +309,40 @@ registered under `skills/<name>/SKILL.md`, it is tool-callable only via `load_sk
 and is *not* also inlined. Only names absent from the lazy registry fall through to the
 agent → tool → common inlined search.
 
-**Guidebooks — the runbook mechanism, generalized.** Rename `runbooks/<agent>.md` to
-`guidebooks/<agent-or-usecase>.md`; keep the pattern, drop the alert-specific framing.
-Flat files, sections headed by a generic marker (`### Case:` / `### Scenario:` instead
-of `### Alert:`). Not preloaded — exposed through a lazy skill (`local_guidebook`,
-generalized from `local_runbook`) whose instructions tell the model to `Read` the file,
-match the current task against section headers, and trust a match only above a
-confidence threshold (0.90 default, carried over). Below threshold, fall through to a
-**retriever node** in the graph using LangChain's generic `VectorStore` interface
-(Milvus, Chroma, pgvector, FAISS — config-selectable, not hardcoded to one backend the
-way the original is pinned to Milvus). Guidebooks are optional per agent: a config with
-no `guidebooks:` key simply has no structured fallback, and the framework core makes no
-assumption that any exist.
+**Guidebooks — the runbook mechanism, generalized. Built (v0.4), in an interim shape.**
+`framework/guidebook.py`: `guidebooks:` is a list of `GuidebookConfig` (`path`,
+`confidence_threshold` default `0.90`, `retriever: KnowledgeBaseConfig`). Flat Markdown
+files, sections headed by a generic `### `-prefixed marker (`### Case:` / `###
+Scenario:` instead of `### Alert:`), split by `guidebook.py`'s `split_sections()` on
+that marker. Not preloaded — each configured guidebook gets a real `read_<name>` tool
+whose returned text is the *entire* file plus an explicit instruction naming the
+confidence threshold and the fallback tool's real name; the model reads it and decides
+for itself whether its own section match clears that bar. Below threshold (a judgment
+call this framework doesn't score — the model self-assesses), it calls the paired
+retriever tool instead, which searches the *same* sections by similarity.
 
-⚠️ **That retriever fallback is a special case of the general `knowledge_bases:` tool
-in §13** — same `VectorStore` plumbing, just triggered automatically below the
-guidebook confidence threshold instead of being called directly by the model. Building
-§13's generic retriever tool first and wiring the guidebook fallback as one caller of
-it (rather than two separate retrieval code paths) avoids duplicating the same
-integration twice.
+**Interim, not final, and said so deliberately: this is a plain always-on tool pair
+today, not the lazy skill §10 originally specified.** The design calls for exposing the
+reader through `local_guidebook`, a *lazy* skill loaded on demand once
+`SkillRegistry`/`load_skill` exist — still open, above. Building the retrieval-fallback
+logic first, in the shape available now (an always-on tool, same as `knowledge_bases:`),
+means nothing about `guidebook.py`'s actual fallback mechanism has to change later —
+only how the reader tool gets bound will, once the lazy tier lands.
+
+Guidebooks are optional per agent: a config with no `guidebooks:` key simply has no
+structured fallback, and the framework core makes no assumption that any exist.
+
+⚠️ **The retriever fallback is a special case of the general `knowledge_bases:` tool in
+§13, confirmed exactly as anticipated** — `guidebook.py` calls `knowledge_base.py`'s
+`build_vector_store`/`build_retriever_tool` directly, reusing the *same* `VectorStore`
+plumbing rather than a second retrieval code path. The one new piece guidebooks needed
+that a plain knowledge base doesn't: **self-indexing.** A knowledge base's content comes
+from wherever the caller's own `ingest_texts()` call puts it; a guidebook's content is
+already fully declared in config (`path`), so `guidebook.py`'s `_ensure_indexed()`
+reads the file and chunks+ingests it automatically the first time a fresh (empty) store
+is built — confirmed by hand idempotent across recompiles via `InMemoryVectorStore`'s
+own public `.store` dict (empty only when freshly constructed, not when loaded from an
+existing `persist_path`).
 
 **Plugins — same 3-tier precedence, no lazy tier needed** (plugin discovery is a
 compile-time concern): `agents/<agent>/plugins/foo/` → `tools/<tool>/plugins/foo/` →
@@ -759,7 +774,7 @@ this, not settled by this sketch.
 | v0.1 ✅ | Config schema + single-agent ReAct graph + CLI `run`, one model provider (Anthropic, since that's the known-good baseline), config/graph-compiler unit tests (§11) using a fake chat model — done, including `research-lookup` running end to end |
 | v0.2 ✅ | Multi-provider model layer, tool registry (MCP + native tools), fallback models — all seven providers (§4), real `.with_fallbacks()` chaining, and MCP over stdio + streamable-http + SSE (§3) done, **including a live HTTP round trip** (a real server started outside this sandbox, then a real tool discovery + invocation through `ToolRegistry` and a full compiled graph) — v0.2's last loose end is closed. |
 | v0.3 ✅ | ~~Supervisor/subgraph composition (multi-agent)~~ ✅ (§2 — verified live: a real two-worker supervisor, real local models, no mocking, correctly routes a math question to one worker and a geography question to the other, both producing correct final answers), ~~checkpointer persistence~~ ✅ (§5, SQLite), ~~dynamic model routing~~ ✅ (§14, `framework/model_router.py` + `ReliabilityTracker` — verified live: the same real config routes a "debug" prompt to Anthropic and a "summarize" prompt to a local ollama model, with no ANTHROPIC_API_KEY set, failing only on the candidate that genuinely needed it) |
-| v0.4 (in progress) | Corpus: inlined skill tiers + `SkillRegistry`/`load_skill` lazy tool, guidebooks + retriever-node fallback; Memory & RAG (§13): ~~`knowledge_bases:` retriever tool~~ ✅ (`in_memory` backend, real disk persistence, verified through both direct tool invocation and a full compiled graph with `ToolNode` dispatch), guidebook fallback wired as a caller of it, opt-in long-term memory via LangGraph `Store` — all still open |
+| v0.4 (in progress) | Corpus: ~~guidebooks + retriever-node fallback~~ ✅ (`framework/guidebook.py` — self-indexing reader + fallback retriever tool pair, interim always-on shape ahead of the lazy skill tier), inlined skill tiers + `SkillRegistry`/`load_skill` lazy tool still open; Memory & RAG (§13): ~~`knowledge_bases:` retriever tool~~ ✅ (`in_memory` backend, real disk persistence, verified through both direct tool invocation and a full compiled graph with `ToolNode` dispatch), opt-in long-term memory via LangGraph `Store` still open |
 | v0.5 | `serve` + streaming API, human-in-the-loop approval gates, A2A client (`type: a2a` tool binding) + `ops-triage` complex example (Decision 4) |
 | v0.6 | Auth plugin interface, LangSmith/OTel observability, docs + example agents; resource authorization (§15) — identity-in-config + pluggable `Authorizer` + `authorize` node, paired here with the auth plugin work since both are about who's allowed to do what, though §15's A2A-identity-propagation sub-piece needs v0.5's A2A client to exist first |
 

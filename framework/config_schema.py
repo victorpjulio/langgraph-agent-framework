@@ -93,6 +93,22 @@ class KnowledgeBaseConfig(BaseModel):
     top_k: int = 4
 
 
+class GuidebookConfig(BaseModel):
+    """§10: a flat Markdown file with `### <marker>:`-headed sections (e.g.
+    `### Case:`), read directly by the model and matched against the current
+    task by the model's own judgment — `confidence_threshold` is advisory
+    text embedded in the reader tool's instructions, not a score this
+    framework computes itself. `retriever` is the below-threshold fallback:
+    the *same* `KnowledgeBaseConfig`/`VectorStore` plumbing as §13, indexed
+    automatically over this file's own sections (confirmed in §10: "that
+    retriever fallback is a special case of the general `knowledge_bases:`
+    tool")."""
+
+    path: str
+    confidence_threshold: float = 0.90
+    retriever: KnowledgeBaseConfig
+
+
 class ModelCandidate(BaseModel):
     """One option in a `model_router`'s `criteria` strategy (§14). Static,
     declared properties only — `default` marks the tiebreak-of-last-resort
@@ -150,7 +166,7 @@ class AgentConfig(BaseModel):
     workers: list[WorkerConfig] = Field(default_factory=list)
     tools: list[ToolRef] = Field(default_factory=list)
     skills: SkillsConfig = Field(default_factory=SkillsConfig)
-    guidebooks: list[str] = Field(default_factory=list)
+    guidebooks: list[GuidebookConfig] = Field(default_factory=list)
     knowledge_bases: list[KnowledgeBaseConfig] = Field(default_factory=list)
     memory: bool = False
     a2a_skills: list[str] = Field(default_factory=list)

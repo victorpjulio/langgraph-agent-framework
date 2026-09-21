@@ -29,6 +29,7 @@ from pydantic import BaseModel
 from typing_extensions import TypedDict
 
 from framework.config_schema import AgentConfig
+from framework.guidebook import build_guidebook_tools
 from framework.knowledge_base import build_knowledge_base_tools
 from framework.model_provider import resolve_agent_model, resolve_model, wrap_with_tracked_fallback
 from framework.model_router import resolve_router_model
@@ -98,7 +99,13 @@ def _compile_single_graph(
     # §13: every configured knowledge_bases entry is always exposed as a tool
     # to this node — unlike config.tools, it isn't opt-in-by-name, since a
     # knowledge base only exists to be retrieved from by the agent that owns it.
-    tools = tool_registry.resolve(config.tools) + build_knowledge_base_tools(config.knowledge_bases)
+    # §10: guidebooks get the same always-on treatment, one reader tool + one
+    # fallback retriever tool per configured guidebook.
+    tools = (
+        tool_registry.resolve(config.tools)
+        + build_knowledge_base_tools(config.knowledge_bases)
+        + build_guidebook_tools(config.guidebooks)
+    )
 
     if model is not None:
         # test-injection seam: the caller supplied a model directly, so there's

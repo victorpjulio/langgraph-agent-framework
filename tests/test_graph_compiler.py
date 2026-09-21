@@ -11,6 +11,7 @@ from langchain_core.tools import tool
 from framework.config_schema import (
     AgentConfig,
     EmbeddingConfig,
+    GuidebookConfig,
     KnowledgeBaseConfig,
     ModelCandidate,
     ModelConfig,
@@ -191,6 +192,65 @@ def test_knowledge_base_tool_works_through_a_real_compiled_graph(tmp_path, monke
     assert len(tool_messages) == 1
     assert tool_messages[0].content[0]["text"] == "widgets are small manufactured parts"
     assert result["messages"][-1].content == "widgets are small manufactured parts"
+
+
+def test_guidebook_reader_and_fallback_retriever_work_through_a_real_compiled_graph(
+    tmp_path, monkeypatch
+):
+    """§10: not mocked at the storage layer — a real guidebook file, real
+    section-splitting, real `InMemoryVectorStore` indexing, both tools
+    dispatched through a real `ToolNode`. Only the embedding provider call is
+    faked. Scenario: the model reads the guidebook first (as its own
+    instructions tell it to), decides it isn't confident, then calls the
+    fallback retriever the reader tool named — proving both tools are wired
+    onto the same node and the reader's instructions correctly point at the
+    retriever's real name."""
+    monkeypatch.setattr(
+        "framework.knowledge_base.init_embeddings",
+        lambda model, provider, **kwargs: DeterministicFakeEmbedding(size=16),
+    )
+    guidebook_path = tmp_path / "widgets.md"
+    guidebook_path.write_text(
+        "### Case: widget won't spin\nCheck the motor bearing for debris.\n"
+    )
+    guidebook_config = GuidebookConfig(
+        path=str(guidebook_path),
+        retriever=KnowledgeBaseConfig(
+            name="widgets_guidebook",
+            backend="in_memory",
+            embedding=EmbeddingConfig(provider="ollama", model="unused"),
+            persist_path=str(tmp_path / "guidebook_kb.json"),
+            top_k=1,
+        ),
+    )
+
+    config = AgentConfig(
+        name="guidebook-agent",
+        model=ModelConfig(provider="anthropic", model="claude-sonnet-4-6"),
+        guidebooks=[guidebook_config],
+    )
+    read_call = AIMessage(
+        content="", tool_calls=[{"name": "read_widgets_guidebook", "args": {}, "id": "1"}]
+    )
+    retrieve_call = AIMessage(
+        content="",
+        tool_calls=[
+            {"name": "widgets_guidebook", "args": {"query": "won't spin"}, "id": "2"}
+        ],
+    )
+    final_msg = AIMessage(content="check the motor bearing")
+    fake_model = FakeToolCallingChatModel(
+        messages=iter([read_call, retrieve_call, final_msg])
+    )
+
+    graph = compile_agent_graph(config, ToolRegistry(), model=fake_model)
+    result = graph.invoke({"messages": [HumanMessage("widget won't spin")], "scratch": {}})
+
+    tool_messages = [m for m in result["messages"] if isinstance(m, ToolMessage)]
+    assert len(tool_messages) == 2
+    assert "### Case: widget won't spin" in tool_messages[0].content
+    assert tool_messages[1].content[0]["text"] == "### Case: widget won't spin\nCheck the motor bearing for debris."
+    assert result["messages"][-1].content == "check the motor bearing"
 
 
 def test_model_router_picks_candidate_per_call_through_real_compiled_graph(monkeypatch):
