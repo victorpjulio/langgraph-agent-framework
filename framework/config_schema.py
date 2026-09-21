@@ -63,9 +63,34 @@ class SkillsConfig(BaseModel):
     tools: Union[list[str], Literal["*"]] = Field(default_factory=list)
 
 
+class EmbeddingConfig(BaseModel):
+    """Mirrors `ModelConfig`'s shape, but `provider` is deliberately plain `str`,
+    not the `Provider` literal — `init_embeddings`'s supported providers
+    (`openai`, `ollama`, `bedrock`, `cohere`, `google_vertexai`, `azure_ai`,
+    `azure_openai`, `mistralai`, `huggingface`) are a different, overlapping-but-
+    not-identical set from chat's `_SUPPORTED_PROVIDERS` (confirmed by hand
+    against `langchain.embeddings.base.init_embeddings` — e.g. `bedrock_converse`
+    and `google_genai` aren't embedding providers at all). Reusing `Provider`
+    here would accept values that fail at call time instead of at config-load
+    time."""
+
+    provider: str
+    model: str
+    kwargs: dict[str, Any] = Field(default_factory=dict)
+
+
 class KnowledgeBaseConfig(BaseModel):
+    """§13: RAG over a config-selectable `VectorStore`. `backend` names every
+    store §13 calls out even though only `in_memory` is wired up in
+    `framework/knowledge_base.py` as of v0.4 — same forward-declare pattern as
+    `ToolBinding.type: a2a` (accepted here, `NotImplementedError` at build
+    time, not at config-load time)."""
+
     name: str
-    backend: str
+    backend: Literal["in_memory", "chroma", "faiss", "pgvector", "milvus"]
+    embedding: EmbeddingConfig
+    persist_path: str | None = None
+    top_k: int = 4
 
 
 class ModelCandidate(BaseModel):

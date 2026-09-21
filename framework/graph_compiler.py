@@ -29,6 +29,7 @@ from pydantic import BaseModel
 from typing_extensions import TypedDict
 
 from framework.config_schema import AgentConfig
+from framework.knowledge_base import build_knowledge_base_tools
 from framework.model_provider import resolve_agent_model, resolve_model, wrap_with_tracked_fallback
 from framework.model_router import resolve_router_model
 from framework.reliability import ReliabilityTracker
@@ -94,7 +95,10 @@ def _compile_single_graph(
     checkpointer: BaseCheckpointSaver | None,
     reliability_tracker: ReliabilityTracker | None,
 ) -> CompiledStateGraph:
-    tools = tool_registry.resolve(config.tools)
+    # §13: every configured knowledge_bases entry is always exposed as a tool
+    # to this node — unlike config.tools, it isn't opt-in-by-name, since a
+    # knowledge base only exists to be retrieved from by the agent that owns it.
+    tools = tool_registry.resolve(config.tools) + build_knowledge_base_tools(config.knowledge_bases)
 
     if model is not None:
         # test-injection seam: the caller supplied a model directly, so there's

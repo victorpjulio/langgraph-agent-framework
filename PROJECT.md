@@ -361,44 +361,60 @@ This is sufficient for a locally-run library/CLI; it stops being sufficient the 
 interface becomes required, not optional — revisit then, don't build it speculatively
 now.
 
-### 13. Memory & RAG
+### 13. Memory & RAG — RAG half **built** (v0.4), long-term memory still open
 
 Two distinct capabilities, easy to conflate, both fitting the existing tool registry
 (§3) rather than needing a new subsystem:
 
 - **Short-term / thread-scoped memory is already covered by §5** — the checkpointer
   persists `messages` + `scratch` per thread. Nothing new needed here.
-- **RAG (retrieval-augmented generation)** — a `knowledge_bases: [...]` entry in
-  config, each backed by a config-selectable `VectorStore` (Milvus, Chroma, pgvector,
-  FAISS), exposed as a plain retriever tool any node can call. This *generalizes* the
-  guidebook fallback in §10 rather than duplicating it — build this first, then wire
-  the guidebook confidence-threshold fallback as one caller of it.
-- **Long-term / cross-thread memory** — the one genuinely new component. Uses
-  LangGraph's `Store` interface (`InMemoryStore` for local dev, `PostgresStore` for
-  anything long-running) — separate from the checkpointer, because a checkpoint is
-  scoped to one thread and this needs to survive across threads (user preferences,
-  facts learned in a past session). Scope v0 to **explicit tool call only** — a
-  `remember(fact: str)` / `recall(query: str)` tool pair the model calls deliberately —
-  not automatic summarization or write-every-turn, since that's a consolidation
-  pipeline with its own design questions this project doesn't need to solve yet.
-  Opt-in per agent (`memory: true`); nothing assumes it's there otherwise.
+- **RAG (retrieval-augmented generation) — built.** `framework/knowledge_base.py`:
+  a `knowledge_bases: [...]` entry in config (`name`, `backend`, `embedding: {provider,
+  model}`, `persist_path`, `top_k`), backed by a config-selectable `VectorStore`,
+  exposed as a plain retriever tool `graph_compiler.py` always appends to a node's
+  tools — not opt-in-by-name via `tools:` the way native/MCP tools are, since a
+  knowledge base only exists to be retrieved from by the agent that owns it. Real
+  `VectorStore` backend as of v0.4: **`in_memory`**
+  (`langchain_core.vectorstores.InMemoryVectorStore` — already a `langchain-core`
+  dependency, no new package needed), persisted across process runs via its own real
+  `.dump()`/`.load()` to a JSON file at `persist_path`. `backend` accepts `chroma`,
+  `faiss`, `pgvector`, `milvus` too (same forward-declare-then-raise pattern as
+  `type: a2a`) — `build_vector_store()` raises `NotImplementedError` naming the gap for
+  any of those until a later milestone actually wires one up. Embeddings resolve via
+  LangChain's `init_embeddings` (the embeddings analogue of `init_chat_model`) —
+  confirmed by hand its supported-provider set is a **different, overlapping-but-not-
+  identical** list from chat's `Provider` literal (`bedrock_converse` and `google_genai`
+  aren't embedding providers at all), which is why `EmbeddingConfig.provider` is a plain
+  `str`, not `Provider`. This *generalizes* the guidebook fallback in §10 rather than
+  duplicating it — built first as planned, guidebook's confidence-threshold fallback
+  still needs to be wired as one caller of it (not done yet).
+- **Long-term / cross-thread memory** — the one genuinely new component, **not built
+  yet**. Uses LangGraph's `Store` interface (`InMemoryStore` for local dev,
+  `PostgresStore` for anything long-running) — separate from the checkpointer, because a
+  checkpoint is scoped to one thread and this needs to survive across threads (user
+  preferences, facts learned in a past session). Scope v0 to **explicit tool call
+  only** — a `remember(fact: str)` / `recall(query: str)` tool pair the model calls
+  deliberately — not automatic summarization or write-every-turn, since that's a
+  consolidation pipeline with its own design questions this project doesn't need to
+  solve yet. Opt-in per agent (`memory: true`); nothing assumes it's there otherwise.
 
 **Tool vs. MCP server vs. remote agent, for either capability:** the registry (§3)
 treats all three identically at the binding level, so this is not an architecture
 decision, just a per-integration choice. RAG is stateless from the caller's side (query
 in, chunks out) — native tool, MCP server, or a remote agent (`type: a2a`) all work; MCP
 or a remote agent is worth it once the knowledge base should be shared across other
-agents, not just this one. Long-term memory is different: it only wires cleanly to
-LangGraph's own `Store` (and therefore to the same persistence semantics as §5) if it's
-a **native tool** closing over that `Store` instance directly — an MCP memory server or
-a remote memory *agent* both run out-of-process and own their own persistence, so
-choosing either means deliberately using an external memory service *instead of*
-LangGraph's `Store`, not alongside it. The tradeoff for going remote specifically
-(over MCP-server-shaped): a remote **agent** can add real reasoning on top of the raw
-store/retrieve call — deduping or curating facts before writing, rewriting or
-re-ranking a query before retrieving — where a plain MCP tool or Store call is a dumb
-passthrough. Default to native tools for both in v0; the `ops-triage` example below is
-the case for going remote once there's more than one consumer.
+agents, not just this one. v0.4 built it as a plain native tool, as planned. Long-term
+memory is different: it only wires cleanly to LangGraph's own `Store` (and therefore to
+the same persistence semantics as §5) if it's a **native tool** closing over that
+`Store` instance directly — an MCP memory server or a remote memory *agent* both run
+out-of-process and own their own persistence, so choosing either means deliberately
+using an external memory service *instead of* LangGraph's `Store`, not alongside it. The
+tradeoff for going remote specifically (over MCP-server-shaped): a remote **agent** can
+add real reasoning on top of the raw store/retrieve call — deduping or curating facts
+before writing, rewriting or re-ranking a query before retrieving — where a plain MCP
+tool or Store call is a dumb passthrough. Default to native tools for both in v0; the
+`ops-triage` example below is the case for going remote once there's more than one
+consumer.
 
 ### 14. Dynamic model routing — **built** — pick a provider based on task criteria, not fixed config
 
@@ -743,7 +759,7 @@ this, not settled by this sketch.
 | v0.1 ✅ | Config schema + single-agent ReAct graph + CLI `run`, one model provider (Anthropic, since that's the known-good baseline), config/graph-compiler unit tests (§11) using a fake chat model — done, including `research-lookup` running end to end |
 | v0.2 ✅ | Multi-provider model layer, tool registry (MCP + native tools), fallback models — all seven providers (§4), real `.with_fallbacks()` chaining, and MCP over stdio + streamable-http + SSE (§3) done, **including a live HTTP round trip** (a real server started outside this sandbox, then a real tool discovery + invocation through `ToolRegistry` and a full compiled graph) — v0.2's last loose end is closed. |
 | v0.3 ✅ | ~~Supervisor/subgraph composition (multi-agent)~~ ✅ (§2 — verified live: a real two-worker supervisor, real local models, no mocking, correctly routes a math question to one worker and a geography question to the other, both producing correct final answers), ~~checkpointer persistence~~ ✅ (§5, SQLite), ~~dynamic model routing~~ ✅ (§14, `framework/model_router.py` + `ReliabilityTracker` — verified live: the same real config routes a "debug" prompt to Anthropic and a "summarize" prompt to a local ollama model, with no ANTHROPIC_API_KEY set, failing only on the candidate that genuinely needed it) |
-| v0.4 | Corpus: inlined skill tiers + `SkillRegistry`/`load_skill` lazy tool, guidebooks + retriever-node fallback; Memory & RAG (§13): `knowledge_bases:` retriever tool, opt-in long-term memory via LangGraph `Store` |
+| v0.4 (in progress) | Corpus: inlined skill tiers + `SkillRegistry`/`load_skill` lazy tool, guidebooks + retriever-node fallback; Memory & RAG (§13): ~~`knowledge_bases:` retriever tool~~ ✅ (`in_memory` backend, real disk persistence, verified through both direct tool invocation and a full compiled graph with `ToolNode` dispatch), guidebook fallback wired as a caller of it, opt-in long-term memory via LangGraph `Store` — all still open |
 | v0.5 | `serve` + streaming API, human-in-the-loop approval gates, A2A client (`type: a2a` tool binding) + `ops-triage` complex example (Decision 4) |
 | v0.6 | Auth plugin interface, LangSmith/OTel observability, docs + example agents; resource authorization (§15) — identity-in-config + pluggable `Authorizer` + `authorize` node, paired here with the auth plugin work since both are about who's allowed to do what, though §15's A2A-identity-propagation sub-piece needs v0.5's A2A client to exist first |
 

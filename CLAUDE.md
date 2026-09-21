@@ -193,3 +193,68 @@ an implementation detail changes while building something it sketched (the
 `research-lookup` example's `fallback_model` field had to be dropped; `web_search`
 became `web_fetch`), update the doc in the same pass — it's the thing future work reads
 to know what's real.
+
+## A tool's `list[dict]` return value only survives as `ToolMessage` content blocks if each dict has a recognized `type`
+
+`langgraph.prebuilt.tool_node.msg_content_output` — confirmed by hand — only passes a
+`list[dict]` through to `ToolMessage.content` as-is when every dict's `type` is one of
+a fixed set (`text`, `image_url`, `image`, `json`, `search_result`,
+`custom_tool_call_output`, `document`, `file`). Anything else, it JSON-stringifies the
+whole list instead, silently turning `content[0]["text"]` into a `TypeError` (string
+indices must be integers). `framework/knowledge_base.py`'s retriever tool learned this
+the hard way — its dicts need `"type": "text"` even though nothing else in the tool's
+own code reads that key. MCP tools already return real content blocks (that's why their
+tests could always do `content[0]["text"]`); any new tool built from scratch has to
+opt into the same shape deliberately.
+
+## Embedding providers are not the same provider set as chat providers
+
+`init_embeddings` (langchain's embeddings analogue of `init_chat_model`) supports
+`openai`, `ollama`, `bedrock`, `cohere`, `google_vertexai`, `azure_ai`,
+`azure_openai`, `mistralai`, `huggingface` — confirmed by hand against
+`langchain.embeddings.base.init_embeddings`'s docstring. `bedrock_converse` and
+`google_genai` (both real chat `Provider` values) aren't embedding providers at all.
+This is why `EmbeddingConfig.provider` in `config_schema.py` is a plain `str`, not the
+chat `Provider` literal — reusing `Provider` would let a config validate cleanly and
+then fail at the actual embedding call instead of at load time.
+
+## `DeterministicFakeEmbedding` is the embeddings analogue of `GenericFakeChatModel` — use it, don't hand-roll a fake
+
+`langchain_core.embeddings.DeterministicFakeEmbedding(size=N)` hashes each unique
+string to the same vector every call — confirmed by hand: `embed_query(x) ==
+embed_documents([x])[0]`. That's enough to unit-test real retrieval logic (a query
+identical to a corpus entry gets cosine similarity 1.0 with itself, so top-1 retrieval
+is a real, checkable assertion) without a real embedding provider call or a
+hand-rolled fake. `tests/test_knowledge_base.py` uses it directly for pure retrieval
+tests, and monkeypatches `framework.knowledge_base.init_embeddings` to return one for
+tests that need to exercise real disk persistence (`InMemoryVectorStore.dump`/`.load`)
+without a real provider call — same "fake the model/embedding call, test the real logic
+around it" split this codebase already uses for chat models.
+
+## `knowledge_bases:` tools bypass the `ToolRegistry` entirely — they're always on, never opt-in by name
+
+Unlike `config.tools` (which `ToolRegistry.resolve()` matches by name string or
+`ToolBinding`), every entry in `config.knowledge_bases` is unconditionally appended to
+a node's tool list in `graph_compiler.py`'s `_compile_single_graph` — there's no way to
+declare a knowledge base without exposing it, and no `tools:` entry names it. This was
+a deliberate choice, not an oversight: a knowledge base only exists to be retrieved
+from by the agent that owns it, so requiring it to also be listed under `tools:` would
+just be a second place to keep in sync with the first. If a future change needs
+knowledge bases to be optionally excluded per node, that's a real design decision to
+make explicitly, not a bug to quietly fix by moving them into `ToolRegistry`.
+
+## A live-only test's reachability check can read a sandbox proxy's "nothing listening" as "reachable"
+
+`tests/test_tool_registry.py::test_mcp_binding_over_real_http_transport`'s skip
+condition treats any `urllib.error.HTTPError` as "reached the server, it just didn't
+like a bare GET" (see the comment on `_http_mcp_server_reachable`). Confirmed by hand
+2026-09-20: once the external server from an earlier session was no longer running, a
+GET to the same port returned a real `HTTPError` (502) anyway — but its body was this
+sandbox's own proxy reporting `"could not connect to 127.0.0.1:8791 (ConnectionRefused)"`,
+not the target server responding. The test stopped skipping and failed for real,
+because "port refused" and "port answered with an HTTP error" both surface as the same
+exception type through this sandbox's proxy. Not yet fixed — the check would need to
+inspect the error body for the proxy's own `"proxy_error"` shape and treat *that*
+specifically as unreachable, distinct from a real HTTP error from the target.
+
+

@@ -4,37 +4,313 @@ A no-code, config-driven framework for building and running agents — LangGraph
 orchestration, LangChain for the model-provider layer, so the same agent config can
 target Claude, GPT, Gemini, Bedrock, or a local model by editing YAML, not code.
 
-Each agent is a directory: `config.yaml` (model, tools, graph topology, skills), an
-optional colocated `tools.py` exposing a `TOOLS` list of native LangChain tools, and an
-optional `skills/` directory. This framework ships no agents of its own — bring your
-own under an `agents/` (or `examples/agents/`) directory.
+Each agent is a directory: `config.yaml`, an optional colocated `tools.py` exposing a
+`TOOLS` list of native LangChain tools, and an optional `skills/` directory. This
+framework ships no agents of its own — bring your own under an `agents/` (or
+`examples/agents/`) directory. Architecture, design decisions, and the roadmap live in
+[`PROJECT.md`](PROJECT.md); this file covers configuring and running what's built.
 
-Architecture, design decisions, and the roadmap live in [`PROJECT.md`](PROJECT.md).
+**Not a hosted product.** The built artifact is a plain Python package —
+`pyproject.toml`'s `packages = ["framework"]` — usable standalone (the `langgraph-agent`
+console script) or embedded (`import framework` in your own process). No Docker image,
+no server binary; `examples/`, `skills/`, `templates/`, `docs/` are dev/demo scaffolding
+excluded from the wheel, not part of what ships.
 
-## Usage
+## Install & use
+
+One built artifact, three ways to run it:
+
+```mermaid
+flowchart LR
+    Source["framework/ source"] -->|uv build| Wheel["wheel"]
+    Wheel -->|pip install| Pkg["installed package"]
+    Pkg --> CLI["standalone:<br/>langgraph-agent CLI"]
+    Pkg --> Embed["embedded:<br/>import framework"]
+    Pkg --> Container["containerized:<br/>your own Dockerfile"]
+```
+
+```bash
+# from a checkout of this repo:
+uv build                      # -> dist/langgraph_agent_framework-<version>-py3-none-any.whl
+pip install dist/langgraph_agent_framework-*.whl
+```
+
+Then, from anywhere — no need to be inside this repo, and no example agents come with
+the package:
+
+```bash
+mkdir -p my-agents/greeter
+cat > my-agents/greeter/config.yaml <<'EOF'
+name: greeter
+model:
+  provider: ollama      # or anthropic/openai/... — see Model providers & fallback below
+  model: qwen3.8
+EOF
+
+langgraph-agent --agents-dir my-agents list
+langgraph-agent --agents-dir my-agents run greeter "say hi in exactly 3 words"
+```
+
+Or embed it directly — no CLI involved:
+
+```python
+from framework.config_schema import load_agent_config
+from framework.graph_compiler import compile_agent_graph
+from framework.tool_registry import ToolRegistry
+from langchain_core.messages import HumanMessage
+
+config = load_agent_config("my-agents/greeter/config.yaml")
+graph = compile_agent_graph(config, ToolRegistry())
+result = graph.invoke({"messages": [HumanMessage("say hi in exactly 3 words")]})
+print(result["messages"][-1].content)
+```
+
+### Running it in a container
+
+Not something this project ships (see "Not a hosted product" above) — this is how you'd
+wrap the pip package in your own image. `--agents-dir` defaults to `./agents` (relative
+to cwd, `framework/cli.py`), so a container built with `WORKDIR /app` needs no baked-in
+path if agents are bind-mounted to `/app/agents`:
+
+```dockerfile
+FROM python:3.14-slim
+WORKDIR /app
+
+COPY dist/langgraph_agent_framework-*.whl .
+RUN pip install --no-cache-dir langgraph_agent_framework-*.whl && rm *.whl
+
+ENTRYPOINT ["langgraph-agent"]
+CMD ["list"]
+```
+
+`docker run`'s trailing args replace `CMD`, not `ENTRYPOINT`; `--entrypoint` replaces
+`ENTRYPOINT` itself:
+
+```mermaid
+flowchart TD
+    Run["docker run my-agents [args] [--entrypoint X]"] --> EP{"--entrypoint set?"}
+    EP -->|yes| Custom["ENTRYPOINT replaced entirely<br/>(e.g. sh — bypasses the CLI)"]
+    EP -->|no| Args{"trailing args?"}
+    Args -->|no| Default["ENTRYPOINT langgraph-agent<br/>+ default CMD (list)"]
+    Args -->|yes| Override["ENTRYPOINT langgraph-agent<br/>+ args replace CMD<br/>(e.g. run greeter ...)"]
+```
+
+```bash
+docker build -t my-agents .
+
+# default CMD ("list") runs as-is
+docker run -v "$(pwd)/my-agents:/app/agents" my-agents
+
+# override CMD — picks a different subcommand/agent; ENTRYPOINT unchanged
+docker run -v "$(pwd)/my-agents:/app/agents" -e ANTHROPIC_API_KEY=... \
+  my-agents run greeter "say hi in exactly 3 words"
+
+# override ENTRYPOINT itself, e.g. to debug inside the image
+docker run -it --entrypoint sh -v "$(pwd)/my-agents:/app/agents" my-agents
+```
+
+`CMD` holds the *default* arguments to `ENTRYPOINT`; anything after the image name on
+`docker run` replaces `CMD`, not `ENTRYPOINT` — that's the normal way to pick a
+different agent without rebuilding. Credentials pass through as plain env vars, same
+as running the CLI locally.
+
+⚠️ Unverified — sketched, not run: no Docker in the environment that wrote this.
+
+## Developing in this repo
+
+The commands above use the installed package; working on the framework itself (or
+trying the checked-in example agents) instead uses `uv run` directly against the
+checkout, with the example agents' own extra dependencies:
 
 ```bash
 uv sync --extra dev --extra examples
 
-# list agents under a directory of <name>/config.yaml subdirectories
 uv run python -m framework --agents-dir examples/agents list
+uv run python -m framework --agents-dir examples/agents run local-echo "hello"
+uv run pytest tests/ -v
+```
 
-# run one — needs a real credential for whichever provider(s) the agent's
-# config.yaml names; research-lookup's fallback_model is a local ollama model,
-# so it still answers even with no ANTHROPIC_API_KEY set, just from the fallback
+## Core components
+
+### Agent config (`framework/config_schema.py`)
+
+One `config.yaml` per agent, validated into a typed `AgentConfig`. `extends: <path>`
+inherits another config relative to the child's own directory — nested dicts merge
+key-by-key, everything else (including lists) is replaced wholesale, most-specific-wins:
+
+```yaml
+# tests/fixtures/child.yaml — extends base.yaml (model: anthropic, tools: [web_search])
+extends: base.yaml
+name: child-agent
+fallback_model: {provider: openai, model: gpt-4o-mini}
+tools: [web_search, calculator]   # replaces base's tools list, doesn't append
+```
+
+### Graph topologies (`framework/graph_compiler.py`)
+
+`graph:` picks how a config compiles into a `langgraph.graph.StateGraph`. Two are
+built:
+
+**`single`** (default) — one ReAct loop: the model runs, and either calls a tool (loop
+back) or doesn't (finish).
+
+```mermaid
+flowchart LR
+    START(["START"]) --> agent
+    agent -->|tool call| tools["tools"]
+    tools --> agent
+    agent -->|no tool call| END(["END"])
+```
+
+**`supervisor`** — routes between independent worker agents instead. The supervisor
+node makes a structured `{next, task}` decision each turn; a worker runs once and
+control always returns to the supervisor:
+
+```yaml
+# examples/agents/triage-supervisor/config.yaml
+graph: supervisor
+workers:
+  - {name: math, config: workers/math_worker.yaml}
+  - {name: research, config: workers/research_worker.yaml}
+```
+
+```mermaid
+flowchart TD
+    START(["START"]) --> supervisor
+    supervisor -->|"next: math"| math["math worker"]
+    supervisor -->|"next: research"| research["research worker"]
+    supervisor -->|"next: FINISH"| END(["END"])
+    math --> supervisor
+    research --> supervisor
+```
+
+Each worker is an ordinary, independent `graph: single` config — `workers:` only
+supplies a name and a path.
+
+```bash
+uv run python -m framework --agents-dir examples/agents run triage-supervisor "What is 15% of 40?"
+```
+
+### Tools (`framework/tool_registry.py`)
+
+`tools:` is a list of plain names (resolved against a colocated `tools.py`'s `TOOLS`)
+or bindings for something out-of-process:
+
+```yaml
+tools:
+  - web_fetch                          # native — examples/agents/<agent>/tools.py
+  - type: mcp                          # MCP over stdio
+    name: text-tools
+    command: python3
+    args: [examples/agents/mcp-demo/mcp_server.py]
+  - type: mcp                          # MCP over HTTP — transport defaults to
+    name: echo-http                    # streamable_http; set transport: sse for SSE
+    url: http://127.0.0.1:8791/mcp
+```
+
+`name` on an `mcp` binding labels the *server*, not one tool — resolving it returns
+every tool that server exposes. `type: a2a` (calling another `langgraph-agent-
+framework` agent as a tool) is accepted by config but not wired up yet.
+
+```bash
+uv run python -m framework --agents-dir examples/agents run mcp-demo "reverse: hello"
+```
+
+### Model providers & fallback (`framework/model_provider.py`)
+
+```yaml
+model:
+  provider: anthropic   # or: openai, google_genai, google_vertexai, bedrock, bedrock_converse, ollama
+  model: claude-sonnet-4-6
+  kwargs: {}             # passed straight through to the provider client
+fallback_model:          # optional — tried if model's calls fail
+  provider: ollama
+  model: qwen3.8
+```
+
+`provider` + `model` go straight to LangChain's `init_chat_model`, so any model name
+that provider accepts works as-is. Credentials come from each provider's usual env
+vars (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, GCP ADC, AWS credentials, ...) — nothing
+provider-specific lives in this framework.
+
+```bash
 export ANTHROPIC_API_KEY=...
 uv run python -m framework --agents-dir examples/agents run research-lookup "what's on example.com?"
+```
 
-# persist a conversation across separate runs — same --thread-id resumes it
+### Dynamic model routing (`framework/model_router.py`)
+
+`model_router` picks a candidate per call instead of one fixed `model`, and is
+mutually exclusive with `model`/`fallback_model`:
+
+```yaml
+# examples/agents/model-router-demo/config.yaml
+model_router:
+  strategy: criteria
+  candidates:
+    - {provider: ollama, model: qwen3.8, context_window: 32000, speed_tier: fast,
+       handles: [simple, summarize, translate], default: true}
+    - {provider: anthropic, model: claude-sonnet-4-6, context_window: 200000,
+       speed_tier: medium, handles: [complex, code, debug, refactor]}
+```
+
+```mermaid
+flowchart LR
+    C["candidates"] --> F["hard filters<br/>(context window, tool support)"]
+    F --> R["rank by matching<br/>handles tags"]
+    R --> T["tiebreak: faster<br/>speed_tier wins"]
+    T --> M["model for this call"]
+```
+
+`strategy: custom` is the escape hatch — `custom_router: "module:attr"` points at your
+own selection function.
+
+```bash
+# "summarize" matches the key-free ollama candidate's `handles:` tags — no
+# credential needed; a "refactor"/"debug"-tagged prompt would route to the
+# anthropic candidate instead, which does need ANTHROPIC_API_KEY
+uv run python -m framework --agents-dir examples/agents run model-router-demo "please summarize this"
+```
+
+### Persistence (`framework/cli.py`, `SqliteSaver`)
+
+`--checkpoint-db <path> --thread-id <id>` on `run` persists `messages` + `scratch`
+across separate CLI invocations, keyed by `thread_id`; omit both for a stateless,
+one-shot run (today's default):
+
+```bash
 uv run python -m framework --agents-dir examples/agents run local-echo "remember: 42" \
   --checkpoint-db /tmp/convo.db --thread-id demo
 uv run python -m framework --agents-dir examples/agents run local-echo "what did I say to remember?" \
   --checkpoint-db /tmp/convo.db --thread-id demo
-
-# a multi-agent supervisor (graph: supervisor) routing to one of several
-# workers — triage-supervisor is entirely local, no credential needed
-uv run python -m framework --agents-dir examples/agents run triage-supervisor "What is 15% of 40?"
-
-# run the test suite
-uv run pytest tests/ -v
 ```
+
+### Knowledge bases / RAG (`framework/knowledge_base.py`)
+
+`knowledge_bases:` gives an agent a retriever tool with no `tools:` entry required —
+it's always exposed to the node that declares it, distinct from the write side
+(ingestion), which is a separate call:
+
+```yaml
+knowledge_bases:
+  - name: product_docs          # also the tool name the model calls
+    backend: in_memory           # only backend actually wired up (chroma/faiss/
+    embedding:                    # pgvector/milvus validate but raise NotImplementedError)
+      provider: ollama            # init_embeddings' provider set, not chat's Provider
+      model: nomic-embed-text     # literal — e.g. bedrock_converse isn't an embedding provider
+    persist_path: /tmp/product_docs.json   # optional — real disk persistence
+    top_k: 4
+```
+
+```mermaid
+flowchart LR
+    subgraph write ["ingest_texts — write path, run separately"]
+        Docs["texts"] --> Store[("VectorStore<br/>persist_path")]
+    end
+    subgraph read ["agent turn — read path"]
+        Agent["agent node"] -->|calls tool| Retriever["retriever tool"] --> Store
+    end
+```
+
+There's no CLI ingest command yet — call `framework.knowledge_base.ingest_texts(config,
+texts)` directly to populate a knowledge base.

@@ -2,6 +2,7 @@ import sys
 from pathlib import Path
 
 import pytest
+from langchain_core.embeddings import DeterministicFakeEmbedding
 from langchain_core.language_models.fake_chat_models import GenericFakeChatModel
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from langchain_core.runnables import RunnableLambda
@@ -9,6 +10,8 @@ from langchain_core.tools import tool
 
 from framework.config_schema import (
     AgentConfig,
+    EmbeddingConfig,
+    KnowledgeBaseConfig,
     ModelCandidate,
     ModelConfig,
     ModelRouterConfig,
@@ -16,6 +19,7 @@ from framework.config_schema import (
     load_agent_config,
 )
 from framework.graph_compiler import compile_agent_graph
+from framework.knowledge_base import ingest_texts
 from framework.tool_registry import ToolRegistry
 
 MCP_ECHO_SERVER = str(Path(__file__).parent / "fixtures" / "mcp_echo_server.py")
@@ -148,6 +152,45 @@ def test_mcp_tool_works_through_a_real_compiled_graph():
     assert len(tool_messages) == 1
     assert tool_messages[0].content[0]["text"] == "olleh"
     assert result["messages"][-1].content == "reversed it for you"
+
+
+def test_knowledge_base_tool_works_through_a_real_compiled_graph(tmp_path, monkeypatch):
+    """§13: not mocked at the storage layer — a real `InMemoryVectorStore`
+    persisted to a real file, loaded back inside a real compiled graph's real
+    ToolNode dispatch. Only the embedding provider call is faked, same split
+    as tests/test_knowledge_base.py."""
+    monkeypatch.setattr(
+        "framework.knowledge_base.init_embeddings",
+        lambda model, provider, **kwargs: DeterministicFakeEmbedding(size=16),
+    )
+    kb_config = KnowledgeBaseConfig(
+        name="facts_kb",
+        backend="in_memory",
+        embedding=EmbeddingConfig(provider="ollama", model="unused"),
+        persist_path=str(tmp_path / "kb.json"),
+        top_k=1,
+    )
+    ingest_texts(kb_config, ["widgets are small manufactured parts"])
+
+    config = AgentConfig(
+        name="kb-agent",
+        model=ModelConfig(provider="anthropic", model="claude-sonnet-4-6"),
+        knowledge_bases=[kb_config],
+    )
+    tool_call_msg = AIMessage(
+        content="",
+        tool_calls=[{"name": "facts_kb", "args": {"query": "widgets"}, "id": "1"}],
+    )
+    final_msg = AIMessage(content="widgets are small manufactured parts")
+    fake_model = FakeToolCallingChatModel(messages=iter([tool_call_msg, final_msg]))
+
+    graph = compile_agent_graph(config, ToolRegistry(), model=fake_model)
+    result = graph.invoke({"messages": [HumanMessage("what are widgets?")], "scratch": {}})
+
+    tool_messages = [m for m in result["messages"] if isinstance(m, ToolMessage)]
+    assert len(tool_messages) == 1
+    assert tool_messages[0].content[0]["text"] == "widgets are small manufactured parts"
+    assert result["messages"][-1].content == "widgets are small manufactured parts"
 
 
 def test_model_router_picks_candidate_per_call_through_real_compiled_graph(monkeypatch):

@@ -21,6 +21,9 @@ guidebooks:
 knowledge_bases:
   - name: ops_kb
     backend: pgvector
+    embedding:
+      provider: openai
+      model: text-embedding-3-small
 memory: true
 a2a_skills:
   - triage
