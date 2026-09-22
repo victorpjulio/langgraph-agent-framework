@@ -249,11 +249,48 @@ Nothing reads `state["scratch"]` yet, so this was a latent bug, not (yet) an act
 one — fixed by dropping the key from the invoke call entirely rather than special-
 casing it only for checkpointed runs.
 
-### 6. Human-in-the-loop
+### 6. Human-in-the-loop — **built** (v0.5)
 Feature the original doesn't have: LangGraph's `interrupt()` gives a real pause/resume
-point for approval gates (e.g. "confirm before this tool runs"). Worth exposing as a
-first-class config option (`requires_approval: true` per tool), since it's a genuine
-capability gap this rewrite can close, not just parity work.
+point for approval gates (e.g. "confirm before this tool runs"). `framework/approval.py`:
+`requires_approval: [<tool name>, ...]` (a top-level `AgentConfig` field, not nested
+under `tools:` — a name here can be *any* resolved tool, not just a `config.tools:`
+entry, since gates apply once every tool — native, MCP, knowledge base, guidebook,
+memory, `load_skill` — is already assembled) wraps each named tool so calling it first
+calls `interrupt({"tool": name, "args": kwargs})`; only once resumed with
+`{"approved": true}` does the real tool logic run at all.
+
+⚠️ **Resuming requires a checkpointer — enforced loudly at compile time, not discovered
+mid-conversation.** `interrupt()`/resume state is checkpoint-persisted, keyed by
+`thread_id`; `compile_agent_graph()` raises `ValueError` immediately if
+`requires_approval` is set and no checkpointer was given. The CLI's `run` only attaches
+one when `--checkpoint-db`+`--thread-id` are both given, so an approval-gated agent
+requires both — `serve` always has a checkpointer, so this never blocks there.
+
+⚠️ **`Command(resume=...)` as an invoke-time input is not the same thing Decision 2
+excludes.** Decision 2 excludes a *node* returning `Command(goto=...)` to pick its own
+next step, because that embeds a routing decision in node code no YAML could express.
+Resuming a paused run is the *invoker* telling an already-started run how to continue —
+structurally the same category as passing `{"messages": [...]}` in the first place, not
+a node's own control-flow decision. Both `cli.py`'s `run --resume` and `server.py`'s
+`POST /chat` with a `resume` body use it this way.
+
+**Verified live, twice, against a real local model (`qwen3.8`, `examples/agents/
+approval-demo`, a `delete_file` tool needing approval) — both outcomes, not just the
+happy path:** approved, the file was reported deleted; denied (a separate thread), the
+model correctly reported it was *not* approved and did not delete it. Also verified
+over real HTTP, end to end: `POST /chat` returns `{"interrupt": {...}, "thread_id":
+...}` (not `response`) when paused, and a second `POST /chat` with `{"resume": {...},
+"thread_id": ...}` completes the run — `ChatResponse` now always echoes back whichever
+`thread_id` was actually used (even one the caller never supplied), specifically so a
+caller has something to resume with; a real, small gap found and fixed while wiring
+this, not designed in from the start.
+
+⚠️ **`interrupt()` called from inside a tool function, itself running inside
+`ToolNode`'s worker thread, composes cleanly — confirmed by hand, not assumed.**
+Interrupt/resume is checkpoint- and `thread_id`-based, not event-loop based, so it's
+unaffected by the same `ThreadPoolExecutor` dispatch the MCP sync bridge (§3) already
+relies on — no special-casing needed between the two, the same finding §8 already made
+for `asyncio.run()` inside that same worker thread.
 
 ### 7. CLI — `serve` **built** (v0.5); `run -i` and `serve <agent> --port N` standalone still open
 `list` / `run <agent> "<prompt>"` / `run <agent> -i` (interactive, not built) / `serve`
@@ -917,7 +954,7 @@ this, not settled by this sketch.
 | v0.2 ✅ | Multi-provider model layer, tool registry (MCP + native tools), fallback models — all seven providers (§4), real `.with_fallbacks()` chaining, and MCP over stdio + streamable-http + SSE (§3) done, **including a live HTTP round trip** (a real server started outside this sandbox, then a real tool discovery + invocation through `ToolRegistry` and a full compiled graph) — v0.2's last loose end is closed. |
 | v0.3 ✅ | ~~Supervisor/subgraph composition (multi-agent)~~ ✅ (§2 — verified live: a real two-worker supervisor, real local models, no mocking, correctly routes a math question to one worker and a geography question to the other, both producing correct final answers), ~~checkpointer persistence~~ ✅ (§5, SQLite), ~~dynamic model routing~~ ✅ (§14, `framework/model_router.py` + `ReliabilityTracker` — verified live: the same real config routes a "debug" prompt to Anthropic and a "summarize" prompt to a local ollama model, with no ANTHROPIC_API_KEY set, failing only on the candidate that genuinely needed it) |
 | v0.4 ✅ | Corpus: ~~guidebooks + retriever-node fallback~~ ✅ (`framework/guidebook.py` — self-indexing reader + fallback retriever tool pair, interim always-on shape ahead of the lazy skill tier), ~~`SkillRegistry`/`load_skill` lazy tool~~ ✅ (`framework/skill_registry.py` — verified live against a real local model, which genuinely called `load_skill` and followed the loaded skill's structure), ~~inlined skill tiers~~ ✅ (`framework/inlined_skills.py` — agent-local + repo-root-common, verified live against `research-lookup`'s `citation_style` skill, dormant since v0.1, and precedence-tested against the lazy tier through a real compiled graph; `tools/<tool>/` per-tool tier deliberately not built — no shared named-tool-directory concept exists to hang it off); Memory & RAG (§13): ~~`knowledge_bases:` retriever tool~~ ✅ (`in_memory` backend, real disk persistence, verified through both direct tool invocation and a full compiled graph with `ToolNode` dispatch), ~~opt-in long-term memory via LangGraph `Store`~~ ✅ (`framework/memory.py` — verified live, twice, against a real local model recalling a fact across two independent `compile_agent_graph()` calls sharing one `Store`, no checkpointer involved) |
-| v0.5 (in progress) | ~~`serve` + streaming API~~ ✅ (`framework/server.py` — chat + `tokens`/`steps` streaming, pluggable auth, every agent compiled once at startup sharing one `Store`/checkpointer; verified live against a real running `uvicorn` process — chat, real token streaming, and two independent requests round-tripping a remembered fact with no thread shared, after finding and fixing a real bug: missing `thread_id` + an always-attached checkpointer raised on every request until `_invoke_config` was fixed to always supply one), human-in-the-loop approval gates still open, A2A client (`type: a2a` tool binding) + `ops-triage` complex example (Decision 4) still open |
+| v0.5 (in progress) | ~~`serve` + streaming API~~ ✅ (`framework/server.py` — chat + `tokens`/`steps` streaming, pluggable auth, every agent compiled once at startup sharing one `Store`/checkpointer; verified live against a real running `uvicorn` process — chat, real token streaming, and two independent requests round-tripping a remembered fact with no thread shared, after finding and fixing a real bug: missing `thread_id` + an always-attached checkpointer raised on every request until `_invoke_config` was fixed to always supply one), ~~human-in-the-loop approval gates~~ ✅ (`framework/approval.py` — `requires_approval: [...]` wraps a named tool with `interrupt()`; verified live twice against a real local model, both approved and denied, plus a real HTTP pause/resume round trip that also surfaced and fixed a real gap — `ChatResponse` didn't echo back the `thread_id` a caller needs to resume with), A2A client (`type: a2a` tool binding) + `ops-triage` complex example (Decision 4) still open |
 | v0.6 | Auth plugin interface, LangSmith/OTel observability, docs + example agents; resource authorization (§15) — identity-in-config + pluggable `Authorizer` + `authorize` node, paired here with the auth plugin work since both are about who's allowed to do what, though §15's A2A-identity-propagation sub-piece needs v0.5's A2A client to exist first |
 
 ## Decisions

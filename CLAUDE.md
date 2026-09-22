@@ -460,3 +460,47 @@ production. Fixed the test helper's default to match production (`InMemorySaver(
 one real caller's actual behavior is the kind of gap that swallows a whole class of bugs
 silently, not just this one instance of it.
 
+## `interrupt()` works correctly inside a tool function running in `ToolNode`'s worker thread — same finding as the MCP sync bridge, confirmed again for a different mechanism
+
+`framework/approval.py`'s gated tool calls `interrupt()` from inside the tool's own
+function body, which itself runs inside `ToolNode`'s real `ThreadPoolExecutor` worker
+thread (same dispatch already confirmed for the MCP sync bridge's `asyncio.run()`).
+Confirmed by hand: it works, no crash, correct pause and resume — `interrupt()`/resume
+is checkpoint- and `thread_id`-based, not event-loop based, so it doesn't care which
+thread it's called from. Don't assume this needs special-casing for the server's async
+request handling; it doesn't, for the same underlying reason the MCP case didn't.
+
+## `Command(resume=...)` as an invoke-time input is not the `Command(goto=...)` Decision 2 excludes — don't conflate the two
+
+Decision 2 keeps `Command`-based `goto` routing out of the declarative path because a
+*node* returning it embeds a routing decision in code no YAML could express. Resuming a
+paused run via `graph.invoke(Command(resume=...), config=...)` is different in kind:
+it's the *invoker* telling an already-started run how to continue, the same category as
+the initial `{"messages": [...]}` input, not a node's own control-flow choice. Both
+`cli.py`'s `run --resume` and `server.py`'s `/chat` (`resume` in the request body) use
+`Command(resume=...)` this way — this is fine, expected, and not a violation of Decision
+2, even though both use the literal `Command` class Decision 2 also mentions.
+
+## When wrapping a tool generically (approval gates, or anything similar), call `tool.invoke(kwargs)`, not `tool.func(**kwargs)`
+
+`framework/approval.py`'s gate calls the *original* tool via `.invoke()`, not by
+reaching into `.func` directly. Every tool this framework builds itself happens to be a
+`StructuredTool.from_function` (which does have `.func`), but a caller's own tool could
+be any `BaseTool` subclass without one — `.invoke()` is the universal, public way to
+call any resolved tool, and costs nothing extra here. Don't copy the `.func`-reaching
+pattern into a new generic tool-wrapper without checking whether the tool it's wrapping
+is guaranteed to have one.
+
+## A wrongly-named `requires_approval` entry must raise, not silently no-op — this is the one place where the `skill_registry`-style leniency is the wrong call
+
+Every other "declared but unresolved name" case in this codebase (`skill_registry`'s
+unresolved skill names, `inlined_skills`') is deliberately lenient — a missing skill
+degrades gracefully. `apply_approval_gates()` in `framework/approval.py` raises instead:
+a misspelled or renamed tool in `requires_approval` would otherwise silently run
+*without* the gate its own config claims exists, which is a materially worse failure
+than a loud error at compile time — the difference between "missing a nice-to-have" and
+"a safety gate someone believes exists doesn't." Don't reflexively copy the lenient
+precedent into a new "declared name, maybe unresolved" case without checking whether
+silently degrading is actually safe for that specific case.
+
+

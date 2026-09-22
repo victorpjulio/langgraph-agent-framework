@@ -1,0 +1,10 @@
+name: approval-demo
+model:
+  provider: ollama    # entirely local, no credential needed
+  model: qwen3.8
+graph: single          # built-in ReAct topology (§2)
+tools:
+  - delete_file         # examples/agents/approval-demo/tools.py
+requires_approval:
+  - delete_file         # §6 — pauses via interrupt() before this tool runs;
+                         # needs --checkpoint-db/--thread-id to resume

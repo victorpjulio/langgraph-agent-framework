@@ -93,6 +93,7 @@ def test_main_run_delegates_to_run_agent(agents_dir: Path, monkeypatch, capsys):
         thread_id,
         skill_registry,
         memory_store,
+        resume,
     ):
         calls["args"] = (name, prompt, agents_dir_arg, tools_module)
         calls["checkpointer"] = checkpointer

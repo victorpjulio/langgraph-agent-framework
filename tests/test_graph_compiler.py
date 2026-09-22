@@ -7,7 +7,9 @@ from langchain_core.language_models.fake_chat_models import GenericFakeChatModel
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
 from langchain_core.runnables import RunnableLambda
 from langchain_core.tools import tool
+from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.store.memory import InMemoryStore
+from langgraph.types import Command
 
 from framework.config_schema import (
     AgentConfig,
@@ -500,6 +502,69 @@ def test_memory_true_without_a_store_binds_no_memory_tools():
     result = graph.invoke({"messages": [HumanMessage("hello")], "scratch": {}})
 
     assert result["messages"][-1].content == "hi"
+
+
+def test_requires_approval_gates_a_tool_through_a_real_compiled_graph(monkeypatch):
+    """§6: config.requires_approval names a real, config.tools-resolved tool
+    by name — the gate applies to whatever ToolRegistry actually resolves,
+    not a separate mechanism. Real interrupt()/resume via a real
+    InMemorySaver, not mocked."""
+
+    @tool
+    def send_email(to: str) -> str:
+        """Sends an email."""
+        return f"sent to {to}"
+
+    registry = ToolRegistry()
+    registry.register(send_email)
+    config = AgentConfig(
+        name="approval-agent",
+        model=ModelConfig(provider="anthropic", model="claude-sonnet-4-6"),
+        tools=["send_email"],
+        requires_approval=["send_email"],
+    )
+    tool_call = AIMessage(
+        content="", tool_calls=[{"name": "send_email", "args": {"to": "a@b.com"}, "id": "1"}]
+    )
+    final = AIMessage(content="sent it")
+    fake_model = FakeToolCallingChatModel(messages=iter([tool_call, final]))
+    checkpointer = InMemorySaver()
+
+    graph = compile_agent_graph(
+        config, registry, model=fake_model, checkpointer=checkpointer
+    )
+    invoke_config = {"configurable": {"thread_id": "approval-thread"}}
+
+    result = graph.invoke({"messages": [HumanMessage("email a@b.com")]}, config=invoke_config)
+    assert result["__interrupt__"][0].value == {"tool": "send_email", "args": {"to": "a@b.com"}}
+
+    resumed = graph.invoke(Command(resume={"approved": True}), config=invoke_config)
+    tool_messages = [m for m in resumed["messages"] if isinstance(m, ToolMessage)]
+    assert tool_messages[0].content == "sent to a@b.com"
+    assert resumed["messages"][-1].content == "sent it"
+
+
+def test_requires_approval_without_a_checkpointer_raises_at_compile_time():
+    """A checkpointer-less interrupt could pause but never resume — that's a
+    conversation that can start and never finish, so this raises loudly at
+    compile time rather than being discovered mid-conversation."""
+
+    @tool
+    def send_email(to: str) -> str:
+        """Sends an email."""
+        return f"sent to {to}"
+
+    registry = ToolRegistry()
+    registry.register(send_email)
+    config = AgentConfig(
+        name="approval-agent-no-checkpointer",
+        model=ModelConfig(provider="anthropic", model="claude-sonnet-4-6"),
+        tools=["send_email"],
+        requires_approval=["send_email"],
+    )
+
+    with pytest.raises(ValueError, match="checkpointer"):
+        compile_agent_graph(config, registry, checkpointer=None)
 
 
 def test_model_router_picks_candidate_per_call_through_real_compiled_graph(monkeypatch):

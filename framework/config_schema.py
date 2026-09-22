@@ -171,6 +171,7 @@ class AgentConfig(BaseModel):
     memory: bool = False
     a2a_skills: list[str] = Field(default_factory=list)
     port: int | None = None
+    requires_approval: list[str] = Field(default_factory=list)
 
     @model_validator(mode="after")
     def _check_model_selection(self) -> "AgentConfig":

@@ -29,6 +29,7 @@ from langchain_core.runnables import Runnable
 from pydantic import BaseModel
 from typing_extensions import TypedDict
 
+from framework.approval import apply_approval_gates
 from framework.config_schema import AgentConfig
 from framework.guidebook import build_guidebook_tools
 from framework.inlined_skills import build_inlined_skill_message
@@ -172,6 +173,21 @@ def _compile_single_graph(
         inlined_message = build_inlined_skill_message(
             unresolved_names, agent_dir=agent_dir, skills_dir=skill_registry.skills_dir
         )
+
+    # §6: gates apply last, over every resolved tool (native, MCP, knowledge
+    # bases, guidebooks, memory, load_skill) — a name here can be any of
+    # them, not just config.tools entries. Requires a checkpointer: an
+    # interrupt with nothing to resume it later is a config that can start a
+    # conversation but never finish it, so this raises at compile time
+    # rather than letting that be discovered mid-conversation.
+    if config.requires_approval and checkpointer is None:
+        raise ValueError(
+            f"requires_approval={config.requires_approval} needs a checkpointer to "
+            "resume from — interrupt()/resume state is checkpoint-persisted; "
+            "compile_agent_graph() was called with checkpointer=None"
+        )
+    if config.requires_approval:
+        tools = apply_approval_gates(tools, config.requires_approval)
 
     extra_system_messages = [
         m for m in (skill_message, inlined_message, memory_message) if m is not None

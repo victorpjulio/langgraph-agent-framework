@@ -36,6 +36,7 @@ that `run`'s one-shot process can't show.
 from __future__ import annotations
 
 import argparse
+import json
 import sys
 from contextlib import contextmanager
 from pathlib import Path
@@ -47,6 +48,7 @@ from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.checkpoint.sqlite import SqliteSaver
 from langgraph.store.base import BaseStore
 from langgraph.store.memory import InMemoryStore
+from langgraph.types import Command
 
 from framework.agent_loader import build_tool_registry
 from framework.config_schema import load_agent_config
@@ -77,7 +79,7 @@ def _checkpointer_context(checkpoint_db: str | None):
 
 def run_agent(
     name: str,
-    prompt: str,
+    prompt: str | None,
     agents_dir: Path,
     tools_module: str | None = None,
     *,
@@ -86,11 +88,14 @@ def run_agent(
     thread_id: str | None = None,
     skill_registry: SkillRegistry | None = None,
     memory_store: BaseStore | None = None,
+    resume: dict | None = None,
 ) -> str:
     """`model` is a test-injection seam (mirrors compile_agent_graph's) — the
     real CLI path never passes it, so `run` always resolves a real model.
     `checkpointer`/`thread_id` must both be set or both be None — see `main()`'s
     validation; this function itself doesn't re-check that combination.
+    `prompt`/`resume` are mutually exclusive — see `main()`'s validation for
+    that pairing too.
 
     Unlike `framework.agent_loader.load_and_compile_agent` (used for
     supervisor workers, §2), this keeps its own loading here rather than
@@ -114,11 +119,29 @@ def run_agent(
     )
 
     invoke_config = {"configurable": {"thread_id": thread_id}} if thread_id else None
+    # §6: resuming a paused approval gate uses Command(resume=...) as the
+    # invoke input instead of a fresh HumanMessage — this is the invoker
+    # telling the graph how to continue a run it already started, not a
+    # node returning Command(goto=...) to pick its own next step, so it
+    # doesn't conflict with Decision 2's exclusion of Command-based routing
+    # from the declarative path.
+    invoke_input = Command(resume=resume) if resume is not None else {"messages": [HumanMessage(prompt)]}
     # NOTE: no "scratch" key here, deliberately — omitting a state key on invoke()
     # preserves its checkpointed value rather than resetting it (confirmed by
     # hand); nothing reads state["scratch"] yet, so this is a no-op today but
     # would silently reset it every turn once something does, if it were passed.
-    result = graph.invoke({"messages": [HumanMessage(prompt)]}, config=invoke_config)
+    result = graph.invoke(invoke_input, config=invoke_config)
+    if "__interrupt__" in result:
+        # Confirmed by hand: an interrupted result's last message is the
+        # AIMessage that made the gated tool call, not an answer — its
+        # .content is empty, so returning it here would silently look like
+        # a blank response instead of a pending approval.
+        interrupt_value = result["__interrupt__"][0].value
+        return (
+            f"[paused for approval] {interrupt_value}\n"
+            f"Resume with: run {name} --resume '{{\"approved\": true}}' "
+            f"--checkpoint-db <same db> --thread-id {thread_id}"
+        )
     return result["messages"][-1].content
 
 
@@ -141,7 +164,14 @@ def main(argv: list[str] | None = None) -> None:
 
     run_parser = subparsers.add_parser("run", help="run an agent once with a prompt")
     run_parser.add_argument("agent", help="agent name")
-    run_parser.add_argument("prompt", help="prompt to send")
+    run_parser.add_argument("prompt", nargs="?", default=None, help="prompt to send")
+    run_parser.add_argument(
+        "--resume",
+        default=None,
+        help="§6: JSON approval decision to resume a paused run, e.g. "
+        '\'{"approved": true}\' — mutually exclusive with prompt, requires '
+        "--checkpoint-db/--thread-id matching the paused run",
+    )
     run_parser.add_argument(
         "--tools-module",
         default=None,
@@ -193,6 +223,10 @@ def main(argv: list[str] | None = None) -> None:
                 "--checkpoint-db and --thread-id must be used together", file=sys.stderr
             )
             raise SystemExit(1)
+        if bool(args.prompt) == bool(args.resume):
+            print("exactly one of prompt or --resume must be given", file=sys.stderr)
+            raise SystemExit(1)
+        resume = json.loads(args.resume) if args.resume else None
         try:
             with _checkpointer_context(args.checkpoint_db) as checkpointer:
                 output = run_agent(
@@ -206,6 +240,7 @@ def main(argv: list[str] | None = None) -> None:
                     # Fresh every invocation — does NOT persist across
                     # separate `run` calls, see this module's own docstring.
                     memory_store=InMemoryStore(),
+                    resume=resume,
                 )
         except FileNotFoundError as exc:
             print(str(exc), file=sys.stderr)

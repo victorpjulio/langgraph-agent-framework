@@ -48,8 +48,9 @@ from fastapi import Depends, FastAPI, Header, HTTPException
 from langgraph.checkpoint.base import BaseCheckpointSaver
 from langgraph.graph.state import CompiledStateGraph
 from langgraph.store.base import BaseStore
+from langgraph.types import Command
 from langchain_core.messages import AIMessageChunk, HumanMessage
-from pydantic import BaseModel
+from pydantic import BaseModel, model_validator
 from sse_starlette.sse import EventSourceResponse
 
 from framework.agent_loader import load_and_compile_agent
@@ -76,12 +77,27 @@ class ApiKeyAuth:
 
 
 class ChatRequest(BaseModel):
-    prompt: str
+    prompt: str | None = None
     thread_id: str | None = None
+    resume: dict | None = None
+
+    @model_validator(mode="after")
+    def _check_prompt_xor_resume(self) -> "ChatRequest":
+        # §6: mirrors cli.py's own prompt/--resume mutual-exclusivity
+        # validation — a request continuing a paused approval gate sends
+        # resume instead of a fresh prompt, and needs the same thread_id
+        # the interrupt happened on (there's nothing else to resume).
+        if bool(self.prompt) == bool(self.resume):
+            raise ValueError("exactly one of prompt or resume must be given")
+        if self.resume is not None and not self.thread_id:
+            raise ValueError("resume requires thread_id (there's nothing else to resume)")
+        return self
 
 
 class ChatResponse(BaseModel):
-    response: str
+    response: str | None = None
+    interrupt: dict | None = None
+    thread_id: str
 
 
 class StreamRequest(BaseModel):
@@ -90,18 +106,19 @@ class StreamRequest(BaseModel):
     mode: Literal["tokens", "steps"] = "tokens"
 
 
-def _invoke_config(thread_id: str | None) -> dict:
-    """Confirmed by hand, a real bug this fixes: every agent here is always
-    compiled with a checkpointer (§8's whole point — one shared checkpointer
-    across requests). Once a graph has a checkpointer, LangGraph *requires*
-    `configurable.thread_id` on every `.invoke()`/`.astream()` call — passing
-    `config=None` (the old behavior here when a caller omitted `thread_id`)
-    raises `ValueError: Checkpointer requires one or more of the following
-    'configurable' keys: thread_id, ...`, a 500 on every request with no
-    `thread_id`. A caller who doesn't care about continuing a conversation
-    still needs *some* thread_id to satisfy the checkpointer — a fresh
-    random one per request, functionally a one-off, single-turn thread."""
-    return {"configurable": {"thread_id": thread_id or str(uuid.uuid4())}}
+def _resolve_thread_id(thread_id: str | None) -> str:
+    """A caller who doesn't care about continuing a conversation still
+    needs *some* thread_id to satisfy the always-attached checkpointer
+    (confirmed by hand — see the real bug this fixed, recorded in
+    CLAUDE.md) — a fresh random one per request. `ChatResponse.thread_id`
+    always echoes back whichever one was actually used, caller-supplied or
+    not: §6's approval gate needs it for the resume request, and a caller
+    that never supplied one has no other way to learn what it was."""
+    return thread_id or str(uuid.uuid4())
+
+
+def _invoke_config(thread_id: str) -> dict:
+    return {"configurable": {"thread_id": thread_id}}
 
 
 def build_app(
@@ -148,10 +165,19 @@ def build_app(
     @app.post("/agents/{name}/chat", dependencies=[Depends(_require_auth)])
     async def chat(name: str, body: ChatRequest) -> ChatResponse:
         graph = _graph_for(name)
-        result = await graph.ainvoke(
-            {"messages": [HumanMessage(body.prompt)]}, config=_invoke_config(body.thread_id)
+        thread_id = _resolve_thread_id(body.thread_id)
+        # §6: resuming a paused approval gate sends Command(resume=...) as
+        # the invoke input instead of a fresh HumanMessage — the invoker
+        # telling the graph how to continue a run it already started, not
+        # a node picking its own next step, so this doesn't reintroduce
+        # Command-based routing into the declarative path (Decision 2).
+        invoke_input = (
+            Command(resume=body.resume) if body.resume is not None else {"messages": [HumanMessage(body.prompt)]}
         )
-        return ChatResponse(response=result["messages"][-1].content)
+        result = await graph.ainvoke(invoke_input, config=_invoke_config(thread_id))
+        if "__interrupt__" in result:
+            return ChatResponse(interrupt=result["__interrupt__"][0].value, thread_id=thread_id)
+        return ChatResponse(response=result["messages"][-1].content, thread_id=thread_id)
 
     @app.post("/agents/{name}/stream", dependencies=[Depends(_require_auth)])
     async def stream(name: str, body: StreamRequest) -> EventSourceResponse:
@@ -161,7 +187,7 @@ def build_app(
         async def event_generator():
             async for chunk in graph.astream(
                 {"messages": [HumanMessage(body.prompt)]},
-                config=_invoke_config(body.thread_id),
+                config=_invoke_config(_resolve_thread_id(body.thread_id)),
                 stream_mode=stream_mode,
             ):
                 if body.mode == "tokens":

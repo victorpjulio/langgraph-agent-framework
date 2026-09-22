@@ -509,4 +509,50 @@ curl -s -X POST localhost:8000/agents/memory-demo/chat \
 # -> "Your favorite color is teal!" — a genuinely separate request, no shared thread
 ```
 
+### Human-in-the-loop approval gates (`framework/approval.py`)
+
+`requires_approval:` names a tool that must be approved before its real logic runs —
+LangGraph's `interrupt()` gives a genuine pause/resume point, not something the
+original `claude-agent-framework` has an equivalent of. A name here can be *any*
+resolved tool (native, MCP, knowledge base, memory, `load_skill`), not just a
+`tools:` entry:
+
+```yaml
+tools:
+  - delete_file
+requires_approval:
+  - delete_file
+```
+
+```mermaid
+flowchart LR
+    Call["model calls delete_file"] --> Gate{"interrupt()"}
+    Gate -->|paused| Wait["conversation pauses here"]
+    Wait -->|resume: approved=true| Run["real tool logic runs"]
+    Wait -->|resume: approved=false| Deny["tool call denied, not run"]
+```
+
+Resuming requires a checkpointer — interrupt/resume state is checkpoint-persisted, so
+`compile_agent_graph()` raises immediately if `requires_approval` is set with none
+attached. The CLI needs both `--checkpoint-db` and `--thread-id`; `serve` always has
+one, so this never blocks there.
+
+```bash
+uv run python -m framework --agents-dir examples/agents run approval-demo \
+  "please delete /tmp/old-logs.txt" --checkpoint-db /tmp/approval-demo.db --thread-id demo1
+# -> [paused for approval] {'tool': 'delete_file', 'args': {'path': '/tmp/old-logs.txt'}}
+
+uv run python -m framework --agents-dir examples/agents run approval-demo \
+  --resume '{"approved": true}' --checkpoint-db /tmp/approval-demo.db --thread-id demo1
+# -> Done — `/tmp/old-logs.txt` has been deleted.
+```
+
+Verified live, twice, against a real local model (`qwen3.8`) — approved, the file was
+deleted; denied (a separate thread), the model correctly reported it was not approved
+and did not delete it. The same flow works over HTTP: `POST /chat` returns
+`{"interrupt": {...}, "thread_id": ...}` instead of `response` when paused — `thread_id`
+is always echoed back, even one the caller never supplied, specifically so there's
+something to resume with — and a second `POST /chat` with `{"resume": {...},
+"thread_id": ...}` completes the run.
+
 

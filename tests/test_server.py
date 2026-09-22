@@ -27,7 +27,7 @@ def test_list_agents_returns_discovered_names():
     response = client.get("/agents")
 
     assert response.status_code == 200
-    assert response.json() == {"agents": ["echo-agent", "memory-agent"]}
+    assert response.json() == {"agents": ["approval-agent", "echo-agent", "memory-agent"]}
 
 
 def test_chat_returns_the_fake_models_response():
@@ -38,7 +38,10 @@ def test_chat_returns_the_fake_models_response():
     response = client.post("/agents/echo-agent/chat", json={"prompt": "hi"})
 
     assert response.status_code == 200
-    assert response.json() == {"response": "hello from the agent"}
+    body = response.json()
+    assert body["response"] == "hello from the agent"
+    assert body["interrupt"] is None
+    assert body["thread_id"]
 
 
 def test_chat_with_no_thread_id_still_works_when_a_checkpointer_is_attached():
@@ -59,7 +62,9 @@ def test_chat_with_no_thread_id_still_works_when_a_checkpointer_is_attached():
     response = client.post("/agents/echo-agent/chat", json={"prompt": "hi"})
 
     assert response.status_code == 200
-    assert response.json() == {"response": "hello"}
+    body = response.json()
+    assert body["response"] == "hello"
+    assert body["interrupt"] is None
 
 
 def test_chat_against_unknown_agent_returns_404():
@@ -161,6 +166,7 @@ def test_memory_store_is_shared_across_separate_requests_to_the_same_agent():
     app = build_app(
         FIXTURES_AGENTS_DIR,
         skills_dir=FIXTURES_AGENTS_DIR / "skills",
+        checkpointer=InMemorySaver(),
         memory_store=store,
         models={"memory-agent": first_model},
     )
@@ -173,10 +179,53 @@ def test_memory_store_is_shared_across_separate_requests_to_the_same_agent():
     app2 = build_app(
         FIXTURES_AGENTS_DIR,
         skills_dir=FIXTURES_AGENTS_DIR / "skills",
+        checkpointer=InMemorySaver(),
         memory_store=store,
         models={"memory-agent": second_model},
     )
     client2 = TestClient(app2)
     response = client2.post("/agents/memory-agent/chat", json={"prompt": "what do you remember?"})
 
-    assert response.json() == {"response": "server fact"}
+    assert response.json()["response"] == "server fact"
+    assert response.json()["interrupt"] is None
+
+
+def test_approval_gate_pauses_then_resumes_over_two_separate_requests():
+    """§6: the real HTTP shape of a paused approval gate — one request
+    returns `interrupt` (not `response`), and `thread_id` is echoed back
+    even though the caller never supplied one, specifically so a second
+    request can resume it by name."""
+
+    class FakeToolCallingChatModel(GenericFakeChatModel):
+        def bind_tools(self, tools, *, tool_choice=None, **kwargs):
+            return self
+
+    tool_call = AIMessage(
+        content="", tool_calls=[{"name": "send_email", "args": {"to": "a@b.com"}, "id": "1"}]
+    )
+    final = AIMessage(content="sent it")
+    model = FakeToolCallingChatModel(messages=iter([tool_call, final]))
+    app = _app(models={"approval-agent": model})
+    client = TestClient(app)
+
+    first = client.post("/agents/approval-agent/chat", json={"prompt": "email a@b.com"})
+    assert first.json()["interrupt"] == {"tool": "send_email", "args": {"to": "a@b.com"}}
+    assert first.json()["response"] is None
+    thread_id = first.json()["thread_id"]
+    assert thread_id  # echoed back — the caller never supplied one itself
+
+    second = client.post(
+        "/agents/approval-agent/chat",
+        json={"resume": {"approved": True}, "thread_id": thread_id},
+    )
+    assert second.json() == {"response": "sent it", "interrupt": None, "thread_id": thread_id}
+
+
+def test_resume_without_thread_id_is_rejected():
+    app = _app()
+    client = TestClient(app)
+
+    response = client.post("/agents/approval-agent/chat", json={"resume": {"approved": True}})
+
+    assert response.status_code == 422
+
