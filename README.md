@@ -12,9 +12,10 @@ framework ships no agents of its own — bring your own under an `agents/` (or
 
 **Not a hosted product.** The built artifact is a plain Python package —
 `pyproject.toml`'s `packages = ["framework"]` — usable standalone (the `langgraph-agent`
-console script) or embedded (`import framework` in your own process). No Docker image,
-no server binary; `examples/`, `skills/`, `templates/`, `docs/` are dev/demo scaffolding
-excluded from the wheel, not part of what ships.
+console script, including its `serve` subcommand — a real HTTP server, just not a
+separately-packaged one) or embedded (`import framework` in your own process). No
+Docker image, no managed hosting; `examples/`, `skills/`, `templates/`, `docs/` are
+dev/demo scaffolding excluded from the wheel, not part of what ships.
 
 ## Install & use
 
@@ -457,4 +458,48 @@ but not across two separate CLI `run` invocations, each of which builds a fresh 
 And `recall`'s `query` doesn't rank results — `BaseStore.search()` only does that with
 an `index=` (embeddings) config, which isn't wired up; today it returns every
 remembered fact, unranked.
+
+### Server (`framework/server.py`)
+
+`serve` hosts every agent under `--agents-dir` as one FastAPI app — chat and streaming
+over HTTP, no CLI process per request:
+
+```bash
+uv run python -m framework --agents-dir examples/agents serve --port 8000
+# add auth: --auth api-key --auth-token <token> (then send Authorization: Bearer <token>)
+# add restart-safe persistence: --checkpoint-db /tmp/convo.db (default: in-memory only)
+```
+
+```bash
+curl -s -X POST localhost:8000/agents/local-echo/chat -d '{"prompt": "hello"}'
+
+# streaming — mode: tokens (real per-token deltas) or steps (one event per graph step)
+curl -s -N -X POST localhost:8000/agents/local-echo/stream \
+  -d '{"prompt": "hello", "mode": "tokens"}'
+```
+
+Every agent is compiled **once**, at startup — not per request — sharing one
+`SkillRegistry`, one checkpointer, and one memory `Store` across every request for the
+server's lifetime. That's the actual point, not an optimization: it's what makes
+`memory: true` demonstrate real cross-*request* persistence, which the CLI's one-shot
+`run` structurally cannot (verified with a `TestClient`-driven test: one `Store` shared
+across two independently-built server instances round-trips a remembered fact).
+
+```mermaid
+flowchart LR
+    Start["server startup"] --> Compile["compile every agent once<br/>(shared Store, checkpointer, SkillRegistry)"]
+    Compile --> R1["request 1"]
+    Compile --> R2["request 2 — same graphs, same Store"]
+```
+
+Auth is pluggable: `--auth none` (default) or `--auth api-key --auth-token <token>`.
+`OIDC`, the third strategy `PROJECT.md` §8 names, isn't built — selecting it isn't even
+possible, `--auth` only accepts `none`/`api-key`.
+
+⚠️ Verified via `TestClient` (real routing, real auth, real SSE wire format, real
+shared state — all through Starlette's in-process ASGI transport), not via a real
+`uvicorn` process — this sandbox denies binding a listening socket, same restriction
+already noted for the container section above. Run the `serve` command above yourself
+to exercise the real socket path.
+
 

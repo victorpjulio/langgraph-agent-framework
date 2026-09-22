@@ -21,6 +21,11 @@ dependencies = [
     "langgraph-checkpoint-sqlite==3.1.1",
     "pydantic==2.13.5",
     "pyyaml==6.0.3",
+    # §8 (v0.5) — added via `uv add` unpinned, then re-pinned exact per the
+    # same convention, resolved against live PyPI on 2026-09-22.
+    "fastapi==0.141.1",
+    "uvicorn[standard]==0.53.0",
+    "sse-starlette==3.4.11",
 ]
 
 [project.optional-dependencies]
@@ -37,6 +42,10 @@ examples = [
 
 [project.scripts]
 langgraph-agent = "framework.cli:main"
+
+[[tool.uv.index]]
+url = "https://pypi.apple.com/simple"
+default = true
 
 [build-system]
 requires = ["hatchling"]

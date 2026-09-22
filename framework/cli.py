@@ -1,4 +1,5 @@
-"""CLI (§7): `list` and `run` for v0.1. Interactive `-i` mode and `serve` are v0.5.
+"""CLI (§7): `list`, `run`, and `serve` (§8, v0.5). Interactive `-i` mode and
+`serve <agent> --port N` (standalone, one-agent) remain open.
 
 Agents live under `<agents-dir>/<name>/config.yaml` (default `./agents`, matching
 how a standalone/embedded user of this library would lay out their own agents —
@@ -23,6 +24,13 @@ real across threads in a long-running *embedded* process that keeps one `Store`
 instance alive across multiple `graph.invoke()` calls — just not across two
 separate CLI processes. `PostgresStore` is the real answer for that, out of
 scope here the same way Postgres/Redis are out of scope for the checkpointer.
+
+`serve` (§8) is exactly that long-running embedded process — every agent under
+`--agents-dir` is compiled *once*, at server startup, sharing one `Store` and
+one checkpointer (`InMemorySaver` by default, or `SqliteSaver` if
+`--checkpoint-db` is given) across every request for the server's lifetime.
+This is the real, live-demonstrable case for `memory: true` crossing threads
+that `run`'s one-shot process can't show.
 """
 
 from __future__ import annotations
@@ -35,6 +43,7 @@ from pathlib import Path
 from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.messages import HumanMessage
 from langgraph.checkpoint.base import BaseCheckpointSaver
+from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.checkpoint.sqlite import SqliteSaver
 from langgraph.store.base import BaseStore
 from langgraph.store.memory import InMemoryStore
@@ -149,6 +158,27 @@ def main(argv: list[str] | None = None) -> None:
         help="conversation id to persist/resume — requires --checkpoint-db",
     )
 
+    serve_parser = subparsers.add_parser(
+        "serve", help="serve every agent under --agents-dir over HTTP (§8)"
+    )
+    serve_parser.add_argument("--host", default="127.0.0.1")
+    serve_parser.add_argument("--port", type=int, default=8000)
+    serve_parser.add_argument(
+        "--checkpoint-db",
+        default=None,
+        help="SQLite file for cross-restart persistence — omit for in-memory-only "
+        "(real within the server's lifetime, gone on restart)",
+    )
+    serve_parser.add_argument(
+        "--auth",
+        choices=["none", "api-key"],
+        default="none",
+        help="auth strategy — 'oidc' is named in PROJECT.md §8 but not built",
+    )
+    serve_parser.add_argument(
+        "--auth-token", default=None, help="required bearer token when --auth api-key"
+    )
+
     args = parser.parse_args(argv)
 
     if args.command == "list":
@@ -181,3 +211,27 @@ def main(argv: list[str] | None = None) -> None:
             print(str(exc), file=sys.stderr)
             raise SystemExit(1) from exc
         print(output)
+    elif args.command == "serve":
+        if args.auth == "api-key" and not args.auth_token:
+            print("--auth api-key requires --auth-token", file=sys.stderr)
+            raise SystemExit(1)
+        if args.auth == "none" and args.auth_token:
+            print("--auth-token requires --auth api-key", file=sys.stderr)
+            raise SystemExit(1)
+
+        # Lazy import: framework.server imports discover_agents from this
+        # module, so importing it at module load time would be circular.
+        import uvicorn
+
+        from framework.server import ApiKeyAuth, NoAuth, build_app
+
+        auth = ApiKeyAuth(args.auth_token) if args.auth == "api-key" else NoAuth()
+        with _checkpointer_context(args.checkpoint_db) as checkpointer:
+            app = build_app(
+                args.agents_dir,
+                skills_dir=args.skills_dir,
+                auth=auth,
+                checkpointer=checkpointer or InMemorySaver(),
+                memory_store=InMemoryStore(),
+            )
+            uvicorn.run(app, host=args.host, port=args.port)

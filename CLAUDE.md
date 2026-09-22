@@ -404,8 +404,32 @@ touching an allowlist — it's an environment property of *this dev session*, no
 something to carry into README's example, which is correct guidance for an end user
 with normal internet access.
 
+## LangGraph's `ToolNode` runs sync tool calls in a worker thread, not the event loop — confirmed by hand, this is what makes the MCP sync bridge safe under `.astream()`
 
+`tool_registry.py`'s MCP sync bridge calls `asyncio.run()` inside a sync function —
+which raises `RuntimeError: asyncio.run() cannot be called from a running event loop`
+if called from a coroutine's own thread. `framework/server.py` drives graphs via
+`.astream()`/`.ainvoke()` inside FastAPI's already-running event loop, so this looked
+like a real conflict worth checking before assuming either way. Forced a real MCP tool
+call (canned `AIMessage.tool_calls`, a real MCP subprocess) through `.astream()`: no
+crash, correct result, confirmed via the `CallToolRequest` log line that the tool
+genuinely ran. `ToolNode._execute_tool_sync` dispatches through a real
+`concurrent.futures.ThreadPoolExecutor` — the worker thread has no event loop of its
+own, so `asyncio.run()` there is exactly as safe as it is in a normal sync script. No
+special-casing needed for MCP tools under the server's async request handling.
 
+## This sandbox denies binding a listening TCP socket — `uvicorn.run()` hits this too, not just test fixture servers
+
+`langgraph-agent serve` raised `[Errno 1] error while attempting to bind on address
+('127.0.0.1', 8123): operation not permitted` here — the identical restriction already
+documented for `tests/fixtures/mcp_http_echo_server.py`, now hit by the CLI's own
+`serve` command rather than a test-only server. `framework/server.py`'s own test suite
+(`tests/test_server.py`) works around this correctly already — it uses
+`fastapi.testclient.TestClient`, which drives the real `FastAPI` app through Starlette's
+in-process ASGI transport (real routing, real `Depends`-based auth, real SSE wire
+format) without ever binding a real OS socket. That covers everything except the actual
+`uvicorn` bind/accept loop itself, which needs a real terminal outside this sandbox to
+verify — same "user starts it, I verify against it" pattern as the MCP HTTP live test.
 
 
 

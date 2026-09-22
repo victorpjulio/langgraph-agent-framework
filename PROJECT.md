@@ -255,15 +255,46 @@ point for approval gates (e.g. "confirm before this tool runs"). Worth exposing 
 first-class config option (`requires_approval: true` per tool), since it's a genuine
 capability gap this rewrite can close, not just parity work.
 
-### 7. CLI
-`list` / `run <agent> "<prompt>"` / `run <agent> -i` (interactive) / `serve` (single
-FastAPI app hosting all agents) / `serve <agent> --port N` (standalone). Same surface
+### 7. CLI — `serve` **built** (v0.5); `run -i` and `serve <agent> --port N` standalone still open
+`list` / `run <agent> "<prompt>"` / `run <agent> -i` (interactive, not built) / `serve`
+(single FastAPI app hosting all agents — built) / `serve <agent> --port N` (standalone,
+not built — `serve` today always hosts every agent under `--agents-dir`). Same surface
 as the original's `framework` module so the migration story is familiar.
 
-### 8. Server
-FastAPI app exposing chat + a streaming endpoint (LangGraph supports token/step
-streaming natively — expose both). Auth is a pluggable strategy interface
-(no-op / API-key / OIDC), not hardcoded to any one provider's auth flow.
+### 8. Server — **built** (v0.5)
+FastAPI app (`framework/server.py`) exposing chat (`POST /agents/{name}/chat`) and a
+streaming endpoint (`POST /agents/{name}/stream`, `mode: tokens|steps`) — LangGraph
+supports both natively via `stream_mode`, confirmed by hand what each actually yields
+before wiring this: `messages` (`tokens`) gives real `(AIMessageChunk, metadata)`
+per-token deltas; `updates` (`steps`) gives one `{node_name: {...}}` dict per completed
+graph step. Auth is a pluggable strategy interface — `NoAuth` and `ApiKeyAuth` (bearer
+token, `--auth-token`) are built; `OIDC`, the third strategy named here, is **not**
+built — `serve`'s `--auth` flag only accepts `none`/`api-key` (`argparse choices=`), so
+selecting anything else fails immediately, not deep inside request handling.
+
+Every agent under `--agents-dir` is compiled **once**, at server startup, not per
+request — sharing one `SkillRegistry`, one checkpointer (`InMemorySaver` by default, or
+`SqliteSaver` if `--checkpoint-db` is given), and one memory `Store` across every
+request for the server's whole lifetime. This is the real point, not an optimization:
+it's what finally lets `memory: true` (§13) demonstrate genuine cross-*request*
+persistence — the CLI's one-shot `run` process structurally can't show that, only
+cross-*thread*-within-one-process (already verified there). Verified here two ways: a
+`TestClient`-driven integration test proving one `InMemoryStore` shared across two
+independently-built `build_app()` calls round-trips a fact, and (separately) that
+LangGraph's `ToolNode` executes sync tool calls in a worker thread, not the event loop
+thread — confirmed by hand with a forced MCP tool call driven through `.astream()`
+inside a running event loop, no crash — so the MCP sync bridge (`tool_registry.py`'s
+`asyncio.run()`) needed no special-casing for the server's async request handling.
+
+⚠️ **This sandbox denies binding a listening TCP socket — the same restriction already
+documented for the MCP HTTP test fixture, now hit by `serve` itself, not just a test
+server.** `uvicorn.run()` raised `[Errno 1] error while attempting to bind ... operation
+not permitted` here. Everything reachable without a real OS socket bind/accept loop is
+verified (`TestClient` drives the real `FastAPI` app through Starlette's in-process ASGI
+transport — real routing, real auth dependency injection, real SSE wire format, real
+shared state across requests); actually running `uvicorn` from a real terminal and
+curling it is the one remaining verification step, same "user starts it outside the
+sandbox" pattern as `mcp_http_echo_server.py`.
 
 **Server and client sides of A2A, both needed.** Every `serve`d agent is already an
 A2A *server* (§7). §3's `type: a2a` tool binding is the corresponding A2A *client* —
@@ -863,7 +894,7 @@ this, not settled by this sketch.
 | v0.2 ✅ | Multi-provider model layer, tool registry (MCP + native tools), fallback models — all seven providers (§4), real `.with_fallbacks()` chaining, and MCP over stdio + streamable-http + SSE (§3) done, **including a live HTTP round trip** (a real server started outside this sandbox, then a real tool discovery + invocation through `ToolRegistry` and a full compiled graph) — v0.2's last loose end is closed. |
 | v0.3 ✅ | ~~Supervisor/subgraph composition (multi-agent)~~ ✅ (§2 — verified live: a real two-worker supervisor, real local models, no mocking, correctly routes a math question to one worker and a geography question to the other, both producing correct final answers), ~~checkpointer persistence~~ ✅ (§5, SQLite), ~~dynamic model routing~~ ✅ (§14, `framework/model_router.py` + `ReliabilityTracker` — verified live: the same real config routes a "debug" prompt to Anthropic and a "summarize" prompt to a local ollama model, with no ANTHROPIC_API_KEY set, failing only on the candidate that genuinely needed it) |
 | v0.4 ✅ | Corpus: ~~guidebooks + retriever-node fallback~~ ✅ (`framework/guidebook.py` — self-indexing reader + fallback retriever tool pair, interim always-on shape ahead of the lazy skill tier), ~~`SkillRegistry`/`load_skill` lazy tool~~ ✅ (`framework/skill_registry.py` — verified live against a real local model, which genuinely called `load_skill` and followed the loaded skill's structure), ~~inlined skill tiers~~ ✅ (`framework/inlined_skills.py` — agent-local + repo-root-common, verified live against `research-lookup`'s `citation_style` skill, dormant since v0.1, and precedence-tested against the lazy tier through a real compiled graph; `tools/<tool>/` per-tool tier deliberately not built — no shared named-tool-directory concept exists to hang it off); Memory & RAG (§13): ~~`knowledge_bases:` retriever tool~~ ✅ (`in_memory` backend, real disk persistence, verified through both direct tool invocation and a full compiled graph with `ToolNode` dispatch), ~~opt-in long-term memory via LangGraph `Store`~~ ✅ (`framework/memory.py` — verified live, twice, against a real local model recalling a fact across two independent `compile_agent_graph()` calls sharing one `Store`, no checkpointer involved) |
-| v0.5 | `serve` + streaming API, human-in-the-loop approval gates, A2A client (`type: a2a` tool binding) + `ops-triage` complex example (Decision 4) |
+| v0.5 (in progress) | ~~`serve` + streaming API~~ ✅ (`framework/server.py` — chat + `tokens`/`steps` streaming, pluggable auth, every agent compiled once at startup sharing one `Store`/checkpointer; verified via `TestClient`'s real ASGI transport — actually running `uvicorn` and curling it needs a real terminal, this sandbox denies binding a listening socket), human-in-the-loop approval gates still open, A2A client (`type: a2a` tool binding) + `ops-triage` complex example (Decision 4) still open |
 | v0.6 | Auth plugin interface, LangSmith/OTel observability, docs + example agents; resource authorization (§15) — identity-in-config + pluggable `Authorizer` + `authorize` node, paired here with the auth plugin work since both are about who's allowed to do what, though §15's A2A-identity-propagation sub-piece needs v0.5's A2A client to exist first |
 
 ## Decisions
