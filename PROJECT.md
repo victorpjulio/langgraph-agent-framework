@@ -1005,7 +1005,7 @@ this, not settled by this sketch.
 | v0.2 ✅ | Multi-provider model layer, tool registry (MCP + native tools), fallback models — all seven providers (§4), real `.with_fallbacks()` chaining, and MCP over stdio + streamable-http + SSE (§3) done, **including a live HTTP round trip** (a real server started outside this sandbox, then a real tool discovery + invocation through `ToolRegistry` and a full compiled graph) — v0.2's last loose end is closed. |
 | v0.3 ✅ | ~~Supervisor/subgraph composition (multi-agent)~~ ✅ (§2 — verified live: a real two-worker supervisor, real local models, no mocking, correctly routes a math question to one worker and a geography question to the other, both producing correct final answers), ~~checkpointer persistence~~ ✅ (§5, SQLite), ~~dynamic model routing~~ ✅ (§14, `framework/model_router.py` + `ReliabilityTracker` — verified live: the same real config routes a "debug" prompt to Anthropic and a "summarize" prompt to a local ollama model, with no ANTHROPIC_API_KEY set, failing only on the candidate that genuinely needed it) |
 | v0.4 ✅ | Corpus: ~~guidebooks + retriever-node fallback~~ ✅ (`framework/guidebook.py` — self-indexing reader + fallback retriever tool pair, interim always-on shape ahead of the lazy skill tier), ~~`SkillRegistry`/`load_skill` lazy tool~~ ✅ (`framework/skill_registry.py` — verified live against a real local model, which genuinely called `load_skill` and followed the loaded skill's structure), ~~inlined skill tiers~~ ✅ (`framework/inlined_skills.py` — agent-local + repo-root-common, verified live against `research-lookup`'s `citation_style` skill, dormant since v0.1, and precedence-tested against the lazy tier through a real compiled graph; `tools/<tool>/` per-tool tier deliberately not built — no shared named-tool-directory concept exists to hang it off); Memory & RAG (§13): ~~`knowledge_bases:` retriever tool~~ ✅ (`in_memory` backend, real disk persistence, verified through both direct tool invocation and a full compiled graph with `ToolNode` dispatch), ~~opt-in long-term memory via LangGraph `Store`~~ ✅ (`framework/memory.py` — verified live, twice, against a real local model recalling a fact across two independent `compile_agent_graph()` calls sharing one `Store`, no checkpointer involved) |
-| v0.5 ✅ | ~~`serve` + streaming API~~ ✅ (`framework/server.py` — chat + `tokens`/`steps` streaming, pluggable auth, every agent compiled once at startup sharing one `Store`/checkpointer; verified live against a real running `uvicorn` process — chat, real token streaming, and two independent requests round-tripping a remembered fact with no thread shared, after finding and fixing a real bug: missing `thread_id` + an always-attached checkpointer raised on every request until `_invoke_config` was fixed to always supply one), ~~human-in-the-loop approval gates~~ ✅ (`framework/approval.py` — `requires_approval: [...]` wraps a named tool with `interrupt()`; verified live twice against a real local model, both approved and denied, plus a real HTTP pause/resume round trip that also surfaced and fixed a real gap — `ChatResponse` didn't echo back the `thread_id` a caller needs to resume with), ~~A2A client~~ ✅ (`type: a2a` tool binding, `tool_registry.py` — real schema discovery + a real synchronous `httpx` call; found and fixed a real bug along the way where a bare-`**kwargs` tool schema silently dropped every argument) + ~~server-side skill exposure~~ ✅ (`a2a_skills: [...]`, `server.py` — a real HTTP round trip verified both with `TestClient` and, sketched via a new `docker-compose.yml`, two real `serve` processes), ~~`ops-triage` complex example~~ ✅ (Decision 4 — `examples/ops-triage/`, three agents across two `serve` processes; found and fixed one more real bug, `guidebooks[].path` never getting the same relative-path resolution `workers[].config` already had; verified via the real committed configs, not synthetic fixtures — schema resolution and a full remember/recall round trip both through real A2A calls) |
+| v0.5 ✅ | ~~`serve` + streaming API~~ ✅ (`framework/server.py` — chat + `tokens`/`steps` streaming, pluggable auth, every agent compiled once at startup sharing one `Store`/checkpointer; verified live against a real running `uvicorn` process — chat, real token streaming, and two independent requests round-tripping a remembered fact with no thread shared, after finding and fixing a real bug: missing `thread_id` + an always-attached checkpointer raised on every request until `_invoke_config` was fixed to always supply one), ~~human-in-the-loop approval gates~~ ✅ (`framework/approval.py` — `requires_approval: [...]` wraps a named tool with `interrupt()`; verified live twice against a real local model, both approved and denied, plus a real HTTP pause/resume round trip that also surfaced and fixed a real gap — `ChatResponse` didn't echo back the `thread_id` a caller needs to resume with), ~~A2A client~~ ✅ (`type: a2a` tool binding, `tool_registry.py` — real schema discovery + a real synchronous `httpx` call; found and fixed a real bug along the way where a bare-`**kwargs` tool schema silently dropped every argument) + ~~server-side skill exposure~~ ✅ (`a2a_skills: [...]`, `server.py` — a real HTTP round trip verified both with `TestClient` and, sketched via a new `docker-compose.yml`, two real `serve` processes), ~~`ops-triage` complex example~~ ✅ (Decision 4 — `examples/ops-triage/`, three agents across two `serve` processes; found and fixed one more real bug, `guidebooks[].path` never getting the same relative-path resolution `workers[].config` already had; verified via the real committed configs and, live, two real `serve` processes plus a real `claude-sonnet-4-6` triage session exercising every tool, the guidebook, both skills, and cross-thread memory together — the model caught a real, documented limitation of `find_root_cause_tool`'s own output instead of trusting it blindly) |
 | v0.6 | Auth plugin interface, LangSmith/OTel observability, docs + example agents; resource authorization (§15) — identity-in-config + pluggable `Authorizer` + `authorize` node, paired here with the auth plugin work since both are about who's allowed to do what, though §15's A2A-identity-propagation sub-piece needs v0.5's A2A client to exist first |
 
 ## Decisions
@@ -1246,7 +1246,7 @@ surfaced by testing against an actual model, not a fake one, and fixed with a re
 code change, not just documented as a known limitation — except this one needed
 isolating the exact message shape that broke it before the fix was even findable.
 
-### Example: `ops-triage` — the complex, `businessconnect`-shaped example (Decision 4) — **built, in `examples/ops-triage/`**
+### Example: `ops-triage` — the complex, `businessconnect`-shaped example (Decision 4) — **built and verified live, in `examples/ops-triage/`**
 
 Three agents. Real directory layout, not the flat sketch below — `memory-agent` and
 `rag-agent` (the two A2A providers) live under `examples/ops-triage/providers/`,
@@ -1338,18 +1338,44 @@ whatever the *process's* cwd happened to be instead, raising `FileNotFoundError`
 moment this config was loaded from anywhere else. Fixed by resolving `guidebooks[].path`
 the same way `workers[].config` already is.
 
-**Verified two ways.** `tests/test_ops_triage_example.py` builds the real, committed
-providers + consumer apps (not synthetic fixtures) and, with `httpx.Client` swapped for
-one dispatching into the providers' own `TestClient` instead of a real socket, confirms
-`ops-triage`'s three A2A tools resolve their real schemas, and that a `remember` call
-through `memory_write` in one run is correctly recalled through `memory_recall` in a
-second, completely independent run — the real memory-agent passthrough, exercised
-through the real config files. `find_root_cause` itself (`tests/test_find_root_cause.py`,
-7 tests) is pure, LLM-free logic covering all four labels plus depth-limiting and
-tie-breaking — this project's own designed interpretation of the informal correlation
-description above (leaves of the active-entity-induced subgraph, ranked by fan-in), not
-a literal port, since the English spec underdetermines exact tie-breaking/labeling
-rules on its own.
+**Verified three ways — the third is a real, live, multi-turn run against real
+providers and a real Claude model, not `TestClient` or a stub.** `tests/test_ops_triage_
+example.py` builds the real, committed providers + consumer apps (not synthetic
+fixtures) and, with `httpx.Client` swapped for one dispatching into the providers' own
+`TestClient` instead of a real socket, confirms `ops-triage`'s three A2A tools resolve
+their real schemas, and that a `remember` call through `memory_write` in one run is
+correctly recalled through `memory_recall` in a second, completely independent run.
+`find_root_cause` itself (`tests/test_find_root_cause.py`, 7 tests) is pure, LLM-free
+logic covering all four labels plus depth-limiting and tie-breaking — this project's
+own designed interpretation of the informal correlation description above (leaves of
+the active-entity-induced subgraph, ranked by fan-in), not a literal port, since the
+English spec underdetermines exact tie-breaking/labeling rules on its own.
+
+Then run for real: two real `serve` processes (`--agents-dir examples/ops-triage/
+providers --port 8100`, then `--agents-dir examples/ops-triage/consumer --port 8103`,
+started in that order per the ordering constraint above), a real embedding model
+(`nomic-embed-text-v2-moe` — the exact model name needed adjusting to whatever was
+actually pulled, confirming again not to hardcode a specific embedding model name and
+assume it's available), a real triage prompt against `claude-sonnet-4-6`. In one
+session the model: matched the guidebook's first `### Case:` via `read_ops_triage_
+guidebook`, called `memory_recall` proactively before concluding anything, called all
+six stub tools plus `find_root_cause_tool`, loaded the `audit_trail` skill via
+`load_skill` mid-task specifically to follow its own recording format, wrote two facts
+via `memory_write`, and — the most notable result — **caught a real limitation of
+`find_root_cause_tool`'s own output rather than trusting it blindly**: given
+`active_entities = {checkout-service, payments-api}` (deliberately *not* including
+`ledger-db`, since nothing paged directly on it), the tool correctly returned
+`payments-api`/`deepest_downstream` per its own documented semantics — it can only
+rank leaves *within the given active set*, and the true upstream failure wasn't in
+that set. The model cross-checked that output against the raw tool evidence (a
+crash-looping `ledger-db` pod, a 3-day-old pool-size change), correctly identified
+`ledger-db` as the real root cause, and reported the tool's literal label anyway per
+the `audit_trail` skill's own rule ("never state a root cause without naming the
+evidence, report the correlator's label verbatim") rather than silently overriding it.
+A second, fully independent thread then asked about `ledger-db` with no shared
+state — and correctly recalled everything, including the correlator discrepancy,
+confirming real cross-thread persistence through the real `memory-agent` A2A round
+trip, not a rehearsed answer.
 
 **`find_root_cause` — a domain-agnostic correlation algorithm, not a ported
 subsystem.** Informed by a real Apple-internal alert-correlation pipeline (Kafka

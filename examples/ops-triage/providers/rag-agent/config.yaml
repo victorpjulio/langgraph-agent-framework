@@ -10,10 +10,10 @@ knowledge_bases:        # §13, generalizes §10's guidebook retriever
                             # PROJECT.md's original sketch named pgvector,
                             # not built — see PROJECT.md's Decisions section
     embedding:
-      provider: ollama       # needs `ollama pull nomic-embed-text` (or any
-      model: nomic-embed-text # real embedding model) to actually run live —
-                               # not pulled by default, same as any real
-                               # knowledge_bases: user needs to
+      provider: ollama            # needs a real embedding model pulled —
+      model: nomic-embed-text-v2-moe # not chat-capable qwen3.8; not pulled
+                                       # by default, same as any real
+                                       # knowledge_bases: user needs to
     persist_path: /tmp/ops_kb.json
     top_k: 4
 a2a_skills:

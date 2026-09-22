@@ -42,5 +42,5 @@ guidebooks:
       backend: in_memory           # doesn't support routing its fallback to
       embedding:                    # a remote skill yet; PROJECT.md's
         provider: ollama             # original sketch wanted that, it's a
-        model: nomic-embed-text       # real, documented gap, not faked here
+        model: nomic-embed-text-v2-moe  # real, documented gap, not faked here
       persist_path: /tmp/ops_triage_guidebook.json

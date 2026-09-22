@@ -656,5 +656,29 @@ to the config file's own directory, only absolute paths had ever been tested aga
 it). A `docker-compose.yml` at repo root extends the `a2a-demo` orchestration pattern
 to all three agents — ⚠️ unverified, no Docker in the environment that wrote this.
 
+**Then verified live, for real** — two real `serve` processes, a real embedding model,
+a real `claude-sonnet-4-6` triage session:
+
+```bash
+curl -s -X POST localhost:8103/agents/ops-triage/chat -H 'Content-Type: application/json' \
+  -d '{"prompt": "checkout-service and payments-api are both alerting with database connection errors. Please triage this and tell me the root cause."}'
+```
+
+In one live session the model matched the guidebook's first `### Case:`, called
+`memory_recall` before concluding anything, called all six stub tools plus
+`find_root_cause_tool`, loaded the `audit_trail` skill mid-task via `load_skill` to
+follow its own recording format, and wrote its conclusion via `memory_write`. The
+notable result: given `active_entities = {checkout-service, payments-api}` — *not*
+including `ledger-db`, since nothing paged on it directly — `find_root_cause_tool`
+correctly returned `payments-api`/`deepest_downstream` per its own documented scope
+(it only ranks leaves *within the given active set*). The model didn't trust that
+blindly — it cross-checked against the raw tool evidence (a crash-looping `ledger-db`
+pod, a recent pool-size change), correctly identified `ledger-db` as the real root
+cause, and reported the tool's label verbatim anyway per the `audit_trail` skill's own
+rule. A second, completely fresh thread then asked about `ledger-db` with no shared
+state and correctly recalled the full triage — confirming real cross-thread memory
+through the real `memory-agent` A2A round trip.
+
+
 
 

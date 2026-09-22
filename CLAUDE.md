@@ -591,6 +591,35 @@ compile of a `guidebooks:`-using config needs `framework.knowledge_base.init_emb
 faked the same way `test_knowledge_base.py`/`test_guidebook.py` already do — a
 `knowledge_bases:`-only config doesn't need this until something actually retrieves.
 
+## `find_root_cause`'s answer is only as good as the `active_entities` set it's given — confirmed live, not a hypothetical edge case
+
+Live triage session: `active_entities = {checkout-service, payments-api}` (deliberately
+not including `ledger-db`, since nothing paged directly on it) correctly returned
+`payments-api`/`deepest_downstream` — exactly per the algorithm's own documented
+semantics (it ranks leaves *within the given active set* only). But the *actual* root
+cause, `ledger-db`, wasn't in that set at all, so the tool structurally couldn't name
+it. This isn't a bug — `find_root_cause_tool`'s docstring already says it takes
+`active_entities` as an input, not something it infers — but it's worth knowing before
+trusting the tool's output uncritically: if the true failure point never generated an
+alert of its own, the correlator will report the deepest node that *did* alert, not the
+thing actually broken. The live model handled this correctly on its own (cross-checked
+the correlator's output against raw tool evidence, reported the label verbatim per the
+`audit_trail` skill's own rule rather than silently overriding it) — but a caller
+building on this tool should know its output is scoped to what it was told is active,
+not ground truth.
+
+## Don't hardcode a specific embedding model name and assume a user has it pulled — ask, then adapt to whatever they actually got
+
+`examples/ops-triage`'s configs originally named `nomic-embed-text`. Live-testing with
+the user: they pulled `nomic-embed-text-v2-moe` instead (a different, real, valid
+embedding model, just not the one asked for) — the configs needed updating to match
+what was *actually* available, not the other way around. Same lesson as never assuming
+a specific `ollama pull`ed chat model is present (already documented for `qwen3.8`
+elsewhere in this file) — for a real live check, verify what the user actually has
+before hardcoding a name into a committed example, and be ready to adjust the config
+rather than asking them to pull a second model just to match a name picked in advance.
+
+
 
 
 
