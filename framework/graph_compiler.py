@@ -146,7 +146,7 @@ def resolve_agent_tools(
     # §10: guidebooks get the same always-on treatment, one reader tool + one
     # fallback retriever tool per configured guidebook.
     tools = (
-        tool_registry.resolve(config.tools)
+        tool_registry.resolve(config.tools, agent_allowed_tools=config.allowed_tools)
         + build_knowledge_base_tools(config.knowledge_bases)
         + build_guidebook_tools(config.guidebooks)
     )

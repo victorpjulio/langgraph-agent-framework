@@ -75,7 +75,9 @@ def _build_connection(binding: ToolBinding) -> dict:
     )
 
 
-def _resolve_mcp_binding(binding: ToolBinding, mcp_policy: McpPolicy) -> list[BaseTool]:
+def _resolve_mcp_binding(
+    binding: ToolBinding, mcp_policy: McpPolicy, extra_allowed: list[str]
+) -> list[BaseTool]:
     connection = _build_connection(binding)
 
     async def fetch() -> list[BaseTool]:
@@ -89,9 +91,17 @@ def _resolve_mcp_binding(binding: ToolBinding, mcp_policy: McpPolicy) -> list[Ba
     # identity, not its chosen name — see tool_access.py's module docstring)
     # and binding ("skill") level combine into one deny set here, since only
     # here does the code still know which specific binding produced these
-    # tools. Binding-level allowed_tools overrides either source.
+    # tools. `extra_allowed` is the *agent's own* allowed_tools (passed in
+    # from resolve_agent_tools()) — without it here, a tool this stage drops
+    # is gone before agent-level filtering ever runs, so agent-level allow
+    # would have nothing left to override; "explicit allow wins" has to be
+    # evaluated against every deny source at once, not just the one at its
+    # own layer. Confirmed by hand: without this, a live agent config with
+    # global deny + agent-level allowed_tools still couldn't call the tool —
+    # the fix this parameter is here for.
     disallowed = [*global_denies_for_binding(mcp_policy, binding), *binding.disallowed_tools]
-    return apply_allow_deny(tools, disallowed=disallowed, allowed=binding.allowed_tools)
+    allowed = [*binding.allowed_tools, *extra_allowed]
+    return apply_allow_deny(tools, disallowed=disallowed, allowed=allowed)
 
 
 _JSON_SCHEMA_TYPES: dict[str, type] = {
@@ -184,16 +194,23 @@ class ToolRegistry:
     def register(self, tool: BaseTool) -> None:
         self._native[tool.name] = tool
 
-    def resolve(self, refs: list[ToolRef]) -> list[BaseTool]:
+    def resolve(self, refs: list[ToolRef], *, agent_allowed_tools: list[str] | None = None) -> list[BaseTool]:
+        """`agent_allowed_tools` (§16) is the *agent's own* allowed_tools —
+        threaded down so an MCP binding's global/binding-level deny can be
+        overridden by it too, not just by the binding's own allowed_tools.
+        Without this, agent-level allow would have nothing left to override:
+        a tool a global policy or binding-level disallowed_tools drops is
+        gone before agent-level filtering (resolve_agent_tools()) ever runs."""
+        extra_allowed = agent_allowed_tools or []
         resolved: list[BaseTool] = []
         for ref in refs:
-            resolved.extend(self._resolve_one(ref))
+            resolved.extend(self._resolve_one(ref, extra_allowed))
         return resolved
 
-    def _resolve_one(self, ref: ToolRef) -> list[BaseTool]:
+    def _resolve_one(self, ref: ToolRef, extra_allowed: list[str]) -> list[BaseTool]:
         if isinstance(ref, ToolBinding):
             if ref.type == "mcp":
-                return _resolve_mcp_binding(ref, self._mcp_policy)
+                return _resolve_mcp_binding(ref, self._mcp_policy, extra_allowed)
             if ref.type == "a2a":
                 return _resolve_a2a_binding(ref)
             raise NotImplementedError(

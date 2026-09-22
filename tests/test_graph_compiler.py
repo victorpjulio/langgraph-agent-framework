@@ -26,9 +26,11 @@ from framework.config_schema import (
 from framework.graph_compiler import compile_agent_graph, resolve_agent_tools
 from framework.knowledge_base import ingest_texts
 from framework.skill_registry import SkillRegistry
+from framework.tool_access import McpPolicy, McpPolicyMatch, McpPolicyRule
 from framework.tool_registry import ToolRegistry
 
 MCP_ECHO_SERVER = str(Path(__file__).parent / "fixtures" / "mcp_echo_server.py")
+MCP_MULTI_TOOL_SERVER = str(Path(__file__).parent / "fixtures" / "mcp_multi_tool_server.py")
 SUPERVISOR_FIXTURE = Path(__file__).parent / "fixtures" / "supervisor_agent.yaml"
 
 
@@ -618,6 +620,40 @@ def test_agent_level_allowed_tools_overrides_disallowed():
         model=ModelConfig(provider="anthropic", model="claude-sonnet-4-6"),
         tools=["read_thing", "delete_thing"],
         disallowed_tools=["delete_thing"],
+        allowed_tools=["delete_thing"],
+    )
+
+    tools, _ = resolve_agent_tools(config, registry, checkpointer=None)
+
+    assert {t.name for t in tools} == {"read_thing", "delete_thing"}
+
+
+def test_agent_level_allowed_tools_overrides_a_global_mcp_policy_deny():
+    """Regression test for a real bug caught live: agent-level allowed_tools
+    must override a *global* policy deny too, not just an agent-level deny —
+    otherwise the tool is already dropped by _resolve_mcp_binding before
+    resolve_agent_tools()'s own filtering stage ever sees it, and there's
+    nothing left for the agent-level allow to override. Confirmed live
+    against a real MCP subprocess + a real local model (qwen3.8/Ollama)
+    before this fix: the model reported it had no delete capability even
+    with allowed_tools: [delete_thing] set, because the tool was gone
+    already. Real MCP round trip here too, not mocked."""
+    policy = McpPolicy(
+        policies=[
+            McpPolicyRule(
+                match=McpPolicyMatch(command=sys.executable, args=[MCP_MULTI_TOOL_SERVER]),
+                disallowed_tools=["delete_thing"],
+            )
+        ]
+    )
+    registry = ToolRegistry(mcp_policy=policy)
+    binding = ToolBinding(
+        type="mcp", name="multi-tool-server", command=sys.executable, args=[MCP_MULTI_TOOL_SERVER]
+    )
+    config = AgentConfig(
+        name="curated-agent-global-allow-override",
+        model=ModelConfig(provider="anthropic", model="claude-sonnet-4-6"),
+        tools=[binding],
         allowed_tools=["delete_thing"],
     )
 

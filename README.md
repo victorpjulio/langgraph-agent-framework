@@ -225,35 +225,41 @@ Three static, config-time allow/deny layers, most-specific-wins, "explicit allow
 deny" at every layer:
 
 ```yaml
-# an agent's config.yaml
+# examples/agents/curated-access-demo/config.yaml — built and live-verified
 tools:
   - type: mcp
-    name: k8s
+    name: file-ops
     command: python3
-    args: [k8s_mcp_server.py]
-    disallowed_tools: [delete_pod, delete_deployment]   # binding ("skill") level
-allowed_tools: []       # agent level
-disallowed_tools: []    # agent level
-```
-
-```yaml
-# mcp_policy.yaml — global, passed via --mcp-policy-file, keyed on the binding's
-# real connection identity (command+args or url), not its chosen `name:`
-policies:
-  - match:
-      command: python3
-      args: [k8s_mcp_server.py]
-    disallowed_tools: [delete_pod, delete_deployment, exec_pod]
+    args: [examples/agents/curated-access-demo/mcp_server.py]
+    disallowed_tools: [delete_file]   # binding ("skill") level
 ```
 
 ```bash
-uv run python -m framework --mcp-policy-file mcp_policy.yaml --agents-dir examples/agents run k8s-agent "..."
+uv run python -m framework --agents-dir examples/agents run curated-access-demo \
+  "Please delete the file named notes.txt"
+# -> "I'm sorry, but I don't have the ability to delete files..." — not a refusal,
+# an honest report: delete_file was never in the model's tool schema at all.
+```
+
+A global policy file works the same way, keyed on the binding's real connection
+identity rather than its chosen `name:`:
+
+```yaml
+# mcp_policy.yaml — global, passed via --mcp-policy-file
+policies:
+  - match:
+      command: python3
+      args: [examples/agents/curated-access-demo/mcp_server.py]
+    disallowed_tools: [delete_file]
 ```
 
 Keying the global policy on the real command/url rather than a locally-chosen alias
 means two bindings pointing at the same real MCP server are always covered by the same
 rule — see PROJECT.md §16 for why this differs from `claude-agent-framework`'s own
-alias-keyed policy (and the alias-bypass problem that comes with it).
+alias-keyed policy (and the alias-bypass problem that comes with it), and for a real
+bug this live check found and fixed: agent-level `allowed_tools` overriding a *global*
+deny needed the agent's own allow list threaded into MCP resolution itself, not just
+applied as a separate later filtering pass.
 
 ### A2A — calling another agent as a tool (`framework/tool_registry.py`, `framework/server.py`)
 

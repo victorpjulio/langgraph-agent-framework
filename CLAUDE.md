@@ -619,6 +619,33 @@ elsewhere in this file) — for a real live check, verify what the user actually
 before hardcoding a name into a committed example, and be ready to adjust the config
 rather than asking them to pull a second model just to match a name picked in advance.
 
+## A multi-layer allow/deny filter that composes each layer independently drops "explicit allow wins" for any layer that isn't the last one to run
+
+§16's curated tool access has three layers (global policy, binding-level, agent-level),
+and the first implementation applied each layer's own allow list only against that
+same layer's own deny list — `_resolve_mcp_binding` checked `binding.allowed_tools`
+against the global+binding deny set it computed, and a *separate*, later stage in
+`resolve_agent_tools()` checked `config.allowed_tools` against `config.disallowed_tools`.
+Unit tests passed (they exercised binding-allow-overrides-binding-deny and
+agent-allow-overrides-agent-deny, each in isolation) but a **live** run — a real MCP
+server, a real local model (`qwen3.8`/Ollama), a global policy denying a tool, plus
+`allowed_tools:` on the agent naming that same tool — showed the model still had no
+access to it. Root cause: by the time `resolve_agent_tools()`'s agent-level stage ran,
+`_resolve_mcp_binding` had already dropped the tool entirely (global deny, no matching
+*binding*-level allow) — there was nothing left in the list for the agent-level allow
+to add back. "Explicit allow wins over deny" has to be evaluated against the union of
+every deny source at once, not layer-by-layer, whenever an earlier layer can remove a
+tool an outer layer never gets a chance to see again. Fixed by threading the agent's
+own `allowed_tools` down into `_resolve_mcp_binding` itself (an `extra_allowed`
+parameter), so the global+binding deny check also checks the agent-level allow before
+excluding anything. The general lesson: layered filters that each independently decide
+"drop or keep" are only correct if every layer that can drop a name also has visibility
+into every allow list meant to override it — a later layer filtering an already-shrunk
+list cannot un-drop something an earlier layer removed. Caught by a live, end-to-end
+test that exercised all three layers *together*; the isolated unit tests, each
+correct on their own, didn't have the shape needed to expose it.
+
+
 
 
 

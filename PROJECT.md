@@ -1080,6 +1080,31 @@ layer in isolation. Agent-level filtering verified through a real compiled graph
 `resolve_agent_tools()` directly, mirroring the existing `requires_approval` tests'
 own shape.
 
+⚠️→✅ **Live-verified end to end against a real MCP server and a real local model
+(`qwen3.8`/Ollama, `examples/agents/curated-access-demo`) — and this is what found a
+real bug the unit tests above didn't catch.** Structural checks (real `ListToolsRequest`
+against the server, inspecting the actual resolved tool list) confirmed binding-level
+`disallowed_tools: [delete_file]` drops the tool; a real prompt asking the model to
+delete a file got "I don't have the ability to delete files" — not a refusal, an
+honest report, because `delete_file` was never in its tool schema at all. The same
+prompt against the same server with no curated access produced a real `CallToolRequest`
+and a real deletion. A global `--mcp-policy-file` denying by connection identity alone
+(no binding-level field set) blocked it the same way. But layering agent-level
+`allowed_tools: [delete_file]` *on top of* that global deny did **not** re-enable it —
+the model still reported no delete capability. Root cause: `_resolve_mcp_binding` only
+ever checked `binding.allowed_tools` against the global+binding deny set it computed;
+`resolve_agent_tools()`'s later agent-level filtering runs on whatever's left, and by
+then the tool was already gone — there was nothing left for an agent-level allow to
+override. Fixed by threading the agent's own `allowed_tools` down into resolution
+itself (`ToolRegistry.resolve(..., agent_allowed_tools=config.allowed_tools)` ->
+`_resolve_mcp_binding`'s `extra_allowed` parameter), so "explicit allow wins" is
+evaluated against every deny source at once, not per-layer in isolation. Re-run live
+after the fix: the same allowed_tools override produced a real `CallToolRequest` and a
+real deletion, confirmed by a real model's response. A regression test
+(`test_agent_level_allowed_tools_overrides_a_global_mcp_policy_deny`) reproduces this
+exact scenario against the real MCP fixture and fails without the fix — confirmed by
+hand by reverting it and watching the test fail before re-applying it.
+
 **Not built, deliberately out of scope for this pass:** no `groupids`-style identity/
 group-based agent gating (`claude-agent-framework`'s AC-group field) — this framework's
 only access control at the *agent* level today is `serve`'s single shared secret via
