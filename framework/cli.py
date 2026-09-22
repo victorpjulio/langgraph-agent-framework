@@ -213,12 +213,25 @@ def main(argv: list[str] | None = None) -> None:
     )
     serve_parser.add_argument(
         "--auth",
-        choices=["none", "api-key"],
+        choices=["none", "api-key", "oidc"],
         default="none",
-        help="auth strategy — 'oidc' is named in PROJECT.md §8 but not built",
+        help="auth strategy (§8) — 'oidc' verifies a real JWT against a real JWKS",
     )
     serve_parser.add_argument(
         "--auth-token", default=None, help="required bearer token when --auth api-key"
+    )
+    serve_parser.add_argument(
+        "--oidc-issuer", default=None, help="required expected `iss` claim when --auth oidc"
+    )
+    serve_parser.add_argument(
+        "--oidc-audience", default=None, help="required expected `aud` claim when --auth oidc"
+    )
+    serve_parser.add_argument(
+        "--oidc-jwks-url",
+        default=None,
+        help="required JWKS endpoint URL when --auth oidc — the provider's own "
+        ".well-known/openid-configuration's jwks_uri, resolved by hand and passed "
+        "in directly; this flag doesn't do discovery itself",
     )
 
     args = parser.parse_args(argv)
@@ -264,17 +277,36 @@ def main(argv: list[str] | None = None) -> None:
         if args.auth == "api-key" and not args.auth_token:
             print("--auth api-key requires --auth-token", file=sys.stderr)
             raise SystemExit(1)
-        if args.auth == "none" and args.auth_token:
+        if args.auth != "api-key" and args.auth_token:
             print("--auth-token requires --auth api-key", file=sys.stderr)
+            raise SystemExit(1)
+        oidc_flags_given = bool(args.oidc_issuer or args.oidc_audience or args.oidc_jwks_url)
+        if args.auth == "oidc" and not (args.oidc_issuer and args.oidc_audience and args.oidc_jwks_url):
+            print(
+                "--auth oidc requires --oidc-issuer, --oidc-audience, and "
+                "--oidc-jwks-url",
+                file=sys.stderr,
+            )
+            raise SystemExit(1)
+        if args.auth != "oidc" and oidc_flags_given:
+            print(
+                "--oidc-issuer/--oidc-audience/--oidc-jwks-url require --auth oidc",
+                file=sys.stderr,
+            )
             raise SystemExit(1)
 
         # Lazy import: framework.server imports discover_agents from this
         # module, so importing it at module load time would be circular.
         import uvicorn
 
-        from framework.server import ApiKeyAuth, NoAuth, build_app
+        from framework.server import ApiKeyAuth, NoAuth, OidcAuth, build_app
 
-        auth = ApiKeyAuth(args.auth_token) if args.auth == "api-key" else NoAuth()
+        if args.auth == "api-key":
+            auth = ApiKeyAuth(args.auth_token)
+        elif args.auth == "oidc":
+            auth = OidcAuth(args.oidc_issuer, args.oidc_audience, args.oidc_jwks_url)
+        else:
+            auth = NoAuth()
         with _checkpointer_context(args.checkpoint_db) as checkpointer:
             app = build_app(
                 args.agents_dir,

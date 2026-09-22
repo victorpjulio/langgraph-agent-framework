@@ -30,11 +30,11 @@ tool call (canned `AIMessage.tool_calls`) through a real MCP subprocess,
 driven by `.astream()`, no crash, correct result.
 
 Auth is a pluggable strategy — `AuthStrategy.verify(authorization_header)`
-raises `HTTPException(401)` on failure. Two are built: `NoAuth` (default)
-and `ApiKeyAuth` (bearer token, `--auth-token`). `OIDC`, the third strategy
-§8 names, is **not built** — the CLI's `--auth` flag only accepts
-`none`/`api-key` (`argparse` `choices=`), so selecting anything else fails
-immediately and clearly rather than deep inside request handling.
+raises `HTTPException(401)` on failure. Three are built (v0.6 adds the
+third): `NoAuth` (default), `ApiKeyAuth` (bearer token, `--auth-token`), and
+`OidcAuth` — real JWT verification against a real JWKS, via `PyJWT`'s
+`PyJWKClient` (fetches and caches signing keys by `kid`, keyed off the
+token's own header, so this class never hand-manages key rotation).
 """
 
 from __future__ import annotations
@@ -43,6 +43,8 @@ import json
 import uuid
 from pathlib import Path
 from typing import Literal, Protocol
+
+import jwt
 
 from fastapi import Depends, FastAPI, Header, HTTPException
 from langgraph.checkpoint.base import BaseCheckpointSaver
@@ -78,6 +80,44 @@ class ApiKeyAuth:
     def verify(self, authorization: str | None) -> None:
         if authorization != self._expected:
             raise HTTPException(status_code=401, detail="invalid or missing bearer token")
+
+
+class OidcAuth:
+    """§8 (v0.6): real JWT verification against a real JWKS, not a shared
+    secret. `jwks_url` is the provider's JWKS endpoint directly (its own
+    `.well-known/openid-configuration`'s `jwks_uri`) — this class doesn't do
+    discovery itself; a config author resolves that URL once, by hand, the
+    same way they'd resolve any other provider endpoint, and passes it in.
+    `PyJWKClient` fetches and caches the JWKS itself, keyed by the token's
+    own `kid` header, so key rotation on the provider's side needs no code
+    change here — a new `kid` just triggers a re-fetch.
+
+    Every failure mode (missing header, wrong scheme, unknown `kid`, bad
+    signature, wrong audience/issuer, expired token) is a real `PyJWTError`
+    subclass from `jwt.decode`/`get_signing_key_from_jwt` — none of them are
+    hand-checked here, so a provider-side behavior this class doesn't
+    special-case still fails safely (401), not silently."""
+
+    def __init__(self, issuer: str, audience: str, jwks_url: str) -> None:
+        self._issuer = issuer
+        self._audience = audience
+        self._jwks_client = jwt.PyJWKClient(jwks_url)
+
+    def verify(self, authorization: str | None) -> None:
+        if not authorization or not authorization.startswith("Bearer "):
+            raise HTTPException(status_code=401, detail="missing bearer token")
+        token = authorization.removeprefix("Bearer ")
+        try:
+            signing_key = self._jwks_client.get_signing_key_from_jwt(token)
+            jwt.decode(
+                token,
+                signing_key.key,
+                algorithms=["RS256", "ES256"],
+                audience=self._audience,
+                issuer=self._issuer,
+            )
+        except jwt.PyJWTError as exc:
+            raise HTTPException(status_code=401, detail=f"invalid token: {exc}") from None
 
 
 class ChatRequest(BaseModel):

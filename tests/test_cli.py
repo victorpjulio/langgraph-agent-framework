@@ -169,3 +169,38 @@ def test_run_agent_persists_across_separate_calls_via_sqlite(agents_dir: Path, t
     # turn 1: just "hello" (1 message). turn 2: "hello" + turn-1's AI reply +
     # "again" (3 messages) -- proves the second call loaded turn 1's history.
     assert seen_message_counts == [1, 3]
+
+
+def test_main_serve_auth_oidc_requires_all_three_flags(agents_dir: Path, capsys):
+    with pytest.raises(SystemExit) as exc_info:
+        main(["--agents-dir", str(agents_dir), "serve", "--auth", "oidc"])
+    assert exc_info.value.code == 1
+    assert "--oidc-issuer" in capsys.readouterr().err
+
+
+def test_main_serve_oidc_flags_require_auth_oidc(agents_dir: Path, capsys):
+    with pytest.raises(SystemExit) as exc_info:
+        main(
+            [
+                "--agents-dir", str(agents_dir), "serve",
+                "--oidc-issuer", "https://issuer.example.com",
+            ]
+        )
+    assert exc_info.value.code == 1
+    assert "--auth oidc" in capsys.readouterr().err
+
+
+def test_main_serve_auth_token_requires_auth_api_key(agents_dir: Path, capsys):
+    with pytest.raises(SystemExit) as exc_info:
+        main(
+            [
+                "--agents-dir", str(agents_dir), "serve",
+                "--auth", "oidc",
+                "--oidc-issuer", "https://issuer.example.com",
+                "--oidc-audience", "my-service",
+                "--oidc-jwks-url", "https://issuer.example.com/jwks.json",
+                "--auth-token", "shouldnt-be-here",
+            ]
+        )
+    assert exc_info.value.code == 1
+    assert "--auth api-key" in capsys.readouterr().err

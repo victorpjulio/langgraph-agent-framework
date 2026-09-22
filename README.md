@@ -582,9 +582,12 @@ flowchart LR
     Compile --> R2["request 2 — same graphs, same Store"]
 ```
 
-Auth is pluggable: `--auth none` (default) or `--auth api-key --auth-token <token>`.
-`OIDC`, the third strategy `PROJECT.md` §8 names, isn't built — selecting it isn't even
-possible, `--auth` only accepts `none`/`api-key`.
+Auth is pluggable: `--auth none` (default), `--auth api-key --auth-token <token>`, or
+`--auth oidc --oidc-issuer <iss> --oidc-audience <aud> --oidc-jwks-url <jwks-uri>` — real
+JWT verification against a real JWKS via `PyJWT`'s `PyJWKClient` (fetches/caches signing
+keys by the token's own `kid`, so provider-side key rotation needs no restart). The
+`jwks_uri` is the provider's own `.well-known/openid-configuration` value, resolved by
+hand once and passed in — this flag doesn't do discovery itself.
 
 Verified live against a real running `uvicorn` process — a plain chat request, real
 token-by-token streaming, and two fully independent requests to a `memory: true` agent

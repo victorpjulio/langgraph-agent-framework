@@ -1,13 +1,16 @@
 import json
 
+import jwt
 import pytest
+from cryptography.hazmat.primitives.asymmetric import rsa
 from fastapi.testclient import TestClient
+from jwt.algorithms import RSAAlgorithm
 from langchain_core.language_models.fake_chat_models import GenericFakeChatModel
 from langchain_core.messages import AIMessage
 from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.store.memory import InMemoryStore
 
-from framework.server import ApiKeyAuth, NoAuth, build_app
+from framework.server import ApiKeyAuth, NoAuth, OidcAuth, build_app
 
 FIXTURES_AGENTS_DIR = __import__("pathlib").Path(__file__).parent / "fixtures" / "server_agents"
 
@@ -106,6 +109,107 @@ def test_api_key_auth_allows_the_correct_bearer_token():
     response = client.get("/agents", headers={"Authorization": "Bearer secret123"})
 
     assert response.status_code == 200
+
+
+ISSUER = "https://issuer.example.com"
+AUDIENCE = "my-service"
+_KID = "test-key-1"
+
+
+def _real_rsa_keypair():
+    private_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    return private_key, private_key.public_key()
+
+
+def _oidc_auth_with_fake_jwks(monkeypatch, public_key) -> OidcAuth:
+    """Real crypto, real JWKS document, real jwt.decode() verification — the
+    only thing swapped is the outermost real network call PyJWKClient would
+    otherwise make (jwks_url is never actually reached), same "swap only the
+    real-network step" pattern test_tool_registry.py's A2A tests already use
+    for httpx. Confirmed by hand this whole path works before wiring it into
+    OidcAuth: generate a real key, build a real JWK, sign a real JWT, verify
+    it through a monkeypatched PyJWKClient.fetch_data()."""
+    jwk = RSAAlgorithm.to_jwk(public_key, as_dict=True)
+    jwk["kid"] = _KID
+    jwk["use"] = "sig"
+    jwk["alg"] = "RS256"
+    jwks = {"keys": [jwk]}
+
+    auth = OidcAuth(issuer=ISSUER, audience=AUDIENCE, jwks_url="https://issuer.example.com/jwks.json")
+    monkeypatch.setattr(auth._jwks_client, "fetch_data", lambda: jwks)
+    return auth
+
+
+def _sign_token(private_key, **claims) -> str:
+    payload = {"sub": "user-123", "aud": AUDIENCE, "iss": ISSUER, **claims}
+    return jwt.encode(payload, private_key, algorithm="RS256", headers={"kid": _KID})
+
+
+def test_oidc_auth_accepts_a_real_valid_jwt(monkeypatch):
+    private_key, public_key = _real_rsa_keypair()
+    auth = _oidc_auth_with_fake_jwks(monkeypatch, public_key)
+    token = _sign_token(private_key)
+    app = _app(auth=auth)
+    client = TestClient(app)
+
+    response = client.get("/agents", headers={"Authorization": f"Bearer {token}"})
+
+    assert response.status_code == 200
+
+
+def test_oidc_auth_rejects_missing_header():
+    auth = OidcAuth(issuer=ISSUER, audience=AUDIENCE, jwks_url="https://issuer.example.com/jwks.json")
+    app = _app(auth=auth)
+    client = TestClient(app)
+
+    assert client.get("/agents").status_code == 401
+
+
+def test_oidc_auth_rejects_a_token_signed_by_a_different_key(monkeypatch):
+    """Real crypto proving this isn't just checking shape — a JWT signed by a
+    genuinely different RSA private key, verified against the *real* JWKS
+    for a different key, fails signature verification for real."""
+    _wrong_private_key, public_key = _real_rsa_keypair()
+    real_private_key, _ = _real_rsa_keypair()
+    auth = _oidc_auth_with_fake_jwks(monkeypatch, public_key)
+    token = _sign_token(real_private_key)  # signed by a key not in the JWKS
+    app = _app(auth=auth)
+    client = TestClient(app)
+
+    assert client.get("/agents", headers={"Authorization": f"Bearer {token}"}).status_code == 401
+
+
+def test_oidc_auth_rejects_wrong_audience(monkeypatch):
+    private_key, public_key = _real_rsa_keypair()
+    auth = _oidc_auth_with_fake_jwks(monkeypatch, public_key)
+    token = _sign_token(private_key, aud="a-different-service")
+    app = _app(auth=auth)
+    client = TestClient(app)
+
+    assert client.get("/agents", headers={"Authorization": f"Bearer {token}"}).status_code == 401
+
+
+def test_oidc_auth_rejects_wrong_issuer(monkeypatch):
+    private_key, public_key = _real_rsa_keypair()
+    auth = _oidc_auth_with_fake_jwks(monkeypatch, public_key)
+    token = _sign_token(private_key, iss="https://not-the-real-issuer.example.com")
+    app = _app(auth=auth)
+    client = TestClient(app)
+
+    assert client.get("/agents", headers={"Authorization": f"Bearer {token}"}).status_code == 401
+
+
+def test_oidc_auth_rejects_an_expired_token(monkeypatch):
+    import datetime
+
+    private_key, public_key = _real_rsa_keypair()
+    auth = _oidc_auth_with_fake_jwks(monkeypatch, public_key)
+    expired = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(hours=1)
+    token = _sign_token(private_key, exp=expired)
+    app = _app(auth=auth)
+    client = TestClient(app)
+
+    assert client.get("/agents", headers={"Authorization": f"Bearer {token}"}).status_code == 401
 
 
 def test_stream_tokens_mode_yields_real_token_deltas():

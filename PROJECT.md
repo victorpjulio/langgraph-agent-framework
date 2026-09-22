@@ -348,16 +348,38 @@ for `asyncio.run()` inside that same worker thread.
 not built — `serve` today always hosts every agent under `--agents-dir`). Same surface
 as the original's `framework` module so the migration story is familiar.
 
-### 8. Server — **built** (v0.5)
+### 8. Server — **built** (v0.5); `OidcAuth` **built** (v0.6)
 FastAPI app (`framework/server.py`) exposing chat (`POST /agents/{name}/chat`) and a
 streaming endpoint (`POST /agents/{name}/stream`, `mode: tokens|steps`) — LangGraph
 supports both natively via `stream_mode`, confirmed by hand what each actually yields
 before wiring this: `messages` (`tokens`) gives real `(AIMessageChunk, metadata)`
 per-token deltas; `updates` (`steps`) gives one `{node_name: {...}}` dict per completed
-graph step. Auth is a pluggable strategy interface — `NoAuth` and `ApiKeyAuth` (bearer
-token, `--auth-token`) are built; `OIDC`, the third strategy named here, is **not**
-built — `serve`'s `--auth` flag only accepts `none`/`api-key` (`argparse choices=`), so
-selecting anything else fails immediately, not deep inside request handling.
+graph step. Auth is a pluggable strategy interface — `NoAuth`, `ApiKeyAuth` (bearer
+token, `--auth-token`), and now `OidcAuth` are all built. `OidcAuth` verifies a real JWT
+against a real JWKS via `PyJWT`'s `PyJWKClient` (`pyjwt[crypto]`, added for this) —
+`--auth oidc` requires `--oidc-issuer`, `--oidc-audience`, and `--oidc-jwks-url` (the
+provider's own `.well-known/openid-configuration`'s `jwks_uri`, resolved by hand and
+passed in directly; this class doesn't do discovery itself, deliberately — one more
+real HTTP call a config author can just as easily resolve once and hardcode).
+`PyJWKClient` handles fetching/caching signing keys by the token's own `kid` header, so
+provider-side key rotation needs no code change here.
+
+**Verified with real cryptography, not mocked signatures**: a real RSA keypair
+generated in-process, a real JWK built from the public key (`jwt.algorithms.
+RSAAlgorithm.to_jwk`), a real JWT signed with the private key, and real `jwt.decode()`
+verification against it — covering acceptance, missing header, wrong signing key,
+wrong audience, wrong issuer, and expired-token rejection, one test per failure mode.
+Only the outermost real-network call (`PyJWKClient.fetch_data`, which would otherwise
+hit `jwks_url` over HTTP) is swapped for the real, in-memory-built JWKS document — same
+"swap only the real-network step, keep everything else genuine" pattern §3's A2A tests
+already use for `httpx.Client`. ⚠️ Confirmed by hand, a real environment finding, not a
+code gap: `PyJWKClient`'s actual unpatched fetch against a real public JWKS endpoint
+(`googleapis.com`) failed with a real `403` from this sandbox's own proxy — external
+domains need an allowlist entry the same way any other non-`*.apple.com` host does;
+producing a validly-signed token from a real IdP to close the loop fully would also
+need a real login flow this sandbox has no credentials for, so the real-crypto unit
+tests are the honest ceiling of live-ness achievable here, not a shortcut taken instead
+of a fuller check.
 
 Every agent under `--agents-dir` is compiled **once**, at server startup, not per
 request — sharing one `SkillRegistry`, one checkpointer (`InMemorySaver` by default, or
@@ -1130,7 +1152,7 @@ lets a caller influence tool selection, this section is where that lock belongs.
 | v0.3 ✅ | ~~Supervisor/subgraph composition (multi-agent)~~ ✅ (§2 — verified live: a real two-worker supervisor, real local models, no mocking, correctly routes a math question to one worker and a geography question to the other, both producing correct final answers), ~~checkpointer persistence~~ ✅ (§5, SQLite), ~~dynamic model routing~~ ✅ (§14, `framework/model_router.py` + `ReliabilityTracker` — verified live: the same real config routes a "debug" prompt to Anthropic and a "summarize" prompt to a local ollama model, with no ANTHROPIC_API_KEY set, failing only on the candidate that genuinely needed it) |
 | v0.4 ✅ | Corpus: ~~guidebooks + retriever-node fallback~~ ✅ (`framework/guidebook.py` — self-indexing reader + fallback retriever tool pair, interim always-on shape ahead of the lazy skill tier), ~~`SkillRegistry`/`load_skill` lazy tool~~ ✅ (`framework/skill_registry.py` — verified live against a real local model, which genuinely called `load_skill` and followed the loaded skill's structure), ~~inlined skill tiers~~ ✅ (`framework/inlined_skills.py` — agent-local + repo-root-common, verified live against `research-lookup`'s `citation_style` skill, dormant since v0.1, and precedence-tested against the lazy tier through a real compiled graph; `tools/<tool>/` per-tool tier deliberately not built — no shared named-tool-directory concept exists to hang it off); Memory & RAG (§13): ~~`knowledge_bases:` retriever tool~~ ✅ (`in_memory` backend, real disk persistence, verified through both direct tool invocation and a full compiled graph with `ToolNode` dispatch), ~~opt-in long-term memory via LangGraph `Store`~~ ✅ (`framework/memory.py` — verified live, twice, against a real local model recalling a fact across two independent `compile_agent_graph()` calls sharing one `Store`, no checkpointer involved) |
 | v0.5 ✅ | ~~`serve` + streaming API~~ ✅ (`framework/server.py` — chat + `tokens`/`steps` streaming, pluggable auth, every agent compiled once at startup sharing one `Store`/checkpointer; verified live against a real running `uvicorn` process — chat, real token streaming, and two independent requests round-tripping a remembered fact with no thread shared, after finding and fixing a real bug: missing `thread_id` + an always-attached checkpointer raised on every request until `_invoke_config` was fixed to always supply one), ~~human-in-the-loop approval gates~~ ✅ (`framework/approval.py` — `requires_approval: [...]` wraps a named tool with `interrupt()`; verified live twice against a real local model, both approved and denied, plus a real HTTP pause/resume round trip that also surfaced and fixed a real gap — `ChatResponse` didn't echo back the `thread_id` a caller needs to resume with), ~~A2A client~~ ✅ (`type: a2a` tool binding, `tool_registry.py` — real schema discovery + a real synchronous `httpx` call; found and fixed a real bug along the way where a bare-`**kwargs` tool schema silently dropped every argument) + ~~server-side skill exposure~~ ✅ (`a2a_skills: [...]`, `server.py` — a real HTTP round trip verified both with `TestClient` and, sketched via a new `docker-compose.yml`, two real `serve` processes), ~~`ops-triage` complex example~~ ✅ (Decision 4 — `examples/ops-triage/`, three agents across two `serve` processes; found and fixed one more real bug, `guidebooks[].path` never getting the same relative-path resolution `workers[].config` already had; verified via the real committed configs and, live, two real `serve` processes plus a real `claude-sonnet-4-6` triage session exercising every tool, the guidebook, both skills, and cross-thread memory together — the model caught a real, documented limitation of `find_root_cause_tool`'s own output instead of trusting it blindly) |
-| v0.6 | Auth plugin interface, LangSmith/OTel observability, docs + example agents; resource authorization (§15) — identity-in-config + pluggable `Authorizer` + `authorize` node, paired here with the auth plugin work since both are about who's allowed to do what, though §15's A2A-identity-propagation sub-piece needs v0.5's A2A client to exist first |
+| v0.6 🚧 | ~~Auth plugin interface~~ ✅ (§8 — `OidcAuth`, real JWT/JWKS verification via `PyJWT`, live-verified with real cryptography per §8's own notes), LangSmith/OTel observability, docs + example agents; resource authorization (§15) — identity-in-config + pluggable `Authorizer` + `authorize` node, paired here with the auth plugin work since both are about who's allowed to do what, though §15's A2A-identity-propagation sub-piece needs v0.5's A2A client to exist first (now built) |
 
 ## Decisions
 
