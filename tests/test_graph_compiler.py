@@ -13,6 +13,7 @@ from langgraph.types import Command
 
 from framework.config_schema import (
     AgentConfig,
+    AuthorizationConfig,
     EmbeddingConfig,
     GuidebookConfig,
     KnowledgeBaseConfig,
@@ -28,6 +29,7 @@ from framework.knowledge_base import ingest_texts
 from framework.skill_registry import SkillRegistry
 from framework.tool_access import McpPolicy, McpPolicyMatch, McpPolicyRule
 from framework.tool_registry import ToolRegistry
+from tests.fixtures import fake_authorizer
 
 MCP_ECHO_SERVER = str(Path(__file__).parent / "fixtures" / "mcp_echo_server.py")
 MCP_MULTI_TOOL_SERVER = str(Path(__file__).parent / "fixtures" / "mcp_multi_tool_server.py")
@@ -569,6 +571,249 @@ def test_requires_approval_without_a_checkpointer_raises_at_compile_time():
         compile_agent_graph(config, registry, checkpointer=None)
 
 
+def test_authorize_node_allows_a_permitted_tool_call_through_a_real_compiled_graph():
+    """§15: a real tool actually executes when the (real, module-level,
+    dotted-ref-loaded) Authorizer allows it — not mocked at the node level,
+    a genuine graph run through ToolNode dispatch."""
+    fake_authorizer.CALLS.clear()
+
+    @tool
+    def read_notebook(notebook_id: str) -> str:
+        """Read a notebook."""
+        return f"contents of {notebook_id}"
+
+    registry = ToolRegistry()
+    registry.register(read_notebook)
+    binding = ToolBinding(
+        name="read_notebook",
+        authorization=AuthorizationConfig(
+            resource_type="notebook", action="viewer", resource_id_from="notebook_id"
+        ),
+    )
+    config = AgentConfig(
+        name="authz-agent-allow",
+        model=ModelConfig(provider="anthropic", model="claude-sonnet-4-6"),
+        tools=[binding],
+        authorizer="tests.fixtures.fake_authorizer:ALWAYS_ALLOW",
+    )
+    tool_call_msg = AIMessage(
+        content="",
+        tool_calls=[{"name": "read_notebook", "args": {"notebook_id": "nb-1"}, "id": "1"}],
+    )
+    final_msg = AIMessage(content="here it is")
+    fake_model = FakeToolCallingChatModel(messages=iter([tool_call_msg, final_msg]))
+
+    graph = compile_agent_graph(config, registry, model=fake_model)
+    result = graph.invoke(
+        {"messages": [HumanMessage("read nb-1")], "scratch": {}},
+        config={"configurable": {"identity": {"subject": "alice"}, "workspace": "ws-1"}},
+    )
+
+    tool_messages = [m for m in result["messages"] if isinstance(m, ToolMessage)]
+    assert len(tool_messages) == 1
+    assert tool_messages[0].content == "contents of nb-1"
+    assert result["messages"][-1].content == "here it is"
+    assert fake_authorizer.CALLS == [("alice", "ws-1", "notebook", "nb-1", "viewer")]
+
+
+def test_authorize_node_denies_a_tool_call_without_running_the_real_tool():
+    """§15: allow=False is an unconditional deny — the real tool function
+    must never run at all, confirmed by a mutable counter the tool itself
+    increments, not just by inspecting the returned message."""
+    fake_authorizer.CALLS.clear()
+    call_count = {"n": 0}
+
+    @tool
+    def delete_notebook(notebook_id: str) -> str:
+        """Delete a notebook."""
+        call_count["n"] += 1
+        return f"deleted {notebook_id}"
+
+    registry = ToolRegistry()
+    registry.register(delete_notebook)
+    binding = ToolBinding(
+        name="delete_notebook",
+        authorization=AuthorizationConfig(
+            resource_type="notebook", action="owner", resource_id_from="notebook_id"
+        ),
+    )
+    config = AgentConfig(
+        name="authz-agent-deny",
+        model=ModelConfig(provider="anthropic", model="claude-sonnet-4-6"),
+        tools=[binding],
+        authorizer="tests.fixtures.fake_authorizer:ALWAYS_DENY",
+    )
+    tool_call_msg = AIMessage(
+        content="",
+        tool_calls=[{"name": "delete_notebook", "args": {"notebook_id": "nb-1"}, "id": "1"}],
+    )
+    final_msg = AIMessage(content="sorry, couldn't do that")
+    fake_model = FakeToolCallingChatModel(messages=iter([tool_call_msg, final_msg]))
+
+    graph = compile_agent_graph(config, registry, model=fake_model)
+    result = graph.invoke(
+        {"messages": [HumanMessage("delete nb-1")], "scratch": {}},
+        config={"configurable": {"identity": {"subject": "alice"}, "workspace": "ws-1"}},
+    )
+
+    assert call_count["n"] == 0  # the real tool never ran
+    tool_messages = [m for m in result["messages"] if isinstance(m, ToolMessage)]
+    assert len(tool_messages) == 1
+    assert "Access denied" in tool_messages[0].content
+    assert "not permitted" in tool_messages[0].content
+    assert tool_messages[0].tool_call_id == "1"
+
+
+def test_authorize_node_workspace_level_check_passes_resource_id_none():
+    """§15: no resource_id_from -> a workspace-level check (list/create),
+    passing resource_id=None to Authorizer.check()."""
+    fake_authorizer.CALLS.clear()
+
+    @tool
+    def create_notebook(title: str) -> str:
+        """Create a notebook."""
+        return f"created {title}"
+
+    registry = ToolRegistry()
+    registry.register(create_notebook)
+    binding = ToolBinding(
+        name="create_notebook",
+        authorization=AuthorizationConfig(resource_type="notebook", action="editor"),
+    )
+    config = AgentConfig(
+        name="authz-agent-workspace-level",
+        model=ModelConfig(provider="anthropic", model="claude-sonnet-4-6"),
+        tools=[binding],
+        authorizer="tests.fixtures.fake_authorizer:ALWAYS_ALLOW",
+    )
+    tool_call_msg = AIMessage(
+        content="",
+        tool_calls=[{"name": "create_notebook", "args": {"title": "My Notebook"}, "id": "1"}],
+    )
+    final_msg = AIMessage(content="done")
+    fake_model = FakeToolCallingChatModel(messages=iter([tool_call_msg, final_msg]))
+
+    graph = compile_agent_graph(config, registry, model=fake_model)
+    graph.invoke(
+        {"messages": [HumanMessage("create one")], "scratch": {}},
+        config={"configurable": {"identity": {"subject": "alice"}, "workspace": "ws-1"}},
+    )
+
+    assert fake_authorizer.CALLS == [("alice", "ws-1", "notebook", None, "editor")]
+
+
+def test_authorize_node_raises_when_identity_or_workspace_missing():
+    """A pending call needing authorization with no identity/workspace
+    supplied at invoke time raises loudly — the same "misconfigured safety-
+    relevant field must not silently degrade" posture as requires_approval."""
+
+    @tool
+    def read_notebook(notebook_id: str) -> str:
+        """Read a notebook."""
+        return f"contents of {notebook_id}"
+
+    registry = ToolRegistry()
+    registry.register(read_notebook)
+    binding = ToolBinding(
+        name="read_notebook",
+        authorization=AuthorizationConfig(
+            resource_type="notebook", action="viewer", resource_id_from="notebook_id"
+        ),
+    )
+    config = AgentConfig(
+        name="authz-agent-missing-identity",
+        model=ModelConfig(provider="anthropic", model="claude-sonnet-4-6"),
+        tools=[binding],
+        authorizer="tests.fixtures.fake_authorizer:ALWAYS_ALLOW",
+    )
+    tool_call_msg = AIMessage(
+        content="",
+        tool_calls=[{"name": "read_notebook", "args": {"notebook_id": "nb-1"}, "id": "1"}],
+    )
+    fake_model = FakeToolCallingChatModel(messages=iter([tool_call_msg]))
+
+    graph = compile_agent_graph(config, registry, model=fake_model)
+    with pytest.raises(ValueError, match="identity"):
+        graph.invoke({"messages": [HumanMessage("read nb-1")], "scratch": {}})
+
+
+def test_authorize_node_only_gates_tools_that_declare_authorization():
+    """An ungated tool bound alongside a gated one still executes normally
+    — authorization: is opt-in per tool, not agent-wide once any tool has it."""
+    fake_authorizer.CALLS.clear()
+
+    @tool
+    def read_notebook(notebook_id: str) -> str:
+        """Read a notebook."""
+        return f"contents of {notebook_id}"
+
+    @tool
+    def web_fetch(url: str) -> str:
+        """Fetch a URL."""
+        return f"fetched {url}"
+
+    registry = ToolRegistry()
+    registry.register(read_notebook)
+    registry.register(web_fetch)
+    binding = ToolBinding(
+        name="read_notebook",
+        authorization=AuthorizationConfig(
+            resource_type="notebook", action="viewer", resource_id_from="notebook_id"
+        ),
+    )
+    config = AgentConfig(
+        name="authz-agent-mixed",
+        model=ModelConfig(provider="anthropic", model="claude-sonnet-4-6"),
+        tools=[binding, "web_fetch"],
+        authorizer="tests.fixtures.fake_authorizer:ALWAYS_ALLOW",
+    )
+    tool_call_msg = AIMessage(
+        content="",
+        tool_calls=[
+            {"name": "read_notebook", "args": {"notebook_id": "nb-1"}, "id": "1"},
+            {"name": "web_fetch", "args": {"url": "http://example.com"}, "id": "2"},
+        ],
+    )
+    final_msg = AIMessage(content="got both")
+    fake_model = FakeToolCallingChatModel(messages=iter([tool_call_msg, final_msg]))
+
+    graph = compile_agent_graph(config, registry, model=fake_model)
+    result = graph.invoke(
+        {"messages": [HumanMessage("do both")], "scratch": {}},
+        config={"configurable": {"identity": {"subject": "alice"}, "workspace": "ws-1"}},
+    )
+
+    tool_messages = {m.tool_call_id: m.content for m in result["messages"] if isinstance(m, ToolMessage)}
+    assert tool_messages["1"] == "contents of nb-1"
+    assert tool_messages["2"] == "fetched http://example.com"
+    # only the gated call went through Authorizer.check() — web_fetch never did
+    assert len(fake_authorizer.CALLS) == 1
+
+
+def test_resolve_agent_tools_raises_when_authorization_declared_with_no_authorizer():
+    @tool
+    def read_notebook(notebook_id: str) -> str:
+        """Read a notebook."""
+        return f"contents of {notebook_id}"
+
+    registry = ToolRegistry()
+    registry.register(read_notebook)
+    binding = ToolBinding(
+        name="read_notebook",
+        authorization=AuthorizationConfig(
+            resource_type="notebook", action="viewer", resource_id_from="notebook_id"
+        ),
+    )
+    config = AgentConfig(
+        name="authz-agent-no-authorizer",
+        model=ModelConfig(provider="anthropic", model="claude-sonnet-4-6"),
+        tools=[binding],
+    )
+
+    with pytest.raises(ValueError, match="no authorizer is configured"):
+        resolve_agent_tools(config, registry, checkpointer=None)
+
+
 def test_agent_level_disallowed_tools_excludes_a_resolved_tool():
     """§16 agent level: a name in disallowed_tools is dropped from the
     compiled graph's own tool set entirely — not just gated, unavailable."""
@@ -593,7 +838,7 @@ def test_agent_level_disallowed_tools_excludes_a_resolved_tool():
         disallowed_tools=["delete_thing"],
     )
 
-    tools, _ = resolve_agent_tools(config, registry, checkpointer=None)
+    tools, _, _, _ = resolve_agent_tools(config, registry, checkpointer=None)
 
     assert [t.name for t in tools] == ["read_thing"]
 
@@ -623,7 +868,7 @@ def test_agent_level_allowed_tools_overrides_disallowed():
         allowed_tools=["delete_thing"],
     )
 
-    tools, _ = resolve_agent_tools(config, registry, checkpointer=None)
+    tools, _, _, _ = resolve_agent_tools(config, registry, checkpointer=None)
 
     assert {t.name for t in tools} == {"read_thing", "delete_thing"}
 
@@ -657,7 +902,7 @@ def test_agent_level_allowed_tools_overrides_a_global_mcp_policy_deny():
         allowed_tools=["delete_thing"],
     )
 
-    tools, _ = resolve_agent_tools(config, registry, checkpointer=None)
+    tools, _, _, _ = resolve_agent_tools(config, registry, checkpointer=None)
 
     assert {t.name for t in tools} == {"read_thing", "delete_thing"}
 

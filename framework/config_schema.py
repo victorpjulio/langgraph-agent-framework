@@ -36,17 +36,41 @@ class ModelConfig(BaseModel):
     kwargs: dict[str, Any] = Field(default_factory=dict)
 
 
+class AuthorizationConfig(BaseModel):
+    """§15: attaches a per-tool authorization requirement to a `ToolBinding`.
+    `action` is the real role hierarchy the reference system this design was
+    informed by uses — `"readonly"` is a deprecated alias for `"executor"`
+    there, not a fifth peer value, so it's deliberately not offered here
+    either. `resource_id_from` names which tool-call argument supplies the
+    resource id; omitting it means a workspace-level check (list/create —
+    nothing exists yet to check ownership of)."""
+
+    resource_type: str
+    action: Literal["owner", "editor", "executor", "viewer"]
+    resource_id_from: str | None = None
+
+
 class ToolBinding(BaseModel):
-    """A tool binding beyond a plain name — an MCP server or a remote agent (§3).
+    """A tool binding beyond a plain name — an MCP server, a remote agent, or
+    (§15) a native tool that needs an `authorization:` block a bare string
+    in `tools:` has no room for (§3).
 
     For `type: mcp`: either `command` + `args` (stdio) or `url` (+ optional
     `transport`, `streamable_http` or `sse` — defaults to `streamable_http`,
     MCP's current standard for remote servers) connect to a real server. `name`
     labels the server binding, not a single tool — resolving it returns every
     tool the server exposes.
+
+    `type` defaults to `"native"` — a config author attaching `authorization:`
+    to a plain native tool never has to write `type: native` explicitly (the
+    original §15 design sketch's own config examples never do); this also
+    means a binding accidentally missing `type: mcp`/`type: a2a` fails loudly
+    at load time (see the validator below) instead of silently resolving as
+    a native-tool lookup that then raises a confusing `KeyError` deep inside
+    resolution.
     """
 
-    type: Literal["mcp", "a2a"]
+    type: Literal["mcp", "a2a", "native"] = "native"
     name: str
     url: str | None = None
     transport: Literal["streamable_http", "sse"] | None = None
@@ -60,6 +84,30 @@ class ToolBinding(BaseModel):
     # every other layer — see framework/tool_access.py.
     allowed_tools: list[str] = Field(default_factory=list)
     disallowed_tools: list[str] = Field(default_factory=list)
+    # §15 — only meaningful for type: native/a2a, both of which resolve to
+    # exactly one tool whose name is this binding's own `name`. Rejected on
+    # type: mcp (see the validator below): a single MCP binding resolves to
+    # every tool its server exposes, so one authorization: block can't say
+    # which of them it applies to.
+    authorization: AuthorizationConfig | None = None
+
+    @model_validator(mode="after")
+    def _check_type_matches_fields(self) -> "ToolBinding":
+        if self.type == "native" and (self.url or self.command or self.skill or self.transport or self.args):
+            raise ValueError(
+                f"tool binding {self.name!r} has type: native (the default when "
+                "type is omitted) but also sets a connection field (url/command/"
+                "skill/transport/args) — did you forget 'type: mcp' or 'type: a2a'?"
+            )
+        if self.type == "mcp" and self.authorization is not None:
+            raise ValueError(
+                f"tool binding {self.name!r}: authorization: isn't supported on "
+                "type: mcp bindings — one binding resolves to every tool its "
+                "server exposes, so a single authorization: block can't name "
+                "which one it applies to. Use type: native or type: a2a instead, "
+                "one binding per authorization-gated tool."
+            )
+        return self
 
 
 ToolRef = Union[str, ToolBinding]
@@ -187,6 +235,12 @@ class AgentConfig(BaseModel):
     # global, connection-identity-keyed policy file.
     allowed_tools: list[str] = Field(default_factory=list)
     disallowed_tools: list[str] = Field(default_factory=list)
+    # §15 — dotted "module.path:attribute_name" ref to an already-constructed
+    # Authorizer instance, mirroring --tools-module's own dotted-path
+    # convention. Optional: only required when at least one tool binding
+    # declares authorization: — enforced at compile time (graph_compiler.py),
+    # not here, since this module doesn't resolve tools.
+    authorizer: str | None = None
 
     @model_validator(mode="after")
     def _check_model_selection(self) -> "AgentConfig":

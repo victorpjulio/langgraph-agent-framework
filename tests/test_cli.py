@@ -70,6 +70,55 @@ def test_run_agent_loads_colocated_tools_py_without_flag(agents_dir: Path):
     assert output == "done"
 
 
+def test_run_agent_threads_identity_and_workspace_into_configurable(agents_dir: Path):
+    """§15: identity/workspace are CLI-flag, invoke-time data (like
+    thread_id), not YAML config — this confirms run_agent() actually builds
+    configurable from its own identity=/workspace= params, using the real
+    authorize node and a real (dotted-ref-loaded) Authorizer, not a mock of
+    either."""
+    from tests.fixtures import fake_authorizer
+
+    fake_authorizer.CALLS.clear()
+    (agents_dir / "greeter" / "config.yaml").write_text(
+        AGENT_CONFIG
+        + "authorizer: tests.fixtures.fake_authorizer:ALWAYS_ALLOW\n"
+        + "tools:\n"
+        + "  - name: read_thing\n"
+        + "    authorization:\n"
+        + "      resource_type: thing\n"
+        + "      action: viewer\n"
+        + "      resource_id_from: thing_id\n"
+    )
+    (agents_dir / "greeter" / "tools.py").write_text(
+        "from langchain_core.tools import tool\n"
+        "\n"
+        "@tool\n"
+        "def read_thing(thing_id: str) -> str:\n"
+        '    """Read a thing."""\n'
+        "    return f\"contents of {thing_id}\"\n"
+        "\n"
+        "TOOLS = [read_thing]\n"
+    )
+    tool_call_msg = AIMessage(
+        content="",
+        tool_calls=[{"name": "read_thing", "args": {"thing_id": "t-1"}, "id": "1"}],
+    )
+    final_msg = AIMessage(content="here it is")
+
+    class FakeToolCallingChatModel(GenericFakeChatModel):
+        def bind_tools(self, tools, *, tool_choice=None, **kwargs):
+            return self
+
+    fake_model = FakeToolCallingChatModel(messages=iter([tool_call_msg, final_msg]))
+    output = run_agent(
+        "greeter", "read t-1", agents_dir, model=fake_model,
+        identity="alice", workspace="ws-1",
+    )
+
+    assert output == "here it is"
+    assert fake_authorizer.CALLS == [("alice", "ws-1", "thing", "t-1", "viewer")]
+
+
 def test_main_list_prints_discovered_agents(agents_dir: Path, capsys):
     main(["--agents-dir", str(agents_dir), "list"])
     assert capsys.readouterr().out.strip() == "greeter"
@@ -95,6 +144,8 @@ def test_main_run_delegates_to_run_agent(agents_dir: Path, monkeypatch, capsys):
         memory_store,
         resume,
         mcp_policy,
+        identity,
+        workspace,
     ):
         calls["args"] = (name, prompt, agents_dir_arg, tools_module)
         calls["checkpointer"] = checkpointer

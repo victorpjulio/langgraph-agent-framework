@@ -261,6 +261,50 @@ bug this live check found and fixed: agent-level `allowed_tools` overriding a *g
 deny needed the agent's own allow list threaded into MCP resolution itself, not just
 applied as a separate later filtering pass.
 
+### Resource authorization (`framework/authorization.py`)
+
+Distinct from curated tool access above — that's static and compile-time ("can this
+agent have this tool bound at all"); this is runtime and per-call ("can *this*
+identity act on *this specific resource*"), checked by a pluggable `Authorizer` from a
+new `authorize` graph node inserted between `agent` and `tools`, only when at least
+one bound tool declares `authorization:`:
+
+```yaml
+# examples/agents/authorization-demo/config.yaml — built and live-verified
+authorizer: examples.authorization_demo.authorizer:NOTEBOOK_AUTHORIZER
+tools:
+  - name: read_notebook
+    authorization: {resource_type: notebook, action: viewer, resource_id_from: notebook_id}
+  - name: delete_notebook
+    authorization: {resource_type: notebook, action: owner, resource_id_from: notebook_id}
+```
+
+`authorizer:` is a dotted `"module.path:attribute_name"` ref to an already-constructed
+`Authorizer` instance — a real Python import, unlike a colocated `tools.py` (loaded by
+file path), which is why the referenced module lives outside the (hyphenated)
+`authorization-demo` agent directory: no dotted path can reach inside a directory name
+that isn't a valid Python identifier. `identity`/`workspace` are invoke-time data — like `thread_id` — so they're CLI flags, not YAML:
+
+```bash
+uv run python -m framework --agents-dir examples/agents run authorization-demo \
+  "Please delete notebook nb-1" --identity bob --workspace ws-1
+# -> denied: bob isn't nb-1's owner (alice is) — the real delete_notebook tool never runs
+uv run python -m framework --agents-dir examples/agents run authorization-demo \
+  "Please delete notebook nb-1" --identity alice --workspace ws-1
+# -> succeeds — alice is the real owner
+```
+
+A denied call is dropped from the model's own pending tool calls before `tools` ever
+runs, replaced by a synthesized `ToolMessage` explaining the denial — the real tool
+function is never invoked for a denied call, confirmed by a call-counter in the test
+suite. Omitting `--identity`/`--workspace` entirely while a gated tool is bound raises
+loudly, live, through the real CLI — a missing identity is never treated as anonymous.
+
+See PROJECT.md §15 for the full allow/deny composition rule (role check + a separate
+four-state resource-verification check), the `Authorizer` protocol, and a real bug this
+live check caught: a LangGraph node's second parameter has to be type-hinted
+`RunnableConfig`, not a plain `dict`, or `configurable` is never delivered to it at all.
+
 ### A2A — calling another agent as a tool (`framework/tool_registry.py`, `framework/server.py`)
 
 `a2a_skills:` (server side) exposes named, already-resolved tools directly over

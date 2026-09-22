@@ -41,6 +41,18 @@ def test_unregistered_native_tool_raises_key_error():
         registry.resolve(["word_count"])
 
 
+def test_type_native_binding_resolves_the_same_way_as_a_bare_string():
+    """§15: a ToolBinding with type: native (the default when type is
+    omitted) exists only to carry an authorization: block a bare string has
+    no room for — resolution itself is identical to the plain-string path."""
+    registry = ToolRegistry()
+    registry.register(word_count)
+
+    resolved = registry.resolve([ToolBinding(name="word_count")])
+
+    assert resolved == [word_count]
+
+
 def test_mcp_binding_resolves_real_stdio_server_and_invokes_it():
     """Not mocked: spawns the real fixture MCP server as a subprocess over
     stdio, fetches its real tool list via the real MCP protocol, and invokes

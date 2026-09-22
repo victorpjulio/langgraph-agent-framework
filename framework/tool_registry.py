@@ -213,14 +213,24 @@ class ToolRegistry:
                 return _resolve_mcp_binding(ref, self._mcp_policy, extra_allowed)
             if ref.type == "a2a":
                 return _resolve_a2a_binding(ref)
+            if ref.type == "native":
+                # §15: the same plain-name lookup a bare string in tools:
+                # uses — a ToolBinding with type: native exists only to
+                # carry an authorization: block (or, later, other per-tool
+                # metadata) a bare string has no room for; it resolves
+                # identically otherwise.
+                return [self._resolve_native(ref.name)]
             raise NotImplementedError(
                 f"tool binding type={ref.type!r} (name={ref.name!r}) is not wired "
                 f"up until {_BINDING_MILESTONE[ref.type]} — see PROJECT.md §3"
             )
+        return [self._resolve_native(ref)]
+
+    def _resolve_native(self, name: str) -> BaseTool:
         try:
-            return [self._native[ref]]
+            return self._native[name]
         except KeyError:
             raise KeyError(
-                f"no native tool registered under name {ref!r}; register it with "
+                f"no native tool registered under name {name!r}; register it with "
                 "ToolRegistry.register() before resolving"
             ) from None

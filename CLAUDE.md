@@ -645,6 +645,27 @@ list cannot un-drop something an earlier layer removed. Caught by a live, end-to
 test that exercised all three layers *together*; the isolated unit tests, each
 correct on their own, didn't have the shape needed to expose it.
 
+## A LangGraph node's second parameter must be type-hinted `RunnableConfig`, not a plain `dict`, or `config` is never delivered
+
+§15's `authorize` node reads `identity`/`workspace` from `config["configurable"]`, and
+an isolated hand-check (a standalone `StateGraph` with one node accepting `(state,
+config)`) confirmed by hand that this works — `configurable` really does arrive at any
+node function with a second parameter. But the first real test wiring the actual
+`authorize_node` into a real compiled graph failed immediately: `TypeError:
+authorize_node() missing 1 required positional argument: 'config'`. The isolated
+check's node happened to type-hint its second parameter `config: RunnableConfig`
+without it mattering to the point being tested at the time; the real function used
+`config: dict` instead, and that's the actual difference — LangGraph's `RunnableCallable`
+inspects the parameter's *annotation*, not just its position or name, to decide whether
+to inject `config` at all. A bare `dict` (or no annotation) isn't recognized as the
+special config parameter, so LangGraph calls the node with only `state`, and the
+second required positional argument is simply never supplied. Fixed by importing
+`RunnableConfig` from `langchain_core.runnables` and annotating with the real type.
+General lesson: when confirming a LangGraph node-calling convention by hand before
+relying on it, match every detail of the real usage — including type hints — not just
+the shape that happens to matter to whatever you're checking in the moment.
+
+
 
 
 

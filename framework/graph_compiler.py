@@ -31,7 +31,8 @@ from pydantic import BaseModel
 from typing_extensions import TypedDict
 
 from framework.approval import apply_approval_gates
-from framework.config_schema import AgentConfig
+from framework.authorization import Authorizer, build_authorize_node, load_authorizer
+from framework.config_schema import AgentConfig, AuthorizationConfig, ToolBinding
 from framework.guidebook import build_guidebook_tools
 from framework.inlined_skills import build_inlined_skill_message
 from framework.knowledge_base import build_knowledge_base_tools
@@ -132,14 +133,18 @@ def resolve_agent_tools(
     skill_registry: SkillRegistry | None = None,
     memory_store: BaseStore | None = None,
     agent_dir: Path | None = None,
-) -> tuple[list[BaseTool], list[SystemMessage]]:
+) -> tuple[list[BaseTool], list[SystemMessage], dict[str, AuthorizationConfig], Authorizer | None]:
     """Assembles the final tool list + any system messages every consumer of
     this config's tools needs — extracted out of `_compile_single_graph` so
     `framework/server.py` can expose the *same* resolved tools individually
     (§3's `type: a2a` — a served agent's `a2a_skills` are its own already-
     resolved tools, not a second resolution path) without duplicating this
     logic or needing to re-derive it from a compiled graph, which doesn't
-    expose its own tool list back out."""
+    expose its own tool list back out. The third/fourth return values (§15)
+    are `resolve_agent_tools`'s call to make, not `_compile_single_graph`'s
+    — resolving the real `Authorizer` (a dotted-ref import) is exactly the
+    kind of "do it once, here" resolution work this function already does
+    for tools/knowledge bases/etc."""
     # §13: every configured knowledge_bases entry is always exposed as a tool
     # to this node — unlike config.tools, it isn't opt-in-by-name, since a
     # knowledge base only exists to be retrieved from by the agent that owns it.
@@ -222,10 +227,34 @@ def resolve_agent_tools(
     if config.requires_approval:
         tools = apply_approval_gates(tools, config.requires_approval)
 
+    # §15: gathered from config.tools directly (not from `tools` above,
+    # which has already lost per-binding provenance by this point) — only
+    # type: native/a2a bindings can carry authorization: (rejected on
+    # type: mcp at config-load time, see ToolBinding's own validator), and
+    # for both of those the binding's own `name` IS the resolved tool's
+    # name. Loading the real Authorizer (a dotted-ref import) happens here,
+    # once, same as every other real resolution this function already does
+    # — not re-derived per compile the way `resolve_router_model` (§14)
+    # deliberately is, since there's no per-turn content to route on here.
+    tool_authorizations: dict[str, AuthorizationConfig] = {
+        ref.name: ref.authorization
+        for ref in config.tools
+        if isinstance(ref, ToolBinding) and ref.authorization is not None
+    }
+    authorizer: Authorizer | None = None
+    if tool_authorizations:
+        if not config.authorizer:
+            raise ValueError(
+                f"tool(s) {sorted(tool_authorizations)} declare authorization: but "
+                "no authorizer is configured — set authorizer: 'module.path:"
+                "attribute_name' on the agent config (§15)"
+            )
+        authorizer = load_authorizer(config.authorizer)
+
     extra_system_messages = [
         m for m in (skill_message, inlined_message, memory_message) if m is not None
     ]
-    return tools, extra_system_messages
+    return tools, extra_system_messages, tool_authorizations, authorizer
 
 
 def _compile_single_graph(
@@ -238,9 +267,12 @@ def _compile_single_graph(
     skill_registry: SkillRegistry | None = None,
     memory_store: BaseStore | None = None,
     agent_dir: Path | None = None,
-    precomputed_tools: tuple[list[BaseTool], list[SystemMessage]] | None = None,
+    precomputed_tools: tuple[
+        list[BaseTool], list[SystemMessage], dict[str, AuthorizationConfig], Authorizer | None
+    ]
+    | None = None,
 ) -> CompiledStateGraph:
-    tools, extra_system_messages = precomputed_tools or resolve_agent_tools(
+    tools, extra_system_messages, tool_authorizations, authorizer = precomputed_tools or resolve_agent_tools(
         config,
         tool_registry,
         checkpointer=checkpointer,
@@ -284,7 +316,20 @@ def _compile_single_graph(
     builder.add_node("agent", call_model)
     builder.add_edge(START, "agent")
 
-    if tools:
+    # §15: the authorize node only exists when at least one bound tool
+    # declares authorization: — an agent with no protected tools gets the
+    # exact same graph shape as before this existed. path_map redirects
+    # tools_condition's "tools" destination to "authorize" instead, reusing
+    # the prebuilt condition function unchanged (confirmed by hand: END's
+    # own literal value is "__end__", the same string tools_condition
+    # already returns for "no tool calls", so this path_map is exhaustive).
+    if tool_authorizations:
+        builder.add_node("authorize", build_authorize_node(authorizer, tool_authorizations))
+        builder.add_node("tools", ToolNode(tools))
+        builder.add_conditional_edges("agent", tools_condition, {"tools": "authorize", "__end__": END})
+        builder.add_edge("authorize", "tools")
+        builder.add_edge("tools", "agent")
+    elif tools:
         builder.add_node("tools", ToolNode(tools))
         builder.add_conditional_edges("agent", tools_condition)
         builder.add_edge("tools", "agent")

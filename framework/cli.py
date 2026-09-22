@@ -40,6 +40,7 @@ import json
 import sys
 from contextlib import contextmanager
 from pathlib import Path
+from typing import Any
 
 from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.messages import HumanMessage
@@ -91,13 +92,22 @@ def run_agent(
     memory_store: BaseStore | None = None,
     resume: dict | None = None,
     mcp_policy: McpPolicy | None = None,
+    identity: str | None = None,
+    workspace: str | None = None,
 ) -> str:
     """`model` is a test-injection seam (mirrors compile_agent_graph's) — the
     real CLI path never passes it, so `run` always resolves a real model.
     `checkpointer`/`thread_id` must both be set or both be None — see `main()`'s
     validation; this function itself doesn't re-check that combination.
     `prompt`/`resume` are mutually exclusive — see `main()`'s validation for
-    that pairing too.
+    that pairing too. `identity`/`workspace` (§15) are `configurable` keys an
+    authorization-gated tool's `authorize` node reads — like `thread_id`,
+    they're invoke-time data, never YAML config, so they're CLI flags here
+    rather than fields on `AgentConfig`. `identity` is just a subject string
+    at this layer (no claims) — enough to live-test and drive the CLI; a
+    richer identity (claims, a real token) is for whoever wires this to an
+    actual auth layer, same "model the shape, not a specific provider" split
+    as §4's model providers.
 
     Unlike `framework.agent_loader.load_and_compile_agent` (used for
     supervisor workers, §2), this keeps its own loading here rather than
@@ -121,7 +131,14 @@ def run_agent(
         mcp_policy=mcp_policy,
     )
 
-    invoke_config = {"configurable": {"thread_id": thread_id}} if thread_id else None
+    configurable: dict[str, Any] = {}
+    if thread_id:
+        configurable["thread_id"] = thread_id
+    if identity:
+        configurable["identity"] = {"subject": identity}
+    if workspace:
+        configurable["workspace"] = workspace
+    invoke_config = {"configurable": configurable} if configurable else None
     # §6: resuming a paused approval gate uses Command(resume=...) as the
     # invoke input instead of a fresh HumanMessage — this is the invoker
     # telling the graph how to continue a run it already started, not a
@@ -199,6 +216,18 @@ def main(argv: list[str] | None = None) -> None:
         default=None,
         help="conversation id to persist/resume — requires --checkpoint-db",
     )
+    run_parser.add_argument(
+        "--identity",
+        default=None,
+        help="§15: subject for configurable.identity — required if a bound tool "
+        "declares authorization:",
+    )
+    run_parser.add_argument(
+        "--workspace",
+        default=None,
+        help="§15: workspace for configurable.workspace — required if a bound "
+        "tool declares authorization:",
+    )
 
     serve_parser = subparsers.add_parser(
         "serve", help="serve every agent under --agents-dir over HTTP (§8)"
@@ -268,6 +297,8 @@ def main(argv: list[str] | None = None) -> None:
                     memory_store=InMemoryStore(),
                     resume=resume,
                     mcp_policy=mcp_policy,
+                    identity=args.identity,
+                    workspace=args.workspace,
                 )
         except FileNotFoundError as exc:
             print(str(exc), file=sys.stderr)

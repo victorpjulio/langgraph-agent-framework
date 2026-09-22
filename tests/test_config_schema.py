@@ -45,6 +45,37 @@ def test_parses_a2a_tool_binding_and_forward_looking_fields():
     assert config.port == 8018
 
 
+def test_type_native_is_the_default_for_a_tool_binding_dict():
+    """§15: a config author attaching authorization: to a native tool never
+    has to write type: native explicitly — matches the config shape in
+    PROJECT.md §15's own example, which omits type entirely."""
+    binding = ToolBinding(name="read_notebook")
+    assert binding.type == "native"
+
+
+def test_native_binding_with_a_connection_field_raises():
+    """Catches the real mistake this default enables: forgetting type: mcp
+    on a binding that has command/url set, which would otherwise silently
+    resolve as a native-tool lookup and fail later with a confusing KeyError
+    instead of a clear error at config-load time."""
+    with pytest.raises(ValueError, match="did you forget"):
+        ToolBinding(name="broken", command="python3", args=["server.py"])
+
+
+def test_mcp_binding_with_authorization_raises():
+    """§15: authorization: can't attach to a type: mcp binding — one binding
+    resolves to every tool its server exposes, so a single block can't name
+    which one it gates."""
+    with pytest.raises(ValueError, match="type: mcp"):
+        ToolBinding(
+            type="mcp",
+            name="k8s",
+            command="python3",
+            args=["k8s_mcp_server.py"],
+            authorization={"resource_type": "pod", "action": "viewer"},
+        )
+
+
 def test_rejects_unknown_provider():
     with pytest.raises(ValueError):
         AgentConfig.model_validate(

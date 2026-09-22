@@ -843,7 +843,7 @@ local `ollama`/`qwen3.8` candidate, and a "debug" prompt correctly routed to the
 proving the routing decision itself was real, not defaulting to whichever candidate
 happened to work.
 
-### 15. Resource authorization — identity propagation + a pluggable `Authorizer`
+### 15. Resource authorization — identity propagation + a pluggable `Authorizer` — **built** (v0.6)
 
 Prompted by a real system's shape (Apple-internal, referred to here only generically —
 nothing in this section is specific to it beyond the interface it informed): a
@@ -1003,14 +1003,91 @@ gap rather than bent to fit the single-resource shape above.
 ⚠️ **Real cross-milestone dependency, same shape as §14's tie to §13's `Store`:**
 identity needs to reach a remote agent across a `type: a2a` tool call (§3/§8, v0.5) —
 that's a wire-format concern (a header or field carrying `Identity`) that doesn't
-exist yet because A2A itself isn't built yet. This section can't fully close until
-§8's A2A client does.
+exist yet. **Still open, deliberately** — A2A itself is built (v0.5), but propagating
+identity *across* an A2A call is a real, separate wire-format decision this pass
+didn't make; a `type: a2a` call today carries no identity at all.
 
-**Open, deliberately unresolved here:** how a *native* tool reference (currently a
-bare string in `tools:`) attaches an `authorization:` block without inventing a
-fourth `ToolRef` shape — likely `ToolBinding` grows a `type: native` variant reusing
-its existing `name` field, but that's a real schema decision for whoever implements
-this, not settled by this sketch.
+**Resolved: how a native tool reference attaches an `authorization:` block.**
+`ToolBinding.type` now defaults to `"native"` — a config author writes `{name:
+read_notebook, authorization: {...}}` with no `type:` field at all, matching this
+section's own config example exactly; a bare string in `tools:` still resolves
+identically but has no room for `authorization:`, which is the whole reason this
+binding shape exists. Rejected outright on `type: mcp` (a `ValueError` at config-load
+time, not a silent no-op): one MCP binding resolves to every tool its server exposes,
+so a single `authorization:` block can't say which one it gates — use `type: native`
+or `type: a2a`, one binding per authorization-gated tool. A binding that sets a
+connection field (`url`/`command`/`skill`/`transport`/`args`) while typed (by default)
+as `native` also raises — catches the real mistake of forgetting `type: mcp`/`type:
+a2a`, which would otherwise silently resolve as a native-tool lookup and fail later
+with a confusing `KeyError` instead of a clear error up front.
+
+**Where the check happens, structurally — built exactly as sketched.** The `authorize`
+node (`framework/authorization.py`'s `build_authorize_node`) is inserted between
+`agent` and `tools` only when at least one bound tool declares `authorization:` —
+confirmed by hand: `add_conditional_edges`'s `path_map` parameter redirects
+`tools_condition`'s unchanged `"tools"`/`"__end__"` return values to `"authorize"`/
+`END` respectively (`END`'s own literal value **is** `"__end__"`, confirmed by hand,
+so the map is exhaustive), so the prebuilt condition function needed no
+reimplementation. A denied call is dropped from the `AIMessage`'s own `tool_calls`
+(rewritten via `.model_copy()`, replacing the message in state through `add_messages`'s
+id-based merge — confirmed by hand this replaces rather than duplicates) and a
+synthesized `ToolMessage` explaining the denial takes its place; `ToolNode` itself
+confirmed by hand to safely no-op on an `AIMessage` with zero `tool_calls` (the
+"every gated call denied" case), so no second conditional edge is needed to skip it.
+
+⚠️ **A real bug this design's own testing caught: a node function's second parameter
+must be type-hinted `RunnableConfig`, not a plain `dict`, or LangGraph never delivers
+`config` to it at all** — `TypeError: authorize_node() missing 1 required positional
+argument: 'config'` on the very first real compiled-graph test, even though the
+*first* confirmation-by-hand (a standalone node with the same shape) worked fine with
+no type hint at all. The difference: that standalone check happened to still receive
+`config` — LangGraph's own `RunnableCallable` inspects the annotation, and a bare
+`dict` isn't recognized as the special `config` parameter the way `RunnableConfig`
+is. Fixed by importing and annotating with the real type; recorded in `CLAUDE.md` so
+it isn't rediscovered by hand again.
+
+`Authorizer.check()`'s `identity` argument accepts either a real `Identity` instance
+or a plain dict (coerced via `Identity.model_validate`) — `configurable["identity"]`
+arrives as a plain dict from the CLI's own `--identity <subject>` flag (§7, new in
+v0.6 — invoke-time data, so a flag, never YAML), and this keeps a caller that already
+has a real `Identity` object free to pass it through directly too.
+
+**Verified live, end to end, no mocking**: `examples/agents/authorization-demo/` (a
+real local `qwen3.8`/Ollama model, a real `NotebookAuthorizer` at `examples/
+authorization_demo/authorizer.py` — outside the hyphenated agent directory
+deliberately, since `config.authorizer`'s dotted-ref is a real Python import and
+`authorization-demo` isn't a valid module path segment) — four real runs through the
+actual CLI: `bob` asking to delete notebook `nb-1` (owned by `alice`) is denied with an
+honest explanation and the real `delete_notebook` tool function never runs (confirmed
+by a call counter in the unit-test version of this same scenario, `tests/
+test_graph_compiler.py`); `alice` deleting the same notebook succeeds, the real tool
+runs; `bob` *reading* the same notebook succeeds (`action: viewer` is unrestricted in
+this simple demo's `Authorizer`); and omitting `--identity`/`--workspace` entirely
+raises the real `ValueError` above, live, through a real compiled graph — not just in
+a unit test.
+
+**Also unit/integration-tested** (`tests/test_authorization.py`, `tests/
+test_graph_compiler.py`, `tests/test_config_schema.py`, `tests/test_tool_registry.py`):
+the allow/deny composition rule (`decision_permits` — role-check `allow=False` is an
+unconditional deny regardless of verification; `NOT_VERIFIED` always denies even if
+`allow=True`; `SKIPPED` never gates anything; `UNAVAILABLE` defers to the `Authorizer`'s
+own `fail_open_on_unavailable`, never a default this framework picks), dotted-ref
+loading (success, no-colon, unknown-attribute), the `type: native` default and its two
+validators, workspace-level checks (`resource_id_from` omitted -> `resource_id=None`),
+an ungated tool passing through untouched alongside a gated one in the same message,
+and the loud raise when `authorization:` is declared with no `authorizer:` configured.
+
+**Not built, deliberately, beyond what's named above:**
+- **Identity propagation into `server.py`'s HTTP surface.** `ChatRequest`/
+  `StreamRequest` (§8) have no `identity`/`workspace` field — only the CLI's `run` got
+  `--identity`/`--workspace` in this pass, since that's what was needed to live-verify
+  the `authorize` node at all through a real user-facing entry point. Wiring an HTTP
+  request field through to `configurable` is a real, separate, smaller follow-up.
+- **The "filtering a result set by access" pattern** named in this section's own
+  original sketch — a `list_*`-style tool needs its own integration path, likely
+  calling something registry-shaped directly rather than `Authorizer.check()`. Not
+  designed, not built.
+- **A2A identity propagation** — see the cross-milestone dependency note above.
 
 ### 16. Curated tool access — **built**: three static, config-time allow/deny layers
 
@@ -1152,7 +1229,7 @@ lets a caller influence tool selection, this section is where that lock belongs.
 | v0.3 ✅ | ~~Supervisor/subgraph composition (multi-agent)~~ ✅ (§2 — verified live: a real two-worker supervisor, real local models, no mocking, correctly routes a math question to one worker and a geography question to the other, both producing correct final answers), ~~checkpointer persistence~~ ✅ (§5, SQLite), ~~dynamic model routing~~ ✅ (§14, `framework/model_router.py` + `ReliabilityTracker` — verified live: the same real config routes a "debug" prompt to Anthropic and a "summarize" prompt to a local ollama model, with no ANTHROPIC_API_KEY set, failing only on the candidate that genuinely needed it) |
 | v0.4 ✅ | Corpus: ~~guidebooks + retriever-node fallback~~ ✅ (`framework/guidebook.py` — self-indexing reader + fallback retriever tool pair, interim always-on shape ahead of the lazy skill tier), ~~`SkillRegistry`/`load_skill` lazy tool~~ ✅ (`framework/skill_registry.py` — verified live against a real local model, which genuinely called `load_skill` and followed the loaded skill's structure), ~~inlined skill tiers~~ ✅ (`framework/inlined_skills.py` — agent-local + repo-root-common, verified live against `research-lookup`'s `citation_style` skill, dormant since v0.1, and precedence-tested against the lazy tier through a real compiled graph; `tools/<tool>/` per-tool tier deliberately not built — no shared named-tool-directory concept exists to hang it off); Memory & RAG (§13): ~~`knowledge_bases:` retriever tool~~ ✅ (`in_memory` backend, real disk persistence, verified through both direct tool invocation and a full compiled graph with `ToolNode` dispatch), ~~opt-in long-term memory via LangGraph `Store`~~ ✅ (`framework/memory.py` — verified live, twice, against a real local model recalling a fact across two independent `compile_agent_graph()` calls sharing one `Store`, no checkpointer involved) |
 | v0.5 ✅ | ~~`serve` + streaming API~~ ✅ (`framework/server.py` — chat + `tokens`/`steps` streaming, pluggable auth, every agent compiled once at startup sharing one `Store`/checkpointer; verified live against a real running `uvicorn` process — chat, real token streaming, and two independent requests round-tripping a remembered fact with no thread shared, after finding and fixing a real bug: missing `thread_id` + an always-attached checkpointer raised on every request until `_invoke_config` was fixed to always supply one), ~~human-in-the-loop approval gates~~ ✅ (`framework/approval.py` — `requires_approval: [...]` wraps a named tool with `interrupt()`; verified live twice against a real local model, both approved and denied, plus a real HTTP pause/resume round trip that also surfaced and fixed a real gap — `ChatResponse` didn't echo back the `thread_id` a caller needs to resume with), ~~A2A client~~ ✅ (`type: a2a` tool binding, `tool_registry.py` — real schema discovery + a real synchronous `httpx` call; found and fixed a real bug along the way where a bare-`**kwargs` tool schema silently dropped every argument) + ~~server-side skill exposure~~ ✅ (`a2a_skills: [...]`, `server.py` — a real HTTP round trip verified both with `TestClient` and, sketched via a new `docker-compose.yml`, two real `serve` processes), ~~`ops-triage` complex example~~ ✅ (Decision 4 — `examples/ops-triage/`, three agents across two `serve` processes; found and fixed one more real bug, `guidebooks[].path` never getting the same relative-path resolution `workers[].config` already had; verified via the real committed configs and, live, two real `serve` processes plus a real `claude-sonnet-4-6` triage session exercising every tool, the guidebook, both skills, and cross-thread memory together — the model caught a real, documented limitation of `find_root_cause_tool`'s own output instead of trusting it blindly) |
-| v0.6 🚧 | ~~Auth plugin interface~~ ✅ (§8 — `OidcAuth`, real JWT/JWKS verification via `PyJWT`, live-verified with real cryptography per §8's own notes), LangSmith/OTel observability, docs + example agents; resource authorization (§15) — identity-in-config + pluggable `Authorizer` + `authorize` node, paired here with the auth plugin work since both are about who's allowed to do what, though §15's A2A-identity-propagation sub-piece needs v0.5's A2A client to exist first (now built) |
+| v0.6 🚧 | ~~Auth plugin interface~~ ✅ (§8 — `OidcAuth`, real JWT/JWKS verification via `PyJWT`, live-verified with real cryptography per §8's own notes), LangSmith/OTel observability, docs + example agents; ~~resource authorization~~ ✅ (§15 — identity-in-config + pluggable `Authorizer` + `authorize` node, live-verified against a real local model and a real `Authorizer` through the actual CLI; A2A-identity-propagation remains a named, deliberately open sub-piece) |
 
 ## Decisions
 
