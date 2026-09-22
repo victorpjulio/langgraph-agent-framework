@@ -293,5 +293,41 @@ backend automatically; whoever wires up a second one needs its own "is this fres
 built or already populated" signal, not an assumption that every `VectorStore` exposes
 something equivalent to `.store`.
 
+## A `SKILL.md`'s file location, not its frontmatter shape, decides which corpus tier it belongs to
+
+`examples/agents/research-lookup/skills/citation_style.md` and
+`skills/execution_planning/SKILL.md` both start with the exact same `---\nname: ...\n
+description: ...\n---` frontmatter — frontmatter shape alone doesn't distinguish the
+lazy tier from an inlined one. What does: the lazy tier's `SkillRegistry` only scans
+`<skills_dir>/<name>/SKILL.md` (a subdirectory named after the skill, file literally
+named `SKILL.md`); `citation_style.md` lives directly under `research-lookup/skills/`
+with its own filename, which is the *inlined* agent-local tier's shape (§10) — a
+different, not-yet-built mechanism. Don't "fix" `SkillRegistry` to also pick up flat
+`*.md` files because a file happens to look right; check the path shape.
+
+## `StructuredTool.invoke`'s canonical input key is the tool's own kwarg name — `{"name": ...}` for `load_skill(name: str)`, not a generic `{"query": ...}`
+
+`framework/skill_registry.py`'s `load_skill` tool takes `name: str`, so
+`tool.invoke({"name": "citation_style"})` is correct; a retriever tool built by
+`knowledge_base.py` takes `query: str`, so *its* correct invoke key is `{"query": ...}`.
+There's no framework-wide convention here — each tool's own function signature is the
+contract, confirmed by hand for both shapes in this codebase's own tests. Don't copy an
+invoke call from one tool's test into another's without checking the actual parameter
+name.
+
+## Verifying a live tool call by output shape alone is not enough — inspect the real message trace
+
+`examples/agents/skills-demo`'s answer followed `execution_planning`'s exact prescribed
+structure (numbered steps, a `Summary:` line) on the first live run — tempting to call
+that proof enough. Confirmed by hand with a second script that printed every message in
+`result["messages"]`: the real `AIMessage.tool_calls` entry for `load_skill` with
+`args={"name": "execution_planning"}`, and the real `ToolMessage` carrying the skill's
+body, are both actually there — a real local model *can* produce output that happens to
+look instruction-shaped without having called the tool at all (same class of risk as
+"don't present an unverified tool or subagent claim as confirmed," generalized to this
+framework's own tool-calling). Output shape is corroborating evidence, not the proof
+itself, for a live tool-use claim.
+
+
 
 

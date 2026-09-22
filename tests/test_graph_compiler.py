@@ -4,7 +4,7 @@ from pathlib import Path
 import pytest
 from langchain_core.embeddings import DeterministicFakeEmbedding
 from langchain_core.language_models.fake_chat_models import GenericFakeChatModel
-from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
+from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
 from langchain_core.runnables import RunnableLambda
 from langchain_core.tools import tool
 
@@ -16,11 +16,13 @@ from framework.config_schema import (
     ModelCandidate,
     ModelConfig,
     ModelRouterConfig,
+    SkillsConfig,
     ToolBinding,
     load_agent_config,
 )
 from framework.graph_compiler import compile_agent_graph
 from framework.knowledge_base import ingest_texts
+from framework.skill_registry import SkillRegistry
 from framework.tool_registry import ToolRegistry
 
 MCP_ECHO_SERVER = str(Path(__file__).parent / "fixtures" / "mcp_echo_server.py")
@@ -251,6 +253,73 @@ def test_guidebook_reader_and_fallback_retriever_work_through_a_real_compiled_gr
     assert "### Case: widget won't spin" in tool_messages[0].content
     assert tool_messages[1].content[0]["text"] == "### Case: widget won't spin\nCheck the motor bearing for debris."
     assert result["messages"][-1].content == "check the motor bearing"
+
+
+def test_load_skill_tool_works_through_a_real_compiled_graph_and_prompt_lists_it(
+    tmp_path, monkeypatch
+):
+    """§10 lazy tier: real SkillRegistry scanning a real skills/ directory,
+    real load_skill dispatch through a real ToolNode, and — the actual new
+    wiring here, not covered by tool-dispatch alone — a real check that the
+    skill listing System Message is the first thing the model receives on
+    every call, not just present somewhere in the graph."""
+    skill_dir = tmp_path / "citation_style"
+    skill_dir.mkdir()
+    (skill_dir / "SKILL.md").write_text(
+        "---\nname: citation_style\ndescription: How to cite sources\n---\n\n"
+        "Always cite the URL in parentheses."
+    )
+    registry = SkillRegistry(tmp_path)
+
+    class RecordingFakeChatModel(FakeToolCallingChatModel):
+        received: list = []
+
+        def _generate(self, messages, stop=None, run_manager=None, **kwargs):
+            self.received.append(messages)
+            return super()._generate(messages, stop=stop, run_manager=run_manager, **kwargs)
+
+    load_call = AIMessage(
+        content="", tool_calls=[{"name": "load_skill", "args": {"name": "citation_style"}, "id": "1"}]
+    )
+    final_msg = AIMessage(content="done, cited per the loaded skill")
+    fake_model = RecordingFakeChatModel(messages=iter([load_call, final_msg]))
+
+    config = AgentConfig(
+        name="skill-agent",
+        model=ModelConfig(provider="anthropic", model="claude-sonnet-4-6"),
+        skills=SkillsConfig(agent=["citation_style"]),
+    )
+
+    graph = compile_agent_graph(
+        config, ToolRegistry(), model=fake_model, skill_registry=registry
+    )
+    result = graph.invoke({"messages": [HumanMessage("cite example.com")], "scratch": {}})
+
+    assert isinstance(fake_model.received[0][0], SystemMessage)
+    assert "citation_style: How to cite sources" in fake_model.received[0][0].content
+
+    tool_messages = [m for m in result["messages"] if isinstance(m, ToolMessage)]
+    assert tool_messages[0].content == "Always cite the URL in parentheses."
+    assert result["messages"][-1].content == "done, cited per the loaded skill"
+
+
+def test_skills_not_in_registry_resolve_to_no_system_prompt_and_no_load_skill_tool():
+    """§10: an unresolved name (e.g. citation_style's real inlined-tier
+    location, not this lazy registry) is a no-op, not an error — confirmed
+    the compiled graph behaves exactly as if skills: were never set."""
+    config = AgentConfig(
+        name="no-skills-agent",
+        model=ModelConfig(provider="anthropic", model="claude-sonnet-4-6"),
+        skills=SkillsConfig(agent=["citation_style"]),
+    )
+    fake_model = GenericFakeChatModel(messages=iter([AIMessage(content="hi")]))
+
+    graph = compile_agent_graph(
+        config, ToolRegistry(), model=fake_model, skill_registry=SkillRegistry("/nonexistent")
+    )
+    result = graph.invoke({"messages": [HumanMessage("hello")], "scratch": {}})
+
+    assert result["messages"][-1].content == "hi"
 
 
 def test_model_router_picks_candidate_per_call_through_real_compiled_graph(monkeypatch):

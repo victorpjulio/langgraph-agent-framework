@@ -346,3 +346,42 @@ name, so the model always knows what to call next — nothing in the graph force
 fallback call; it's the model's own judgment, same "no orchestration code" shape as the
 rest of this framework.
 
+### Skills — lazy tier (`framework/skill_registry.py`)
+
+A `skills.agent:` entry names a skill by its frontmatter `name` in `<skills-dir>/<name>/
+SKILL.md` (`--skills-dir`, default `./skills`). Only the frontmatter (`name` +
+`description`) goes into the system prompt for every declared skill the registry
+actually has; the full body is fetched on demand via one shared `load_skill` tool, not
+inlined up front:
+
+```markdown
+---
+name: execution_planning
+description: How to structure an answer to a multi-step "how should I..." question
+---
+
+Before answering a multi-step planning question:
+1. Restate the goal in one sentence.
+2. Break the work into a numbered list of concrete steps.
+...
+```
+
+```yaml
+skills:
+  agent:
+    - execution_planning   # skills/execution_planning/SKILL.md
+```
+
+```mermaid
+flowchart LR
+    Prompt["system prompt:<br/>name + description only"] --> Agent["agent node"]
+    Agent -->|"decides it's relevant"| Load["load_skill tool"] --> Body["full SKILL.md body"]
+```
+
+Verified live: `uv run python -m framework --agents-dir examples/agents run skills-demo
+"how should I plan learning a new programming language?"` — a real local model
+genuinely calls `load_skill("execution_planning")` before answering, confirmed by
+inspecting the actual message trace, not just the answer's shape. A name not found in
+the registry (e.g. an *inlined*-tier skill, a separate mechanism not built yet)
+silently resolves to nothing rather than erroring.
+

@@ -34,6 +34,7 @@ from framework.knowledge_base import build_knowledge_base_tools
 from framework.model_provider import resolve_agent_model, resolve_model, wrap_with_tracked_fallback
 from framework.model_router import resolve_router_model
 from framework.reliability import ReliabilityTracker
+from framework.skill_registry import SkillRegistry, build_load_skill_tool, build_skill_listing
 from framework.tool_registry import ToolRegistry
 
 _SUPPORTED_GRAPHS = {"single", "supervisor"}
@@ -71,6 +72,7 @@ def compile_agent_graph(
     model: BaseChatModel | None = None,
     checkpointer: BaseCheckpointSaver | None = None,
     reliability_tracker: ReliabilityTracker | None = None,
+    skill_registry: SkillRegistry | None = None,
 ) -> CompiledStateGraph:
     if config.graph not in _SUPPORTED_GRAPHS:
         raise NotImplementedError(
@@ -81,10 +83,19 @@ def compile_agent_graph(
 
     if config.graph == "supervisor":
         return _compile_supervisor_graph(
-            config, model=model, checkpointer=checkpointer, reliability_tracker=reliability_tracker
+            config,
+            model=model,
+            checkpointer=checkpointer,
+            reliability_tracker=reliability_tracker,
+            skill_registry=skill_registry,
         )
     return _compile_single_graph(
-        config, tool_registry, model=model, checkpointer=checkpointer, reliability_tracker=reliability_tracker
+        config,
+        tool_registry,
+        model=model,
+        checkpointer=checkpointer,
+        reliability_tracker=reliability_tracker,
+        skill_registry=skill_registry,
     )
 
 
@@ -95,6 +106,7 @@ def _compile_single_graph(
     model: BaseChatModel | None,
     checkpointer: BaseCheckpointSaver | None,
     reliability_tracker: ReliabilityTracker | None,
+    skill_registry: SkillRegistry | None = None,
 ) -> CompiledStateGraph:
     # §13: every configured knowledge_bases entry is always exposed as a tool
     # to this node — unlike config.tools, it isn't opt-in-by-name, since a
@@ -107,6 +119,18 @@ def _compile_single_graph(
         + build_guidebook_tools(config.guidebooks)
     )
 
+    # §10 lazy tier: names in config.skills.agent not found in skill_registry
+    # (or given no registry at all) resolve to nothing — not an error, see
+    # framework/skill_registry.py's module docstring for why. Only a nonempty
+    # match gets a listing message + the shared load_skill tool.
+    resolved_skills = skill_registry.resolve(config.skills.agent) if skill_registry else []
+    skill_message = SystemMessage(build_skill_listing(resolved_skills)) if resolved_skills else None
+    if resolved_skills:
+        tools = [*tools, build_load_skill_tool(skill_registry, resolved_skills)]
+
+    def _with_skill_prompt(messages: list) -> list:
+        return [skill_message, *messages] if skill_message is not None else messages
+
     if model is not None:
         # test-injection seam: the caller supplied a model directly, so there's
         # no fallback/routing to do — bind tools ourselves rather than going
@@ -114,7 +138,7 @@ def _compile_single_graph(
         bound_model = model.bind_tools(tools) if tools else model
 
         def call_model(state: AgentState) -> dict[str, Any]:
-            return {"messages": [bound_model.invoke(state["messages"])]}
+            return {"messages": [bound_model.invoke(_with_skill_prompt(state["messages"]))]}
 
     elif config.model_router is not None:
         # §14: fresh resolution every time this node runs, not once here.
@@ -125,7 +149,7 @@ def _compile_single_graph(
                 tools=tools,
                 tracker=reliability_tracker,
             )
-            return {"messages": [routed_model.invoke(state["messages"])]}
+            return {"messages": [routed_model.invoke(_with_skill_prompt(state["messages"]))]}
 
     else:
         bound_model = resolve_agent_model(
@@ -133,7 +157,7 @@ def _compile_single_graph(
         )
 
         def call_model(state: AgentState) -> dict[str, Any]:
-            return {"messages": [bound_model.invoke(state["messages"])]}
+            return {"messages": [bound_model.invoke(_with_skill_prompt(state["messages"]))]}
 
     builder = StateGraph(AgentState)
     builder.add_node("agent", call_model)
@@ -235,6 +259,7 @@ def _compile_supervisor_graph(
     model: BaseChatModel | None,
     checkpointer: BaseCheckpointSaver | None,
     reliability_tracker: ReliabilityTracker | None,
+    skill_registry: SkillRegistry | None = None,
 ) -> CompiledStateGraph:
     """Reconciled with Decision 2 (PROJECT.md §2): the idiomatic LangGraph
     supervisor pattern routes via `Command(goto=...)`, excluded from built-ins.
@@ -297,7 +322,7 @@ def _compile_supervisor_graph(
     builder.add_edge(START, "supervisor")
 
     for worker in config.workers:
-        worker_graph = load_and_compile_agent(Path(worker.config))
+        worker_graph = load_and_compile_agent(Path(worker.config), skill_registry=skill_registry)
         builder.add_node(worker.name, worker_graph)
         builder.add_edge(worker.name, "supervisor")
 

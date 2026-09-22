@@ -277,7 +277,7 @@ LangSmith tracing is a native fit for LangGraph and should be the default when a
 `LANGSMITH_API_KEY` is set; fall back to structured logging + OpenTelemetry spans
 otherwise, so it's not a hard dependency.
 
-### 10. Corpus structure (skills, guidebooks, plugins) — guidebook fallback **built**, lazy skill tier still open
+### 10. Corpus structure (skills, guidebooks, plugins) — guidebook fallback and the lazy skill tier both **built**, inlined tiers still open
 
 The original's corpus is two mechanisms wearing one name: an **SDK-native lazy tier**
 (`.claude/skills/`, discovered and loaded on-demand by the Claude Code CLI itself via
@@ -286,16 +286,37 @@ always concatenated into the system prompt by `skill_loader.py`). The lazy mecha
 Claude-CLI-specific — it has no LangChain/LangGraph equivalent — so it has to be
 rebuilt rather than ported, while the inlined tiers carry over almost unchanged.
 
-**Lazy tier — rebuilt, not ported. Not built yet.** A `SkillRegistry` scans
-`skills/<name>/SKILL.md` at graph-compile time and keeps only the frontmatter (`name` +
-`description`) in context. Any node whose config lists `skills:` gets one generic
-`load_skill(name: str)` tool bound to it; the model calls it to pull the full body in on
-demand. Because this is a plain LangChain tool rather than a CLI-native feature, it
-works identically across every provider — this is the one place where being
-provider-agnostic actually simplifies the port.
+**Lazy tier — rebuilt, not ported. Built (v0.4).** `framework/skill_registry.py`'s
+`SkillRegistry` scans `<skills_dir>/<name>/SKILL.md` (`--skills-dir`, default `./skills`
+— same relative-to-cwd convention as `--agents-dir`) once at construction and keeps
+only the frontmatter (`name` + `description`) in context, injected as one `SystemMessage`
+listing every skill the agent's `config.skills.agent` names *and* the registry actually
+has — confirmed by hand (a real compiled graph, a recording fake model) that this
+listing is genuinely the first message the model receives on every call, not just
+present somewhere in the graph. Any node with at least one resolved skill gets one
+generic `load_skill(name: str)` tool bound to it — deliberately scoped to only the
+names *that node* declared, not every name in the registry, so one agent's config can't
+accidentally grant access to a skill meant for a different agent. Verified live, no
+mocking: a real local model (`qwen3.8`, `examples/agents/skills-demo`) genuinely called
+`load_skill("execution_planning")` before answering a planning question, and visibly
+followed the loaded skill's exact prescribed structure (numbered steps, a `Summary:`
+line) in its final answer — confirmed by inspecting the full message trace, not just
+trusting the output shape. Because this is a plain LangChain tool rather than a
+CLI-native feature, it works identically across every provider — this is the one place
+where being provider-agnostic actually simplifies the port.
 
-**Inlined tiers — same precedence, same mechanism.** First match wins, content is
-string-inlined into the node's system prompt at graph-build time:
+⚠️ **A name in `config.skills.agent` absent from the lazy registry is not an error —
+deliberately, for now.** `examples/agents/research-lookup`'s `citation_style` lives
+under the *inlined* agent-local path (`examples/agents/research-lookup/skills/
+citation_style.md`), not this tier's `skills/<name>/SKILL.md` shape, and its own config
+comment already said "parsed but not yet loaded" before this milestone — that stays
+true, unchanged, because the inlined tiers below still don't exist. `SkillRegistry.
+resolve()` silently drops any name it can't find; once the inlined tiers land, an
+unresolved name should probably become a real error, but that check doesn't belong
+here until there's a second tier for a name to legitimately fall through to.
+
+**Inlined tiers — same precedence, same mechanism. Not built yet.** First match wins,
+content is string-inlined into the node's system prompt at graph-build time:
 - `agents/<agent>/skills/*.md|.py` (agent-local)
 - `tools/<tool>/skills/*.md|.py` (per-tool)
 - `skills/*.md|.py` (repo-root common)
@@ -323,11 +344,13 @@ retriever tool instead, which searches the *same* sections by similarity.
 
 **Interim, not final, and said so deliberately: this is a plain always-on tool pair
 today, not the lazy skill §10 originally specified.** The design calls for exposing the
-reader through `local_guidebook`, a *lazy* skill loaded on demand once
-`SkillRegistry`/`load_skill` exist — still open, above. Building the retrieval-fallback
-logic first, in the shape available now (an always-on tool, same as `knowledge_bases:`),
-means nothing about `guidebook.py`'s actual fallback mechanism has to change later —
-only how the reader tool gets bound will, once the lazy tier lands.
+reader through `local_guidebook`, a *lazy* skill loaded on demand — `SkillRegistry`/
+`load_skill` now exist (above), but `guidebook.py` hasn't been rewired to register its
+reader through them yet; that's a distinct, still-open integration, not something
+landing the lazy tier did automatically. Building the retrieval-fallback logic first,
+in the shape available now (an always-on tool, same as `knowledge_bases:`), means
+nothing about `guidebook.py`'s actual fallback mechanism has to change when that
+rewiring happens — only how the reader tool gets bound will.
 
 Guidebooks are optional per agent: a config with no `guidebooks:` key simply has no
 structured fallback, and the framework core makes no assumption that any exist.
@@ -774,7 +797,7 @@ this, not settled by this sketch.
 | v0.1 ✅ | Config schema + single-agent ReAct graph + CLI `run`, one model provider (Anthropic, since that's the known-good baseline), config/graph-compiler unit tests (§11) using a fake chat model — done, including `research-lookup` running end to end |
 | v0.2 ✅ | Multi-provider model layer, tool registry (MCP + native tools), fallback models — all seven providers (§4), real `.with_fallbacks()` chaining, and MCP over stdio + streamable-http + SSE (§3) done, **including a live HTTP round trip** (a real server started outside this sandbox, then a real tool discovery + invocation through `ToolRegistry` and a full compiled graph) — v0.2's last loose end is closed. |
 | v0.3 ✅ | ~~Supervisor/subgraph composition (multi-agent)~~ ✅ (§2 — verified live: a real two-worker supervisor, real local models, no mocking, correctly routes a math question to one worker and a geography question to the other, both producing correct final answers), ~~checkpointer persistence~~ ✅ (§5, SQLite), ~~dynamic model routing~~ ✅ (§14, `framework/model_router.py` + `ReliabilityTracker` — verified live: the same real config routes a "debug" prompt to Anthropic and a "summarize" prompt to a local ollama model, with no ANTHROPIC_API_KEY set, failing only on the candidate that genuinely needed it) |
-| v0.4 (in progress) | Corpus: ~~guidebooks + retriever-node fallback~~ ✅ (`framework/guidebook.py` — self-indexing reader + fallback retriever tool pair, interim always-on shape ahead of the lazy skill tier), inlined skill tiers + `SkillRegistry`/`load_skill` lazy tool still open; Memory & RAG (§13): ~~`knowledge_bases:` retriever tool~~ ✅ (`in_memory` backend, real disk persistence, verified through both direct tool invocation and a full compiled graph with `ToolNode` dispatch), opt-in long-term memory via LangGraph `Store` still open |
+| v0.4 (in progress) | Corpus: ~~guidebooks + retriever-node fallback~~ ✅ (`framework/guidebook.py` — self-indexing reader + fallback retriever tool pair, interim always-on shape ahead of the lazy skill tier), ~~`SkillRegistry`/`load_skill` lazy tool~~ ✅ (`framework/skill_registry.py` — verified live against a real local model, which genuinely called `load_skill` and followed the loaded skill's structure), inlined skill tiers still open; Memory & RAG (§13): ~~`knowledge_bases:` retriever tool~~ ✅ (`in_memory` backend, real disk persistence, verified through both direct tool invocation and a full compiled graph with `ToolNode` dispatch), opt-in long-term memory via LangGraph `Store` still open |
 | v0.5 | `serve` + streaming API, human-in-the-loop approval gates, A2A client (`type: a2a` tool binding) + `ops-triage` complex example (Decision 4) |
 | v0.6 | Auth plugin interface, LangSmith/OTel observability, docs + example agents; resource authorization (§15) — identity-in-config + pluggable `Authorizer` + `authorize` node, paired here with the auth plugin work since both are about who's allowed to do what, though §15's A2A-identity-propagation sub-piece needs v0.5's A2A client to exist first |
 
@@ -818,7 +841,7 @@ langgraph-agent-framework/
     graph_compiler.py
     model_provider.py
     tool_registry.py
-    skill_loader.py
+    skill_registry.py
     server.py
   skills/                 # common-tier skills (see §10)
   examples/

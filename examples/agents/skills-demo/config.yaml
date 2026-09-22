@@ -1,0 +1,10 @@
+name: skills-demo
+model:
+  provider: ollama    # entirely local, no credential needed — see PROJECT.md
+  model: qwen3.8       # for why this model, not llama3.2:1b, is used across examples
+graph: single          # built-in ReAct topology (§2)
+skills:
+  agent:
+    - execution_planning   # skills/execution_planning/SKILL.md (§10 lazy tier) —
+                            # frontmatter always in the system prompt, full body
+                            # fetched on demand via the generic load_skill tool

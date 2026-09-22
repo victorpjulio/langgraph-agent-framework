@@ -30,8 +30,10 @@ from langgraph.checkpoint.sqlite import SqliteSaver
 from framework.agent_loader import build_tool_registry
 from framework.config_schema import load_agent_config
 from framework.graph_compiler import compile_agent_graph
+from framework.skill_registry import SkillRegistry
 
 DEFAULT_AGENTS_DIR = Path("agents")
+DEFAULT_SKILLS_DIR = Path("skills")
 
 
 def discover_agents(agents_dir: Path) -> list[str]:
@@ -61,6 +63,7 @@ def run_agent(
     model: BaseChatModel | None = None,
     checkpointer: BaseCheckpointSaver | None = None,
     thread_id: str | None = None,
+    skill_registry: SkillRegistry | None = None,
 ) -> str:
     """`model` is a test-injection seam (mirrors compile_agent_graph's) — the
     real CLI path never passes it, so `run` always resolves a real model.
@@ -78,7 +81,9 @@ def run_agent(
 
     config = load_agent_config(config_path)
     registry = build_tool_registry(agent_dir, tools_module)
-    graph = compile_agent_graph(config, registry, model=model, checkpointer=checkpointer)
+    graph = compile_agent_graph(
+        config, registry, model=model, checkpointer=checkpointer, skill_registry=skill_registry
+    )
 
     invoke_config = {"configurable": {"thread_id": thread_id}} if thread_id else None
     # NOTE: no "scratch" key here, deliberately — omitting a state key on invoke()
@@ -96,6 +101,12 @@ def main(argv: list[str] | None = None) -> None:
         type=Path,
         default=DEFAULT_AGENTS_DIR,
         help="directory containing <agent-name>/config.yaml subdirectories",
+    )
+    parser.add_argument(
+        "--skills-dir",
+        type=Path,
+        default=DEFAULT_SKILLS_DIR,
+        help="directory containing <skill-name>/SKILL.md lazy-tier skills (§10)",
     )
     subparsers = parser.add_subparsers(dest="command", required=True)
     subparsers.add_parser("list", help="list available agents")
@@ -142,6 +153,7 @@ def main(argv: list[str] | None = None) -> None:
                     args.tools_module,
                     checkpointer=checkpointer,
                     thread_id=args.thread_id,
+                    skill_registry=SkillRegistry(args.skills_dir),
                 )
         except FileNotFoundError as exc:
             print(str(exc), file=sys.stderr)

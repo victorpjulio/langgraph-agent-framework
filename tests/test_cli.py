@@ -83,7 +83,9 @@ def test_main_list_reports_when_no_agents_found(tmp_path: Path, capsys):
 def test_main_run_delegates_to_run_agent(agents_dir: Path, monkeypatch, capsys):
     calls = {}
 
-    def fake_run_agent(name, prompt, agents_dir_arg, tools_module, *, checkpointer, thread_id):
+    def fake_run_agent(
+        name, prompt, agents_dir_arg, tools_module, *, checkpointer, thread_id, skill_registry
+    ):
         calls["args"] = (name, prompt, agents_dir_arg, tools_module)
         calls["checkpointer"] = checkpointer
         calls["thread_id"] = thread_id
