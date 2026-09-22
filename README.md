@@ -603,4 +603,58 @@ is always echoed back, even one the caller never supplied, specifically so there
 something to resume with — and a second `POST /chat` with `{"resume": {...},
 "thread_id": ...}` completes the run.
 
+## The `ops-triage` example — every piece, together
+
+`examples/ops-triage/` is the capstone: a wide local tool set (six stubbed tools —
+Splunk, TigerGraph, k8s, Kafka, PagerDuty, GitHub — plus a real `find_root_cause`
+correlation algorithm), two skills, a self-indexing guidebook, and two remote agents
+called over A2A for memory and RAG. Three agents, two `serve` processes:
+
+```bash
+uv run python -m framework --agents-dir examples/ops-triage/providers serve --port 8100
+# once that's up, in a second terminal:
+uv run python -m framework --agents-dir examples/ops-triage/consumer serve --port 8103
+```
+
+```mermaid
+flowchart TB
+    subgraph Providers ["providers (port 8100)"]
+        Memory["memory-agent<br/>a2a_skills: remember, recall"]
+        Rag["rag-agent<br/>a2a_skills: retrieve"]
+    end
+    subgraph Consumer ["consumer (port 8103)"]
+        Triage["ops-triage<br/>stub tools + find_root_cause_tool<br/>+ guidebook + skills"]
+    end
+    Triage -->|"memory_recall / memory_write"| Memory
+    Triage -->|"knowledge_base"| Rag
+```
+
+`find_root_cause` is this project's own designed interpretation of an informal
+correlation description (not a literal port) — given a set of currently-alerting
+entities and a dependency graph, it finds the *leaves* of the active-entity-induced
+subgraph (entities with no active dependency of their own) as root-cause candidates,
+ranks them by how many other active entities depend on them, and labels the result
+`single_alert` / `common_dependency` / `deepest_downstream` / `ambiguous`. Pure,
+LLM-free logic — `tests/test_find_root_cause.py` covers all four labels plus
+depth-limiting and tie-breaking.
+
+Three real, honest deviations from `PROJECT.md`'s original design sketch, each because
+the sketch described something this milestone doesn't build: the guidebook's
+below-threshold fallback is a *local* retriever, not the remote `knowledge_base` A2A
+tool (`framework/guidebook.py` doesn't support routing to a remote skill yet);
+`local_guidebook` isn't listed under `skills:` (the built guidebook mechanism isn't
+routed through the lazy skill tier); and every provider/model uses `ollama`/`qwen3.8`
+and an `in_memory` knowledge base, not `anthropic`/`pgvector`, so this runs with zero
+credentials.
+
+Verified via the real, committed config files (not synthetic fixtures) in
+`tests/test_ops_triage_example.py`: `ops-triage`'s three A2A tools resolve their real
+schemas against a real providers app, and a fact written through `memory_write` in one
+run is correctly recalled through `memory_recall` in a second, fully independent run —
+found and fixed a real bug along the way (`guidebooks[].path` wasn't resolved relative
+to the config file's own directory, only absolute paths had ever been tested against
+it). A `docker-compose.yml` at repo root extends the `a2a-demo` orchestration pattern
+to all three agents — ⚠️ unverified, no Docker in the environment that wrote this.
+
+
 

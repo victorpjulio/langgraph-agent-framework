@@ -562,5 +562,35 @@ avoids that, at the cost of both containers now sharing one port space (document
 the compose file: both ports are published on `memory-provider`, since `a2a-consumer`
 has no network stack of its own to publish from).
 
+## `guidebooks[].path` needed the same relative-path resolution `workers[].config` already gets — found live, by a real example, not by inspection
+
+`config_schema.py`'s `_load_merged_raw` resolves `extends` and `workers[].config`
+relative to the *loading file's* directory, but `guidebooks[].path` was never added to
+that same treatment when `framework/guidebook.py` was built — every test up to that
+point used an absolute (`tmp_path`-based) path, so a path relative to the config file's
+own directory (`guidebooks/ops-triage.md`, exactly what a real config would naturally
+write) silently resolved relative to whatever the *process's* cwd happened to be
+instead, raising `FileNotFoundError` the instant the config was loaded from anywhere
+else. If you add a new config field that names a file path, check whether it needs
+this same directory-relative resolution before shipping it — "no test caught it" often
+just means every test so far used an absolute path by construction, not that the
+feature is actually path-independent.
+
+## A guidebook's self-indexing forces a real embedding call immediately at graph-compile time — `knowledge_base.py`'s own construction doesn't
+
+`framework/knowledge_base.py`'s `build_vector_store` only *constructs* an embeddings
+client lazily — no real embedding API call happens until something actually calls
+`.add_texts()`/`.embed_query()`, so an agent with `knowledge_bases:` compiles fine even
+with no real embedding model reachable. `framework/guidebook.py`'s `_ensure_indexed`
+is different: if the store comes back empty, it calls `store.add_texts(sections)`
+*immediately*, during compilation — a real embedding call, not deferred. Confirmed by
+hand building `examples/ops-triage`'s real config: it compiled fine with no pulled
+embedding model right up until it had a `guidebooks:` entry, then failed at compile
+time with a real Ollama error. Any test exercising a real (not `models=`-overridden)
+compile of a `guidebooks:`-using config needs `framework.knowledge_base.init_embeddings`
+faked the same way `test_knowledge_base.py`/`test_guidebook.py` already do — a
+`knowledge_bases:`-only config doesn't need this until something actually retrieves.
+
+
 
 

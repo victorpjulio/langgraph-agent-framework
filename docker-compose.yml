@@ -41,3 +41,28 @@ services:
     depends_on:
       memory-provider:
         condition: service_healthy
+
+  # examples/ops-triage/ — the capstone example, same ordering constraint,
+  # same fix, a second independent pair of containers (isolated from the
+  # a2a-demo pair above; each pair shares a network namespace only within
+  # itself). ops-triage's own config hardcodes http://127.0.0.1:8100 for
+  # both memory-agent and rag-agent, since providers hosts both.
+  ops-triage-providers:
+    build: .
+    command: ["serve", "--agents-dir", "examples/ops-triage/providers", "--port", "8100", "--host", "0.0.0.0"]
+    ports:
+      - "8100:8100"
+      - "8103:8103"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8100/agents')"]
+      interval: 2s
+      timeout: 2s
+      retries: 15
+
+  ops-triage-consumer:
+    build: .
+    command: ["serve", "--agents-dir", "examples/ops-triage/consumer", "--port", "8103", "--host", "0.0.0.0"]
+    network_mode: "service:ops-triage-providers"
+    depends_on:
+      ops-triage-providers:
+        condition: service_healthy

@@ -1,0 +1,20 @@
+name: rag-agent
+model:
+  provider: ollama    # entirely local, no credential needed
+  model: qwen3.8
+graph: single          # built-in ReAct topology (§2)
+knowledge_bases:        # §13, generalizes §10's guidebook retriever
+  - name: retrieve        # named to match a2a_skills below directly — the
+                           # exposed skill name is this tool's own real name
+    backend: in_memory     # only backend framework/knowledge_base.py builds;
+                            # PROJECT.md's original sketch named pgvector,
+                            # not built — see PROJECT.md's Decisions section
+    embedding:
+      provider: ollama       # needs `ollama pull nomic-embed-text` (or any
+      model: nomic-embed-text # real embedding model) to actually run live —
+                               # not pulled by default, same as any real
+                               # knowledge_bases: user needs to
+    persist_path: /tmp/ops_kb.json
+    top_k: 4
+a2a_skills:
+  - retrieve

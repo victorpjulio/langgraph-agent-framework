@@ -1005,7 +1005,7 @@ this, not settled by this sketch.
 | v0.2 ✅ | Multi-provider model layer, tool registry (MCP + native tools), fallback models — all seven providers (§4), real `.with_fallbacks()` chaining, and MCP over stdio + streamable-http + SSE (§3) done, **including a live HTTP round trip** (a real server started outside this sandbox, then a real tool discovery + invocation through `ToolRegistry` and a full compiled graph) — v0.2's last loose end is closed. |
 | v0.3 ✅ | ~~Supervisor/subgraph composition (multi-agent)~~ ✅ (§2 — verified live: a real two-worker supervisor, real local models, no mocking, correctly routes a math question to one worker and a geography question to the other, both producing correct final answers), ~~checkpointer persistence~~ ✅ (§5, SQLite), ~~dynamic model routing~~ ✅ (§14, `framework/model_router.py` + `ReliabilityTracker` — verified live: the same real config routes a "debug" prompt to Anthropic and a "summarize" prompt to a local ollama model, with no ANTHROPIC_API_KEY set, failing only on the candidate that genuinely needed it) |
 | v0.4 ✅ | Corpus: ~~guidebooks + retriever-node fallback~~ ✅ (`framework/guidebook.py` — self-indexing reader + fallback retriever tool pair, interim always-on shape ahead of the lazy skill tier), ~~`SkillRegistry`/`load_skill` lazy tool~~ ✅ (`framework/skill_registry.py` — verified live against a real local model, which genuinely called `load_skill` and followed the loaded skill's structure), ~~inlined skill tiers~~ ✅ (`framework/inlined_skills.py` — agent-local + repo-root-common, verified live against `research-lookup`'s `citation_style` skill, dormant since v0.1, and precedence-tested against the lazy tier through a real compiled graph; `tools/<tool>/` per-tool tier deliberately not built — no shared named-tool-directory concept exists to hang it off); Memory & RAG (§13): ~~`knowledge_bases:` retriever tool~~ ✅ (`in_memory` backend, real disk persistence, verified through both direct tool invocation and a full compiled graph with `ToolNode` dispatch), ~~opt-in long-term memory via LangGraph `Store`~~ ✅ (`framework/memory.py` — verified live, twice, against a real local model recalling a fact across two independent `compile_agent_graph()` calls sharing one `Store`, no checkpointer involved) |
-| v0.5 (in progress) | ~~`serve` + streaming API~~ ✅ (`framework/server.py` — chat + `tokens`/`steps` streaming, pluggable auth, every agent compiled once at startup sharing one `Store`/checkpointer; verified live against a real running `uvicorn` process — chat, real token streaming, and two independent requests round-tripping a remembered fact with no thread shared, after finding and fixing a real bug: missing `thread_id` + an always-attached checkpointer raised on every request until `_invoke_config` was fixed to always supply one), ~~human-in-the-loop approval gates~~ ✅ (`framework/approval.py` — `requires_approval: [...]` wraps a named tool with `interrupt()`; verified live twice against a real local model, both approved and denied, plus a real HTTP pause/resume round trip that also surfaced and fixed a real gap — `ChatResponse` didn't echo back the `thread_id` a caller needs to resume with), ~~A2A client~~ ✅ (`type: a2a` tool binding, `tool_registry.py` — real schema discovery + a real synchronous `httpx` call; found and fixed a real bug along the way where a bare-`**kwargs` tool schema silently dropped every argument) + ~~server-side skill exposure~~ ✅ (`a2a_skills: [...]`, `server.py` — a real HTTP round trip verified both with `TestClient` and, sketched via a new `docker-compose.yml`, two real `serve` processes) — the full `ops-triage` complex example (Decision 4) is still open, though its two building blocks (A2A + `serve`) are both done |
+| v0.5 ✅ | ~~`serve` + streaming API~~ ✅ (`framework/server.py` — chat + `tokens`/`steps` streaming, pluggable auth, every agent compiled once at startup sharing one `Store`/checkpointer; verified live against a real running `uvicorn` process — chat, real token streaming, and two independent requests round-tripping a remembered fact with no thread shared, after finding and fixing a real bug: missing `thread_id` + an always-attached checkpointer raised on every request until `_invoke_config` was fixed to always supply one), ~~human-in-the-loop approval gates~~ ✅ (`framework/approval.py` — `requires_approval: [...]` wraps a named tool with `interrupt()`; verified live twice against a real local model, both approved and denied, plus a real HTTP pause/resume round trip that also surfaced and fixed a real gap — `ChatResponse` didn't echo back the `thread_id` a caller needs to resume with), ~~A2A client~~ ✅ (`type: a2a` tool binding, `tool_registry.py` — real schema discovery + a real synchronous `httpx` call; found and fixed a real bug along the way where a bare-`**kwargs` tool schema silently dropped every argument) + ~~server-side skill exposure~~ ✅ (`a2a_skills: [...]`, `server.py` — a real HTTP round trip verified both with `TestClient` and, sketched via a new `docker-compose.yml`, two real `serve` processes), ~~`ops-triage` complex example~~ ✅ (Decision 4 — `examples/ops-triage/`, three agents across two `serve` processes; found and fixed one more real bug, `guidebooks[].path` never getting the same relative-path resolution `workers[].config` already had; verified via the real committed configs, not synthetic fixtures — schema resolution and a full remember/recall round trip both through real A2A calls) |
 | v0.6 | Auth plugin interface, LangSmith/OTel observability, docs + example agents; resource authorization (§15) — identity-in-config + pluggable `Authorizer` + `authorize` node, paired here with the auth plugin work since both are about who's allowed to do what, though §15's A2A-identity-propagation sub-piece needs v0.5's A2A client to exist first |
 
 ## Decisions
@@ -1246,39 +1246,50 @@ surfaced by testing against an actual model, not a fake one, and fixed with a re
 code change, not just documented as a known limitation — except this one needed
 isolating the exact message shape that broke it before the fix was even findable.
 
-### Example: `ops-triage` — the complex, `businessconnect`-shaped example (Decision 4)
+### Example: `ops-triage` — the complex, `businessconnect`-shaped example (Decision 4) — **built, in `examples/ops-triage/`**
 
-Three agents, each `serve`d standalone (§7/§8). The two satellites are deliberately
-minimal — one capability each, exposed as an A2A skill:
+Three agents. Real directory layout, not the flat sketch below — `memory-agent` and
+`rag-agent` (the two A2A providers) live under `examples/ops-triage/providers/`,
+`ops-triage` (the consumer) under `examples/ops-triage/consumer/`, in **separate**
+`--agents-dir` trees deliberately: `ops-triage`'s A2A tools fetch their real schemas
+over HTTP *at compile time* (§3), which needs the providers' server already listening
+— two agents that call each other can never share one `serve` process. `docker-
+compose.yml` at repo root orchestrates the same two-service ordering already built for
+the simpler `a2a-demo` example, extended with a third service; ⚠️ unverified, no
+Docker in the environment that wrote this, same caveat as everywhere else it's used.
 
 ```yaml
-# examples/agents/memory-agent/config.yaml
+# examples/ops-triage/providers/memory-agent/config.yaml — built
 name: memory-agent
-model: {provider: anthropic, model: claude-haiku-4-5-20251001}
-graph: single
-memory: true                 # §13 — Store-backed remember/recall, own PostgresStore
+model: {provider: ollama, model: qwen3.8}   # real, key-free — not anthropic (the
+graph: single                                # original sketch), so this runs live
+memory: true                                  # §13 — Store-backed remember/recall
 a2a_skills: [remember, recall]
-port: 8101
+# port: 8101 named in the original sketch for standalone serving
+# (serve <agent> --port N) — not built; reached via whatever port
+# hosts examples/ops-triage/providers instead.
 ```
 
 ```yaml
-# examples/agents/rag-agent/config.yaml
+# examples/ops-triage/providers/rag-agent/config.yaml — built
 name: rag-agent
-model: {provider: anthropic, model: claude-haiku-4-5-20251001}
+model: {provider: ollama, model: qwen3.8}
 graph: single
-knowledge_bases:              # §13, generalizes §10's guidebook retriever
-  - name: ops_kb
-    backend: pgvector
+knowledge_bases:
+  - name: retrieve       # named to match a2a_skills directly below — the exposed
+    backend: in_memory     # skill name is this tool's own real name, not a second
+    embedding: {provider: ollama, model: nomic-embed-text}   # indirection layer
+    persist_path: /tmp/ops_kb.json
+    top_k: 4
 a2a_skills: [retrieve]
-port: 8102
 ```
 
 ```yaml
-# examples/agents/ops-triage/config.yaml
+# examples/ops-triage/consumer/ops-triage/config.yaml — built
 name: ops-triage
 model: {provider: anthropic, model: claude-sonnet-4-6}
-fallback_model: {provider: openai, model: gpt-4o-mini}
-graph: single
+fallback_model: {provider: ollama, model: qwen3.8}   # real, key-free — not openai
+graph: single                                          # (the original sketch)
 tools:
   - splunk_search
   - tigergraph_query
@@ -1286,16 +1297,59 @@ tools:
   - kafka_lag
   - pagerduty_incidents
   - github_lookup
-  - find_root_cause          # examples/agents/ops-triage/tools.py — see below
-  - {type: a2a, name: memory_recall, url: http://localhost:8101, skill: recall}
-  - {type: a2a, name: memory_write, url: http://localhost:8101, skill: remember}
-  - {type: a2a, name: knowledge_base, url: http://localhost:8102, skill: retrieve}
+  - find_root_cause_tool     # examples/ops-triage/consumer/ops-triage/tools.py
+  - {type: a2a, name: memory_recall, url: http://127.0.0.1:8100/agents/memory-agent, skill: recall}
+  - {type: a2a, name: memory_write, url: http://127.0.0.1:8100/agents/memory-agent, skill: remember}
+  - {type: a2a, name: knowledge_base, url: http://127.0.0.1:8100/agents/rag-agent, skill: retrieve}
 skills:
-  agent: [local_guidebook, execution_planning, audit_trail]
+  agent: [execution_planning, audit_trail]   # local_guidebook dropped — see below
 guidebooks:
-  - ops-triage.md   # ### Case: sections; below-threshold fallback calls the
-                     # knowledge_base A2A tool above, not a local retriever node
+  - path: guidebooks/ops-triage.md
+    retriever: {name: ops_triage_guidebook, backend: in_memory, embedding: {...}}
 ```
+
+**Three real, honest deviations from the original sketch, each because the sketch
+described a capability this milestone doesn't build:**
+
+1. **`local_guidebook` dropped from `skills.agent`.** The original design routed the
+   guidebook reader through the *lazy skill tier* (§10). `framework/guidebook.py`'s
+   actual, built mechanism is its own always-on tool pair, not wired through
+   `SkillRegistry`/`load_skill` at all — listing `local_guidebook` there would name a
+   skill that doesn't exist and (per §6's loud-validation precedent, not applied here
+   since this isn't `requires_approval`) just silently resolve to nothing. `guidebooks:`
+   already wires the real mechanism directly; nothing needs restating in `skills:`.
+2. **The guidebook's below-threshold fallback is a *local* retriever, not the remote
+   `knowledge_base` A2A tool.** The sketch's own comment said the opposite — deliberate
+   in the design, `framework/guidebook.py` doesn't support routing its fallback to a
+   remote skill instead of a local `KnowledgeBaseConfig` today. A real, documented gap
+   (this file's own §10 already flagged it while §10 was being built), not faked here.
+3. **`backend: pgvector`, `provider: anthropic` for the satellites, and `fallback_model:
+   openai` are all swapped for what's actually buildable/runnable with no credentials**
+   — `in_memory` (the only real `knowledge_base.py` backend) and `ollama`/`qwen3.8`
+   throughout, same "real, key-free fallback" convention every other example in this
+   repo already uses.
+
+⚠️ **A real, previously-invisible bug this example found: `guidebooks[].path` was never
+given the same relative-path resolution `workers[].config` already gets in
+`config_schema.py`'s `_load_merged_raw`.** Every prior guidebook test used an absolute
+path (`tmp_path`-based), so a path relative to the config file's own directory —
+exactly what a real config would naturally write — silently resolved relative to
+whatever the *process's* cwd happened to be instead, raising `FileNotFoundError` the
+moment this config was loaded from anywhere else. Fixed by resolving `guidebooks[].path`
+the same way `workers[].config` already is.
+
+**Verified two ways.** `tests/test_ops_triage_example.py` builds the real, committed
+providers + consumer apps (not synthetic fixtures) and, with `httpx.Client` swapped for
+one dispatching into the providers' own `TestClient` instead of a real socket, confirms
+`ops-triage`'s three A2A tools resolve their real schemas, and that a `remember` call
+through `memory_write` in one run is correctly recalled through `memory_recall` in a
+second, completely independent run — the real memory-agent passthrough, exercised
+through the real config files. `find_root_cause` itself (`tests/test_find_root_cause.py`,
+7 tests) is pure, LLM-free logic covering all four labels plus depth-limiting and
+tie-breaking — this project's own designed interpretation of the informal correlation
+description above (leaves of the active-entity-induced subgraph, ranked by fan-in), not
+a literal port, since the English spec underdetermines exact tie-breaking/labeling
+rules on its own.
 
 **`find_root_cause` — a domain-agnostic correlation algorithm, not a ported
 subsystem.** Informed by a real Apple-internal alert-correlation pipeline (Kafka
@@ -1320,10 +1374,9 @@ inside an example, not as a new numbered section: the framework's tool registry
 
 `ops-triage` exercises nearly every open component at once: multi-provider fallback
 (§4), a wide local tool set mirroring `businessconnect`'s shape (§3), the guidebook +
-RAG fallback (§10/§13) — routed through a **remote** agent instead of a local
-retriever — and the A2A client/server pair (§3/§8) end-to-end via `memory-agent` and
-`rag-agent`. This should land once §7/§8 (serving) and §13 (Memory & RAG) both exist —
-realistically alongside or just after v0.5.
+RAG fallback (§10/§13) — routed through a local retriever, not a remote agent, per the
+real deviation noted above — and the A2A client/server pair (§3/§8) end-to-end via
+`memory-agent` and `rag-agent`.
 
 ## Open questions
 

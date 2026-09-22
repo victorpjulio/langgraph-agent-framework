@@ -220,6 +220,15 @@ def _load_merged_raw(path: Path) -> dict[str, Any]:
         # relative path is relative to.
         for worker in raw["workers"]:
             worker["config"] = str((path.parent / worker["config"]).resolve())
+    if raw.get("guidebooks"):
+        # Same reasoning, same bug class as workers[].config above — found
+        # live, not by inspection: examples/ops-triage's real config used a
+        # path relative to its own directory (guidebooks/ops-triage.md) and
+        # guidebook.py read it relative to cwd instead, raising
+        # FileNotFoundError the moment anything ran this config from
+        # somewhere other than that exact directory.
+        for guidebook in raw["guidebooks"]:
+            guidebook["path"] = str((path.parent / guidebook["path"]).resolve())
     return raw
 
 
