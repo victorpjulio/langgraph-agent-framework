@@ -3,6 +3,7 @@ import json
 from fastapi.testclient import TestClient
 from langchain_core.language_models.fake_chat_models import GenericFakeChatModel
 from langchain_core.messages import AIMessage
+from langgraph.checkpoint.memory import InMemorySaver
 
 from framework.server import ApiKeyAuth, NoAuth, build_app
 
@@ -10,6 +11,12 @@ FIXTURES_AGENTS_DIR = __import__("pathlib").Path(__file__).parent / "fixtures" /
 
 
 def _app(models=None, **kwargs):
+    """Defaults to a real InMemorySaver, matching cli.py's serve — every
+    served agent always has a checkpointer attached (real.py: `checkpointer
+    or InMemorySaver()`). A prior version of this helper defaulted to no
+    checkpointer at all, which let a real bug (below) pass every test here
+    while being broken in the one path that matters."""
+    kwargs.setdefault("checkpointer", InMemorySaver())
     return build_app(FIXTURES_AGENTS_DIR, skills_dir=FIXTURES_AGENTS_DIR / "skills", models=models, **kwargs)
 
 
@@ -32,6 +39,27 @@ def test_chat_returns_the_fake_models_response():
 
     assert response.status_code == 200
     assert response.json() == {"response": "hello from the agent"}
+
+
+def test_chat_with_no_thread_id_still_works_when_a_checkpointer_is_attached():
+    """Regression guard for a real, live-caught bug (PROJECT.md §8): every
+    served agent always has a checkpointer attached, but a request is free
+    to omit thread_id (it only matters if the caller wants to continue a
+    conversation). The old _invoke_config passed config=None when thread_id
+    was omitted — LangGraph raises ValueError("Checkpointer requires one or
+    more of the following 'configurable' keys: thread_id, ...") the moment
+    a graph with a checkpointer is invoked with no thread_id at all. 500 on
+    every single no-thread_id request in real, live testing against a real
+    running uvicorn process — not caught by any test until this one,
+    because every other test's app had no checkpointer attached at all."""
+    fake_model = GenericFakeChatModel(messages=iter([AIMessage(content="hello")]))
+    app = _app(models={"echo-agent": fake_model})
+    client = TestClient(app)
+
+    response = client.post("/agents/echo-agent/chat", json={"prompt": "hi"})
+
+    assert response.status_code == 200
+    assert response.json() == {"response": "hello"}
 
 
 def test_chat_against_unknown_agent_returns_404():

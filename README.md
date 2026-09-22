@@ -496,10 +496,17 @@ Auth is pluggable: `--auth none` (default) or `--auth api-key --auth-token <toke
 `OIDC`, the third strategy `PROJECT.md` §8 names, isn't built — selecting it isn't even
 possible, `--auth` only accepts `none`/`api-key`.
 
-⚠️ Verified via `TestClient` (real routing, real auth, real SSE wire format, real
-shared state — all through Starlette's in-process ASGI transport), not via a real
-`uvicorn` process — this sandbox denies binding a listening socket, same restriction
-already noted for the container section above. Run the `serve` command above yourself
-to exercise the real socket path.
+Verified live against a real running `uvicorn` process — a plain chat request, real
+token-by-token streaming, and two fully independent requests to a `memory: true` agent
+with no `thread_id` shared between them, the second correctly recalling a fact the
+first remembered:
+
+```bash
+curl -s -X POST localhost:8000/agents/memory-demo/chat \
+  -d '{"prompt": "Please remember that my favorite color is teal."}'
+curl -s -X POST localhost:8000/agents/memory-demo/chat \
+  -d '{"prompt": "What is my favorite color?"}'
+# -> "Your favorite color is teal!" — a genuinely separate request, no shared thread
+```
 
 

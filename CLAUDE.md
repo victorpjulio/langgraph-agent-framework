@@ -427,9 +427,36 @@ documented for `tests/fixtures/mcp_http_echo_server.py`, now hit by the CLI's ow
 (`tests/test_server.py`) works around this correctly already — it uses
 `fastapi.testclient.TestClient`, which drives the real `FastAPI` app through Starlette's
 in-process ASGI transport (real routing, real `Depends`-based auth, real SSE wire
-format) without ever binding a real OS socket. That covers everything except the actual
-`uvicorn` bind/accept loop itself, which needs a real terminal outside this sandbox to
-verify — same "user starts it, I verify against it" pattern as the MCP HTTP live test.
+format) without ever binding a real OS socket. Same "user starts it, I verify against
+it" pattern as the MCP HTTP live test — and once the user did, live verification found
+a real bug `TestClient` alone had missed (below).
 
+## A checkpointer being attached at all changes `.invoke()`'s config requirements — `config=None` stops being valid
 
+Confirmed live, the hard way: `framework/server.py` always attaches a checkpointer to
+every served agent (§8's whole design — one shared checkpointer across requests), but
+`_invoke_config()` returned `None` whenever a request omitted `thread_id`. The instant a
+graph has *any* checkpointer, LangGraph requires `configurable.thread_id` (or
+`checkpoint_ns`/`checkpoint_id`) on every `.invoke()`/`.astream()` call —
+`config=None` raises `ValueError: Checkpointer requires one or more of the following
+'configurable' keys: thread_id, checkpoint_ns, checkpoint_id`, a 500 on every single
+no-`thread_id` request. `cli.py`'s `run` never hit this because it only attaches a
+checkpointer when `--checkpoint-db`+`--thread-id` are given *together* (paired
+validation) — a checkpointer without a thread_id was never a reachable state there.
+`serve` broke that invariant on purpose (checkpointer always on, `thread_id` always
+optional), and the fix is symmetric: `_invoke_config` now always supplies one, minting a
+fresh `uuid.uuid4()` when the caller doesn't care about continuing a conversation. If a
+future feature attaches a checkpointer unconditionally, check whether `thread_id` stays
+optional too — the two have to move together, or exactly this bug repeats.
+
+## A test suite that doesn't mirror a real caller's actual defaults can pass 100% while the real path is broken — confirmed here, not hypothetical
+
+Every `test_server.py` test built its app via a `checkpointer=None` default (matching
+`build_app()`'s own signature default, but *not* matching `cli.py`'s real `serve`, which
+always passes `checkpointer or InMemorySaver()`). So the checkpointer-requires-thread_id
+bug above was invisible to the entire test suite — 111 passing tests, real bug in
+production. Fixed the test helper's default to match production (`InMemorySaver()`, not
+`None`), not just added one regression test — a default that quietly diverges from the
+one real caller's actual behavior is the kind of gap that swallows a whole class of bugs
+silently, not just this one instance of it.
 

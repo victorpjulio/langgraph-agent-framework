@@ -40,6 +40,7 @@ immediately and clearly rather than deep inside request handling.
 from __future__ import annotations
 
 import json
+import uuid
 from pathlib import Path
 from typing import Literal, Protocol
 
@@ -89,8 +90,18 @@ class StreamRequest(BaseModel):
     mode: Literal["tokens", "steps"] = "tokens"
 
 
-def _invoke_config(thread_id: str | None) -> dict | None:
-    return {"configurable": {"thread_id": thread_id}} if thread_id else None
+def _invoke_config(thread_id: str | None) -> dict:
+    """Confirmed by hand, a real bug this fixes: every agent here is always
+    compiled with a checkpointer (§8's whole point — one shared checkpointer
+    across requests). Once a graph has a checkpointer, LangGraph *requires*
+    `configurable.thread_id` on every `.invoke()`/`.astream()` call — passing
+    `config=None` (the old behavior here when a caller omitted `thread_id`)
+    raises `ValueError: Checkpointer requires one or more of the following
+    'configurable' keys: thread_id, ...`, a 500 on every request with no
+    `thread_id`. A caller who doesn't care about continuing a conversation
+    still needs *some* thread_id to satisfy the checkpointer — a fresh
+    random one per request, functionally a one-off, single-turn thread."""
+    return {"configurable": {"thread_id": thread_id or str(uuid.uuid4())}}
 
 
 def build_app(
