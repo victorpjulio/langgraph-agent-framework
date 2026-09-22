@@ -112,7 +112,7 @@ assuming any single-turn test of a local model's structured output generalizes t
 multi-turn use — it doesn't, and the two failure modes here required two different
 fixes, not one.
 
-### 3. Tool registry — **MCP built (stdio transport); `type: a2a` still open**
+### 3. Tool registry — **built**: MCP (stdio + streamable-http + SSE) and `type: a2a` both built
 Wraps both MCP servers (via `langchain-mcp-adapters`) and plain LangChain `@tool`
 functions under one registration surface, mirroring `tools/<name>/` from the original.
 Per-agent tool sets are named bindings in config, not code. `name` on an `mcp` binding
