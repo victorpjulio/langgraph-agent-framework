@@ -59,6 +59,7 @@ from framework.cli import discover_agents
 from framework.config_schema import load_agent_config
 from framework.graph_compiler import resolve_agent_tools
 from framework.skill_registry import SkillRegistry
+from framework.tool_access import McpPolicy
 
 
 class AuthStrategy(Protocol):
@@ -132,10 +133,12 @@ def build_app(
     checkpointer: BaseCheckpointSaver | None = None,
     memory_store: BaseStore | None = None,
     models: dict[str, object] | None = None,
+    mcp_policy: McpPolicy | None = None,
 ) -> FastAPI:
     """`models` is a test-injection seam, keyed by agent name (mirrors
     `compile_agent_graph`'s own `model=` — the real CLI path never passes
-    it, so `serve` always resolves real models)."""
+    it, so `serve` always resolves real models). `mcp_policy` (§16) is the
+    global curated-access policy, applied to every agent served here."""
     auth = auth or NoAuth()
     skill_registry = SkillRegistry(skills_dir)
     models = models or {}
@@ -152,7 +155,7 @@ def build_app(
     for name in discover_agents(agents_dir):
         agent_dir = agents_dir / name
         config = load_agent_config(agent_dir / "config.yaml")
-        tool_registry = build_tool_registry(agent_dir)
+        tool_registry = build_tool_registry(agent_dir, mcp_policy=mcp_policy)
         precomputed_tools = resolve_agent_tools(
             config,
             tool_registry,
@@ -177,6 +180,7 @@ def build_app(
             checkpointer=checkpointer,
             model=models.get(name),
             precomputed_tools=precomputed_tools,
+            mcp_policy=mcp_policy,
         )
 
     def _require_auth(authorization: str | None = Header(default=None)) -> None:

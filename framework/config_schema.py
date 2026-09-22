@@ -53,6 +53,13 @@ class ToolBinding(BaseModel):
     skill: str | None = None
     command: str | None = None
     args: list[str] = Field(default_factory=list)
+    # §16 curated access, binding ("skill") level — narrows an MCP server's own
+    # exposed tools to a subset, independent of any agent-level allow/deny.
+    # Only meaningful for type: mcp; ignored for a2a (a single named skill is
+    # already as narrow as a binding gets). Allow wins over deny, same rule as
+    # every other layer — see framework/tool_access.py.
+    allowed_tools: list[str] = Field(default_factory=list)
+    disallowed_tools: list[str] = Field(default_factory=list)
 
 
 ToolRef = Union[str, ToolBinding]
@@ -172,6 +179,14 @@ class AgentConfig(BaseModel):
     a2a_skills: list[str] = Field(default_factory=list)
     port: int | None = None
     requires_approval: list[str] = Field(default_factory=list)
+    # §16 curated access, agent level — applies across every resolved tool
+    # (native, MCP, knowledge_base, guidebook, memory, load_skill), not just
+    # config.tools entries, same scope as requires_approval above. Allow wins
+    # over deny; see framework/tool_access.py for the shared filter and how
+    # this composes with the binding-level fields on ToolBinding and the
+    # global, connection-identity-keyed policy file.
+    allowed_tools: list[str] = Field(default_factory=list)
+    disallowed_tools: list[str] = Field(default_factory=list)
 
     @model_validator(mode="after")
     def _check_model_selection(self) -> "AgentConfig":

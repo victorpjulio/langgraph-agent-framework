@@ -40,6 +40,7 @@ from framework.model_provider import resolve_agent_model, resolve_model, wrap_wi
 from framework.model_router import resolve_router_model
 from framework.reliability import ReliabilityTracker
 from framework.skill_registry import SkillRegistry, build_load_skill_tool, build_skill_listing
+from framework.tool_access import McpPolicy, apply_allow_deny
 from framework.tool_registry import ToolRegistry
 
 _SUPPORTED_GRAPHS = {"single", "supervisor"}
@@ -81,12 +82,18 @@ def compile_agent_graph(
     memory_store: BaseStore | None = None,
     agent_dir: Path | None = None,
     precomputed_tools: tuple[list[BaseTool], list[SystemMessage]] | None = None,
+    mcp_policy: McpPolicy | None = None,
 ) -> CompiledStateGraph:
     """`precomputed_tools` is a seam for a caller (`server.py`'s §3 A2A skill
     exposure) that already called `resolve_agent_tools()` itself and needs
     the *same* resolved tools inside the compiled graph too — without this,
     every MCP server/knowledge base/etc. this config names would resolve
-    twice, once for the caller's own use and once more inside compile."""
+    twice, once for the caller's own use and once more inside compile.
+    `mcp_policy` (§16) only matters for `graph: supervisor`: each worker
+    builds its *own* tool registry recursively via `load_and_compile_agent`,
+    so the global policy has to be threaded down explicitly to reach them —
+    `graph: single`'s tool_registry is already built (and already carries
+    the policy) by the caller before this function ever runs."""
     if config.graph not in _SUPPORTED_GRAPHS:
         raise NotImplementedError(
             f"graph={config.graph!r} is not wired up yet — only 'single' and "
@@ -102,6 +109,7 @@ def compile_agent_graph(
             reliability_tracker=reliability_tracker,
             skill_registry=skill_registry,
             memory_store=memory_store,
+            mcp_policy=mcp_policy,
         )
     return _compile_single_graph(
         config,
@@ -185,6 +193,18 @@ def resolve_agent_tools(
         ]
         inlined_message = build_inlined_skill_message(
             unresolved_names, agent_dir=agent_dir, skills_dir=skill_registry.skills_dir
+        )
+
+    # §16: agent-level curated access applies next, over every resolved tool
+    # so far (native, MCP, knowledge bases, guidebooks, memory, load_skill) —
+    # same "any resolved tool by name" scope as requires_approval below, and
+    # applied before it: a denied tool is unavailable outright, a materially
+    # different restriction from an allowed tool that needs per-call consent.
+    # No checkpointer requirement here, unlike requires_approval — nothing
+    # about a deny list depends on being able to pause and resume.
+    if config.disallowed_tools:
+        tools = apply_allow_deny(
+            tools, disallowed=config.disallowed_tools, allowed=config.allowed_tools
         )
 
     # §6: gates apply last, over every resolved tool (native, MCP, knowledge
@@ -362,6 +382,7 @@ def _compile_supervisor_graph(
     reliability_tracker: ReliabilityTracker | None,
     skill_registry: SkillRegistry | None = None,
     memory_store: BaseStore | None = None,
+    mcp_policy: McpPolicy | None = None,
 ) -> CompiledStateGraph:
     """Reconciled with Decision 2 (PROJECT.md §2): the idiomatic LangGraph
     supervisor pattern routes via `Command(goto=...)`, excluded from built-ins.
@@ -425,7 +446,10 @@ def _compile_supervisor_graph(
 
     for worker in config.workers:
         worker_graph = load_and_compile_agent(
-            Path(worker.config), skill_registry=skill_registry, memory_store=memory_store
+            Path(worker.config),
+            skill_registry=skill_registry,
+            memory_store=memory_store,
+            mcp_policy=mcp_policy,
         )
         builder.add_node(worker.name, worker_graph)
         builder.add_edge(worker.name, "supervisor")

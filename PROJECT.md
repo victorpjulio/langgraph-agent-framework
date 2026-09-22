@@ -990,6 +990,105 @@ fourth `ToolRef` shape — likely `ToolBinding` grows a `type: native` variant r
 its existing `name` field, but that's a real schema decision for whoever implements
 this, not settled by this sketch.
 
+### 16. Curated tool access — **built**: three static, config-time allow/deny layers
+
+Distinct from §15's `Authorizer` above — that's a *runtime*, per-call, identity-based
+decision ("does this end user have this role on this resource"); this is a *static*,
+compile-time decision about which tools an agent is even allowed to have bound at all,
+independent of who's talking to it. Prompted directly by reading
+`claude-agent-framework`'s real, hard-won pattern (`agent_factory.py`'s
+`MUTATING_K8S_TOOLS`/`_with_k8s_mutation_denies`, `AgentConfig.allowed_tools`/
+`disallowed_tools`, `input_guard.py`'s request-time lock) and asking what the
+equivalent should look like in a config-driven framework rather than a code-driven one.
+
+**Three layers, most-specific-wins, same "explicit allow beats deny" rule at every
+layer** (`framework/tool_access.py`'s `apply_allow_deny` — one shared function, not
+three separate implementations):
+
+1. **Global** — a YAML policy file (`framework/tool_access.py`'s `McpPolicy`), loaded
+   once via a new top-level CLI flag, `--mcp-policy-file`, and threaded through
+   `ToolRegistry`/`build_tool_registry`/`load_and_compile_agent`/`compile_agent_graph`
+   down to wherever an MCP binding actually resolves — including recursively into each
+   `graph: supervisor` worker, which builds its *own* tool registry, so the policy has
+   to be passed down explicitly rather than picked up implicitly the way a single
+   graph's already-built registry carries it. **Deliberately not a hardcoded Python
+   tuple the way `claude-agent-framework`'s `MUTATING_K8S_TOOLS` is** — this
+   framework's whole positioning is config-driven, not code (§1). **Deliberately keyed
+   on a binding's real connection identity — `command`+`args` for stdio, `url` for
+   HTTP — not on the config author's locally-chosen `name:`.** This is a genuine
+   improvement over the reference implementation, not just a style choice:
+   `claude-agent-framework`'s policy is keyed on a chosen alias, which is *why* it has
+   an alias-bypass problem at all (`K8S_TOOL_ALIASES`, two tool-agents fronting the
+   same real MCP server under different names, each getting its own
+   `mcp__<alias>__*` namespace — a deny on one doesn't cover the other, caught only by
+   a dedicated test guarding the alias list by hand). Keying on the real target instead
+   means two bindings pointing at the same server are *always* covered by the same
+   rule, with nothing to keep in sync.
+2. **Agent** (`AgentConfig.allowed_tools`/`disallowed_tools`) — a direct port of
+   `claude-agent-framework`'s own field names and precedence rule. Applies across
+   *every* resolved tool (native, MCP, knowledge base, guidebook, memory, load_skill),
+   same scope `requires_approval` (§6) already uses — filtered inside
+   `resolve_agent_tools()`, right before the approval-gate stage: a denied tool is
+   unavailable outright, a materially different restriction from an allowed tool that
+   needs per-call consent, so deny has to resolve first. Unlike `requires_approval`, an
+   unmatched name here is a silent no-op, not a raise — a deny for a name that doesn't
+   currently exist doesn't create a false sense of security the way a silently-
+   unenforced approval gate would (see `apply_approval_gates`'s own docstring for that
+   asymmetry).
+3. **Binding ("skill" level)** (`ToolBinding.allowed_tools`/`disallowed_tools`) — the
+   part of this design that needed a real decision rather than a direct port, since
+   `claude-agent-framework`'s own "skill" narrows a tool-agent's *documentation*/prompt
+   content, and this framework's MCP bindings have no equivalent per-tool skill-doc
+   layer to narrow. Resolved to: a single `type: mcp` entry in `tools:` gets its own
+   `allowed_tools`/`disallowed_tools`, narrower than the whole agent — the direct
+   structural analogue of "restrict a tool-agent to a subset of its own capabilities,"
+   just without a mediating skill-file layer. Combined with the global layer inside
+   `_resolve_mcp_binding` itself, since only there does the code still know which
+   specific binding produced a given tool list; agent-level filtering happens
+   separately, later, in `resolve_agent_tools()`, across the whole combined tool set.
+
+**Config shape:**
+```yaml
+tools:
+  - type: mcp
+    name: k8s
+    command: python3
+    args: [k8s_mcp_server.py]
+    disallowed_tools: [delete_pod, delete_deployment]  # binding ("skill") level
+allowed_tools: []       # agent level — empty means "no explicit override"
+disallowed_tools: []    # agent level
+```
+```yaml
+# mcp_policy.yaml — global, passed via --mcp-policy-file
+policies:
+  - match:
+      command: python3
+      args: [k8s_mcp_server.py]   # omit args to match this command with any args
+    disallowed_tools: [delete_pod, delete_deployment, exec_pod]
+  - match:
+      url: "https://internal-k8s-mcp.example.com/mcp"
+    disallowed_tools: [delete_pod, delete_deployment]
+```
+
+**Verified**: real unit tests against `framework/tool_access.py`'s filter and YAML
+loading, plus real MCP round trips through a genuine two-tool stdio server (`tests/
+fixtures/mcp_multi_tool_server.py`) proving binding-level deny, binding-level allow-
+overrides-deny, global deny matched by real connection identity (not by the binding's
+chosen name), a non-matching global rule leaving both tools intact, and binding-level
+allow overriding a global deny — the full three-layer precedence chain, not just each
+layer in isolation. Agent-level filtering verified through a real compiled graph via
+`resolve_agent_tools()` directly, mirroring the existing `requires_approval` tests'
+own shape.
+
+**Not built, deliberately out of scope for this pass:** no `groupids`-style identity/
+group-based agent gating (`claude-agent-framework`'s AC-group field) — this framework's
+only access control at the *agent* level today is `serve`'s single shared secret via
+`NoAuth`/`ApiKeyAuth` (§8), unrelated to which tools an agent has. No request-time
+override lock analogous to `input_guard.py` — moot today since `ChatRequest`/
+`StreamRequest` (§8) simply never expose a tool/permission field at all, so there's
+nothing for a caller to override in the first place; if a future request field ever
+lets a caller influence tool selection, this section is where that lock belongs.
+
 ## Engineering conventions
 
 - **Pin exact versions for `langgraph` and `langchain-core`** (`==`, not `>=`) rather

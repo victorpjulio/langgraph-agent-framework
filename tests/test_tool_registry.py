@@ -8,9 +8,11 @@ import pytest
 from langchain_core.tools import tool
 
 from framework.config_schema import ToolBinding
+from framework.tool_access import McpPolicy, McpPolicyMatch, McpPolicyRule
 from framework.tool_registry import ToolRegistry, _build_connection
 
 MCP_ECHO_SERVER = str(Path(__file__).parent / "fixtures" / "mcp_echo_server.py")
+MCP_MULTI_TOOL_SERVER = str(Path(__file__).parent / "fixtures" / "mcp_multi_tool_server.py")
 # The live HTTP server (started manually, outside this sandbox — see
 # test_mcp_binding_over_real_http_transport) listens on 8791. The "nothing is
 # listening" negative test below deliberately uses a different port so it
@@ -151,6 +153,104 @@ def test_mcp_binding_without_command_raises_value_error():
     binding = ToolBinding(type="mcp", name="broken")
     with pytest.raises(ValueError, match="command"):
         registry.resolve([binding])
+
+
+def test_mcp_binding_level_disallowed_tools_narrows_a_real_server():
+    """§16 "skill" level: a real, two-tool MCP server, narrowed to one tool
+    by the binding's own disallowed_tools — no global policy involved."""
+    registry = ToolRegistry()
+    binding = ToolBinding(
+        type="mcp",
+        name="multi-tool-server",
+        command=sys.executable,
+        args=[MCP_MULTI_TOOL_SERVER],
+        disallowed_tools=["delete_thing"],
+    )
+    resolved = registry.resolve([binding])
+
+    assert [t.name for t in resolved] == ["read_thing"]
+
+
+def test_mcp_binding_level_allowed_tools_overrides_disallowed():
+    registry = ToolRegistry()
+    binding = ToolBinding(
+        type="mcp",
+        name="multi-tool-server",
+        command=sys.executable,
+        args=[MCP_MULTI_TOOL_SERVER],
+        disallowed_tools=["delete_thing"],
+        allowed_tools=["delete_thing"],
+    )
+    resolved = registry.resolve([binding])
+
+    assert {t.name for t in resolved} == {"read_thing", "delete_thing"}
+
+
+def test_mcp_global_policy_denies_by_real_connection_identity():
+    """§16 global level: the policy is keyed on the binding's real command +
+    args, not on the locally-chosen `name:` — two bindings with different
+    names but the same real target both get the same policy applied, which
+    is the point (sidesteps claude-agent-framework's alias-bypass problem)."""
+    policy = McpPolicy(
+        policies=[
+            McpPolicyRule(
+                match=McpPolicyMatch(command=sys.executable, args=[MCP_MULTI_TOOL_SERVER]),
+                disallowed_tools=["delete_thing"],
+            )
+        ]
+    )
+    registry = ToolRegistry(mcp_policy=policy)
+    binding = ToolBinding(
+        type="mcp",
+        name="renamed-alias",  # deliberately different from any policy match field
+        command=sys.executable,
+        args=[MCP_MULTI_TOOL_SERVER],
+    )
+    resolved = registry.resolve([binding])
+
+    assert [t.name for t in resolved] == ["read_thing"]
+
+
+def test_mcp_global_policy_does_not_match_a_different_binding():
+    policy = McpPolicy(
+        policies=[
+            McpPolicyRule(
+                match=McpPolicyMatch(command=sys.executable, args=["some/other/server.py"]),
+                disallowed_tools=["delete_thing"],
+            )
+        ]
+    )
+    registry = ToolRegistry(mcp_policy=policy)
+    binding = ToolBinding(
+        type="mcp", name="multi-tool-server", command=sys.executable, args=[MCP_MULTI_TOOL_SERVER]
+    )
+    resolved = registry.resolve([binding])
+
+    assert {t.name for t in resolved} == {"read_thing", "delete_thing"}
+
+
+def test_mcp_binding_level_allow_overrides_global_deny():
+    """Explicit allow at the more specific (binding) layer overrides a global
+    deny — same "explicit allow wins" rule composing across layers."""
+    policy = McpPolicy(
+        policies=[
+            McpPolicyRule(
+                match=McpPolicyMatch(command=sys.executable, args=[MCP_MULTI_TOOL_SERVER]),
+                disallowed_tools=["delete_thing"],
+            )
+        ]
+    )
+    registry = ToolRegistry(mcp_policy=policy)
+    binding = ToolBinding(
+        type="mcp",
+        name="multi-tool-server",
+        command=sys.executable,
+        args=[MCP_MULTI_TOOL_SERVER],
+        allowed_tools=["delete_thing"],
+    )
+    resolved = registry.resolve([binding])
+
+    assert {t.name for t in resolved} == {"read_thing", "delete_thing"}
 
 
 def test_a2a_binding_calls_the_real_httpx_stack_via_a_mock_transport(monkeypatch):

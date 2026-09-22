@@ -19,6 +19,7 @@ from langchain_core.tools import BaseTool
 from langgraph.graph.state import CompiledStateGraph
 
 from framework.config_schema import load_agent_config
+from framework.tool_access import McpPolicy
 from framework.tool_registry import ToolRegistry
 
 
@@ -32,8 +33,10 @@ def load_colocated_tools(agent_dir: Path) -> list[BaseTool]:
     return getattr(module, "TOOLS", [])
 
 
-def build_tool_registry(agent_dir: Path, tools_module: str | None = None) -> ToolRegistry:
-    registry = ToolRegistry()
+def build_tool_registry(
+    agent_dir: Path, tools_module: str | None = None, *, mcp_policy: McpPolicy | None = None
+) -> ToolRegistry:
+    registry = ToolRegistry(mcp_policy=mcp_policy)
     if tools_module:
         module = importlib.import_module(tools_module)
         tools: list[BaseTool] = getattr(module, "TOOLS", [])
@@ -44,16 +47,21 @@ def build_tool_registry(agent_dir: Path, tools_module: str | None = None) -> Too
     return registry
 
 
-def load_and_compile_agent(config_path: Path, **compile_kwargs: Any) -> CompiledStateGraph:
+def load_and_compile_agent(
+    config_path: Path, *, mcp_policy: McpPolicy | None = None, **compile_kwargs: Any
+) -> CompiledStateGraph:
     """Loads `config_path`, builds its (colocated-tools-only — no
     `--tools-module` override at this level) tool registry, and compiles its
-    graph. `compile_kwargs` are forwarded to `compile_agent_graph` (e.g.
-    `checkpointer=`, `reliability_tracker=`)."""
+    graph. `mcp_policy` (§16) goes to `build_tool_registry`, not
+    `compile_agent_graph` — `compile_kwargs` are forwarded to
+    `compile_agent_graph` (e.g. `checkpointer=`, `reliability_tracker=`)."""
     from framework.graph_compiler import compile_agent_graph  # lazy: breaks the
     # graph_compiler <-> agent_loader cycle — the supervisor topology (§2) calls
     # this function to compile each worker, so graph_compiler.py can't import
     # this module at the top level without a circular import.
 
     config = load_agent_config(config_path)
-    registry = build_tool_registry(config_path.parent)
-    return compile_agent_graph(config, registry, agent_dir=config_path.parent, **compile_kwargs)
+    registry = build_tool_registry(config_path.parent, mcp_policy=mcp_policy)
+    return compile_agent_graph(
+        config, registry, agent_dir=config_path.parent, mcp_policy=mcp_policy, **compile_kwargs
+    )

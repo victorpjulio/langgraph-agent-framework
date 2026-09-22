@@ -219,6 +219,42 @@ uv run python -m framework --agents-dir examples/agents run mcp-demo "reverse: h
 `type: a2a` calls one named skill on another `serve`d agent — its own section below,
 since it needs both sides (server-exposed skills + the client binding) to make sense.
 
+### Curated tool access (`framework/tool_access.py`)
+
+Three static, config-time allow/deny layers, most-specific-wins, "explicit allow beats
+deny" at every layer:
+
+```yaml
+# an agent's config.yaml
+tools:
+  - type: mcp
+    name: k8s
+    command: python3
+    args: [k8s_mcp_server.py]
+    disallowed_tools: [delete_pod, delete_deployment]   # binding ("skill") level
+allowed_tools: []       # agent level
+disallowed_tools: []    # agent level
+```
+
+```yaml
+# mcp_policy.yaml — global, passed via --mcp-policy-file, keyed on the binding's
+# real connection identity (command+args or url), not its chosen `name:`
+policies:
+  - match:
+      command: python3
+      args: [k8s_mcp_server.py]
+    disallowed_tools: [delete_pod, delete_deployment, exec_pod]
+```
+
+```bash
+uv run python -m framework --mcp-policy-file mcp_policy.yaml --agents-dir examples/agents run k8s-agent "..."
+```
+
+Keying the global policy on the real command/url rather than a locally-chosen alias
+means two bindings pointing at the same real MCP server are always covered by the same
+rule — see PROJECT.md §16 for why this differs from `claude-agent-framework`'s own
+alias-keyed policy (and the alias-bypass problem that comes with it).
+
 ### A2A — calling another agent as a tool (`framework/tool_registry.py`, `framework/server.py`)
 
 `a2a_skills:` (server side) exposes named, already-resolved tools directly over

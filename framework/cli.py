@@ -54,6 +54,7 @@ from framework.agent_loader import build_tool_registry
 from framework.config_schema import load_agent_config
 from framework.graph_compiler import compile_agent_graph
 from framework.skill_registry import SkillRegistry
+from framework.tool_access import McpPolicy, load_mcp_policy
 
 DEFAULT_AGENTS_DIR = Path("agents")
 DEFAULT_SKILLS_DIR = Path("skills")
@@ -89,6 +90,7 @@ def run_agent(
     skill_registry: SkillRegistry | None = None,
     memory_store: BaseStore | None = None,
     resume: dict | None = None,
+    mcp_policy: McpPolicy | None = None,
 ) -> str:
     """`model` is a test-injection seam (mirrors compile_agent_graph's) — the
     real CLI path never passes it, so `run` always resolves a real model.
@@ -107,7 +109,7 @@ def run_agent(
         raise FileNotFoundError(f"no agent named {name!r} under {agents_dir}")
 
     config = load_agent_config(config_path)
-    registry = build_tool_registry(agent_dir, tools_module)
+    registry = build_tool_registry(agent_dir, tools_module, mcp_policy=mcp_policy)
     graph = compile_agent_graph(
         config,
         registry,
@@ -116,6 +118,7 @@ def run_agent(
         skill_registry=skill_registry,
         memory_store=memory_store,
         agent_dir=agent_dir,
+        mcp_policy=mcp_policy,
     )
 
     invoke_config = {"configurable": {"thread_id": thread_id}} if thread_id else None
@@ -158,6 +161,15 @@ def main(argv: list[str] | None = None) -> None:
         type=Path,
         default=DEFAULT_SKILLS_DIR,
         help="directory containing <skill-name>/SKILL.md lazy-tier skills (§10)",
+    )
+    parser.add_argument(
+        "--mcp-policy-file",
+        type=Path,
+        default=None,
+        help="§16: YAML file curating a global default-deny list per MCP server, "
+        "keyed on the server's real command+args or url — see framework/"
+        "tool_access.py. Omit for no global policy (agent/binding-level "
+        "allowed_tools/disallowed_tools in config.yaml still apply).",
     )
     subparsers = parser.add_subparsers(dest="command", required=True)
     subparsers.add_parser("list", help="list available agents")
@@ -227,6 +239,7 @@ def main(argv: list[str] | None = None) -> None:
             print("exactly one of prompt or --resume must be given", file=sys.stderr)
             raise SystemExit(1)
         resume = json.loads(args.resume) if args.resume else None
+        mcp_policy = load_mcp_policy(args.mcp_policy_file)
         try:
             with _checkpointer_context(args.checkpoint_db) as checkpointer:
                 output = run_agent(
@@ -241,6 +254,7 @@ def main(argv: list[str] | None = None) -> None:
                     # separate `run` calls, see this module's own docstring.
                     memory_store=InMemoryStore(),
                     resume=resume,
+                    mcp_policy=mcp_policy,
                 )
         except FileNotFoundError as exc:
             print(str(exc), file=sys.stderr)
@@ -268,5 +282,6 @@ def main(argv: list[str] | None = None) -> None:
                 auth=auth,
                 checkpointer=checkpointer or InMemorySaver(),
                 memory_store=InMemoryStore(),
+                mcp_policy=load_mcp_policy(args.mcp_policy_file),
             )
             uvicorn.run(app, host=args.host, port=args.port)

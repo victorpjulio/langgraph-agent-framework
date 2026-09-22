@@ -19,6 +19,7 @@ from langchain_mcp_adapters.client import MultiServerMCPClient
 from pydantic import BaseModel, create_model
 
 from framework.config_schema import ToolBinding, ToolRef
+from framework.tool_access import McpPolicy, apply_allow_deny, global_denies_for_binding
 
 _BINDING_MILESTONE: dict[str, str] = {}
 
@@ -74,7 +75,7 @@ def _build_connection(binding: ToolBinding) -> dict:
     )
 
 
-def _resolve_mcp_binding(binding: ToolBinding) -> list[BaseTool]:
+def _resolve_mcp_binding(binding: ToolBinding, mcp_policy: McpPolicy) -> list[BaseTool]:
     connection = _build_connection(binding)
 
     async def fetch() -> list[BaseTool]:
@@ -82,7 +83,15 @@ def _resolve_mcp_binding(binding: ToolBinding) -> list[BaseTool]:
         return await client.get_tools()
 
     tools = asyncio.run(fetch())
-    return [_bridge_to_sync(t) for t in tools]
+    tools = [_bridge_to_sync(t) for t in tools]
+
+    # §16 curated access: global (keyed on this binding's real connection
+    # identity, not its chosen name — see tool_access.py's module docstring)
+    # and binding ("skill") level combine into one deny set here, since only
+    # here does the code still know which specific binding produced these
+    # tools. Binding-level allowed_tools overrides either source.
+    disallowed = [*global_denies_for_binding(mcp_policy, binding), *binding.disallowed_tools]
+    return apply_allow_deny(tools, disallowed=disallowed, allowed=binding.allowed_tools)
 
 
 _JSON_SCHEMA_TYPES: dict[str, type] = {
@@ -168,8 +177,9 @@ def _resolve_a2a_binding(binding: ToolBinding) -> list[BaseTool]:
 class ToolRegistry:
     """Maps native tool names to bound LangChain tools."""
 
-    def __init__(self) -> None:
+    def __init__(self, mcp_policy: McpPolicy | None = None) -> None:
         self._native: dict[str, BaseTool] = {}
+        self._mcp_policy = mcp_policy or McpPolicy()
 
     def register(self, tool: BaseTool) -> None:
         self._native[tool.name] = tool
@@ -183,7 +193,7 @@ class ToolRegistry:
     def _resolve_one(self, ref: ToolRef) -> list[BaseTool]:
         if isinstance(ref, ToolBinding):
             if ref.type == "mcp":
-                return _resolve_mcp_binding(ref)
+                return _resolve_mcp_binding(ref, self._mcp_policy)
             if ref.type == "a2a":
                 return _resolve_a2a_binding(ref)
             raise NotImplementedError(

@@ -23,7 +23,7 @@ from framework.config_schema import (
     ToolBinding,
     load_agent_config,
 )
-from framework.graph_compiler import compile_agent_graph
+from framework.graph_compiler import compile_agent_graph, resolve_agent_tools
 from framework.knowledge_base import ingest_texts
 from framework.skill_registry import SkillRegistry
 from framework.tool_registry import ToolRegistry
@@ -565,6 +565,65 @@ def test_requires_approval_without_a_checkpointer_raises_at_compile_time():
 
     with pytest.raises(ValueError, match="checkpointer"):
         compile_agent_graph(config, registry, checkpointer=None)
+
+
+def test_agent_level_disallowed_tools_excludes_a_resolved_tool():
+    """§16 agent level: a name in disallowed_tools is dropped from the
+    compiled graph's own tool set entirely — not just gated, unavailable."""
+
+    @tool
+    def read_thing(name: str) -> str:
+        """Read a thing."""
+        return f"contents of {name}"
+
+    @tool
+    def delete_thing(name: str) -> str:
+        """Delete a thing."""
+        return f"deleted {name}"
+
+    registry = ToolRegistry()
+    registry.register(read_thing)
+    registry.register(delete_thing)
+    config = AgentConfig(
+        name="curated-agent",
+        model=ModelConfig(provider="anthropic", model="claude-sonnet-4-6"),
+        tools=["read_thing", "delete_thing"],
+        disallowed_tools=["delete_thing"],
+    )
+
+    tools, _ = resolve_agent_tools(config, registry, checkpointer=None)
+
+    assert [t.name for t in tools] == ["read_thing"]
+
+
+def test_agent_level_allowed_tools_overrides_disallowed():
+    """Explicit allow wins over deny — same precedence rule as every other
+    curated-access layer and as claude-agent-framework's own convention."""
+
+    @tool
+    def read_thing(name: str) -> str:
+        """Read a thing."""
+        return f"contents of {name}"
+
+    @tool
+    def delete_thing(name: str) -> str:
+        """Delete a thing."""
+        return f"deleted {name}"
+
+    registry = ToolRegistry()
+    registry.register(read_thing)
+    registry.register(delete_thing)
+    config = AgentConfig(
+        name="curated-agent-allow-override",
+        model=ModelConfig(provider="anthropic", model="claude-sonnet-4-6"),
+        tools=["read_thing", "delete_thing"],
+        disallowed_tools=["delete_thing"],
+        allowed_tools=["delete_thing"],
+    )
+
+    tools, _ = resolve_agent_tools(config, registry, checkpointer=None)
+
+    assert {t.name for t in tools} == {"read_thing", "delete_thing"}
 
 
 def test_model_router_picks_candidate_per_call_through_real_compiled_graph(monkeypatch):
