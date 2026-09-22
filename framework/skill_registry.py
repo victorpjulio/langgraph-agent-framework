@@ -48,11 +48,11 @@ class SkillRegistry:
     pattern (tools, knowledge bases, and guidebooks all do the same)."""
 
     def __init__(self, skills_dir: Path | str):
+        self.skills_dir = Path(skills_dir)
         self._skills: dict[str, SkillMeta] = {}
-        skills_dir = Path(skills_dir)
-        if not skills_dir.is_dir():
+        if not self.skills_dir.is_dir():
             return
-        for entry in sorted(skills_dir.iterdir()):
+        for entry in sorted(self.skills_dir.iterdir()):
             skill_md = entry / "SKILL.md"
             if skill_md.is_file():
                 meta = _parse_skill_md(skill_md)

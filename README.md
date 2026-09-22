@@ -382,8 +382,45 @@ Verified live: `uv run python -m framework --agents-dir examples/agents run skil
 "how should I plan learning a new programming language?"` — a real local model
 genuinely calls `load_skill("execution_planning")` before answering, confirmed by
 inspecting the actual message trace, not just the answer's shape. A name not found in
-the registry (e.g. an *inlined*-tier skill, a separate mechanism not built yet)
-silently resolves to nothing rather than erroring.
+this registry falls through to the inlined tiers below, not an error.
+
+### Skills — inlined tiers (`framework/inlined_skills.py`)
+
+A name in `skills.agent:` not found in the lazy registry above falls through to two
+inlined locations, first match wins — content gets concatenated straight into the
+system prompt, no tool call, no on-demand loading:
+
+```
+<agent_dir>/skills/*.md|.py    # agent-local — checked first
+<skills_dir>/*.md|.py           # repo-root common — the SAME directory the lazy tier
+                                 # scans for <name>/SKILL.md subdirectories; a flat
+                                 # file here is inlined, a subdirectory there is lazy
+```
+
+```mermaid
+flowchart TD
+    Name["a name in skills.agent"] --> Lazy{"in lazy<br/>SkillRegistry?"}
+    Lazy -->|yes| ToolCall["load_skill tool only<br/>(never also inlined)"]
+    Lazy -->|no| AgentLocal{"agent_dir/skills/<br/>has it?"}
+    AgentLocal -->|yes| Inline["concatenated into<br/>the system prompt"]
+    AgentLocal -->|no| Common{"skills_dir/<br/>has it?"}
+    Common -->|yes| Inline
+    Common -->|no| Nothing["silently unresolved"]
+```
+
+`.md` files use the same frontmatter shape as `SKILL.md` (`name` + `description`, then
+a body); `.py` files export module-level `NAME`/`BODY`. Verified live against a
+pre-existing example: `research-lookup`'s `citation_style` skill
+(`examples/agents/research-lookup/skills/citation_style.md`) had sat unused since v0.1
+— running it for real now shows the citation instruction reaching the model (confirmed
+by inspecting the actual message sent, not just the answer) and, once followed, the
+exact `(source: <url>)` format the skill prescribes shows up in the answer.
+
+The third location §10 names, `tools/<tool>/skills/*.md|.py` (per-tool), isn't wired
+up — this framework has no shared, named "tool" directory to hang it off (a native
+tool is either agent-colocated or an external MCP/A2A binding), so there's nothing to
+point that path at.
+
 
 ### Long-term memory (`framework/memory.py`)
 

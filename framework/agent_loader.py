@@ -56,4 +56,4 @@ def load_and_compile_agent(config_path: Path, **compile_kwargs: Any) -> Compiled
 
     config = load_agent_config(config_path)
     registry = build_tool_registry(config_path.parent)
-    return compile_agent_graph(config, registry, **compile_kwargs)
+    return compile_agent_graph(config, registry, agent_dir=config_path.parent, **compile_kwargs)

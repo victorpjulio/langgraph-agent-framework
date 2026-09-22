@@ -323,6 +323,90 @@ def test_skills_not_in_registry_resolve_to_no_system_prompt_and_no_load_skill_to
     assert result["messages"][-1].content == "hi"
 
 
+def test_agent_local_inlined_skill_is_string_inlined_into_the_system_prompt(tmp_path):
+    """§10 inlined tier: a real agent-local skills/citation_style.md file,
+    resolved and concatenated into a real SystemMessage — no tool call
+    involved at all, unlike the lazy tier."""
+    agent_dir = tmp_path / "my-agent"
+    (agent_dir / "skills").mkdir(parents=True)
+    (agent_dir / "skills" / "citation_style.md").write_text(
+        "---\nname: citation_style\ndescription: how to cite\n---\n\nAlways cite the URL."
+    )
+
+    class RecordingFakeChatModel(GenericFakeChatModel):
+        received: list = []
+
+        def _generate(self, messages, stop=None, run_manager=None, **kwargs):
+            self.received.append(messages)
+            return super()._generate(messages, stop=stop, run_manager=run_manager, **kwargs)
+
+    fake_model = RecordingFakeChatModel(messages=iter([AIMessage(content="cited")]))
+    config = AgentConfig(
+        name="inlined-agent",
+        model=ModelConfig(provider="anthropic", model="claude-sonnet-4-6"),
+        skills=SkillsConfig(agent=["citation_style"]),
+    )
+
+    graph = compile_agent_graph(
+        config,
+        ToolRegistry(),
+        model=fake_model,
+        # empty registry (points at a real, but skill-less, directory) —
+        # proves resolution comes from the inlined tier, not the lazy one.
+        skill_registry=SkillRegistry(tmp_path / "skills"),
+        agent_dir=agent_dir,
+    )
+    graph.invoke({"messages": [HumanMessage("cite example.com")], "scratch": {}})
+
+    assert isinstance(fake_model.received[0][0], SystemMessage)
+    assert "Always cite the URL." in fake_model.received[0][0].content
+
+
+def test_lazy_tier_wins_over_inlined_when_the_same_name_exists_in_both(tmp_path):
+    """§10 precedence, confirmed by a real compiled graph, not just the
+    resolver unit tests: a name registered under the lazy tier's
+    <name>/SKILL.md is tool-callable only — an agent-local inlined file
+    with the same name must be ignored entirely, never concatenated in."""
+    lazy_skills_dir = tmp_path / "skills"
+    (lazy_skills_dir / "citation_style").mkdir(parents=True)
+    (lazy_skills_dir / "citation_style" / "SKILL.md").write_text(
+        "---\nname: citation_style\ndescription: lazy version\n---\n\nLAZY BODY"
+    )
+    agent_dir = tmp_path / "my-agent"
+    (agent_dir / "skills").mkdir(parents=True)
+    (agent_dir / "skills" / "citation_style.md").write_text(
+        "---\nname: citation_style\ndescription: inlined version\n---\n\nINLINED BODY"
+    )
+
+    class RecordingFakeChatModel(FakeToolCallingChatModel):
+        received: list = []
+
+        def _generate(self, messages, stop=None, run_manager=None, **kwargs):
+            self.received.append(messages)
+            return super()._generate(messages, stop=stop, run_manager=run_manager, **kwargs)
+
+    fake_model = RecordingFakeChatModel(messages=iter([AIMessage(content="ok")]))
+    config = AgentConfig(
+        name="precedence-agent",
+        model=ModelConfig(provider="anthropic", model="claude-sonnet-4-6"),
+        skills=SkillsConfig(agent=["citation_style"]),
+    )
+
+    graph = compile_agent_graph(
+        config,
+        ToolRegistry(),
+        model=fake_model,
+        skill_registry=SkillRegistry(lazy_skills_dir),
+        agent_dir=agent_dir,
+    )
+    graph.invoke({"messages": [HumanMessage("hi")], "scratch": {}})
+
+    prompt_content = fake_model.received[0][0].content
+    assert "citation_style: lazy version" in prompt_content
+    assert "INLINED BODY" not in prompt_content
+    assert "LAZY BODY" not in prompt_content  # lazy body is fetched via load_skill, not inlined
+
+
 def test_memory_tools_cross_thread_through_two_separate_compiled_graphs():
     """§13: the actual design goal — memory bypasses thread_id entirely, by
     design, so this test deliberately uses no checkpointer at all. One real

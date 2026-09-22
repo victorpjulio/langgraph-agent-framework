@@ -368,6 +368,43 @@ change wants real ranking, it needs an `IndexConfig` (`dims`, `embed`, `fields`)
 from the same `EmbeddingConfig`/`init_embeddings` machinery `knowledge_base.py` already
 has — not done, since `memory:` has no embedding config field today.
 
+## Monkeypatching `Runnable.invoke` to spy on a chat model call is a trap — patch `BaseChatModel.invoke` instead
+
+Confirmed by hand while verifying the inlined skill tier live: patching `Runnable.
+invoke` at the class level and calling `graph.invoke()` printed *nothing*, even though
+the system message genuinely was reaching the model — false evidence of a bug that
+didn't exist. `BaseChatModel` overrides `invoke` itself (it doesn't just inherit
+`Runnable`'s generic implementation), so a patch on the higher base class never
+intercepts a chat model's calls at all, silently. Patching `BaseChatModel.invoke`
+directly caught it correctly on both `ChatAnthropic` and `ChatOllama`. Same lesson as
+"don't present an unverified tool or subagent claim as confirmed" — a debugging probe
+that returns nothing can mean "confirmed absent" or "wrong interception point," and
+the two look identical until you check by hand which one it is.
+
+## The inlined skill tier's third location (`tools/<tool>/skills/`) is deliberately not built — this framework has nothing to hang it off of
+
+§10 names three inlined-tier locations; `framework/inlined_skills.py` only wires up
+two (agent-local, repo-root common). The third assumes tools are first-class, shared,
+named directory entities (`tools/<name>/`) — but in this framework a native tool is
+either a colocated `<agent_dir>/tools.py` function (no identity shared across agents)
+or an external MCP/A2A binding (no local files at all). There's nothing to point a
+`tools/<name>/skills/` path at. Don't invent a `tools/` directory convention just to
+give this tier somewhere to live — that's manufacturing structure the rest of the
+framework doesn't use, not filling a real gap. Revisit only if an actual per-tool
+skill need shows up.
+
+## `example.com` returns a sandbox-proxy 403 in this dev environment — use an `apple.com` URL instead when live-testing `research-lookup` from a session like this one
+
+Confirmed by hand: `research-lookup "what's on example.com?"` (the exact command
+README.md documents) raised `httpx.ProxyError: 403 Forbidden` here — not a framework
+bug, the same documented sandbox-proxy allowlist behavior affecting any Claude-Code
+session with this kind of domain gate. `"what's on apple.com's homepage?"` works
+(`*.apple.com` is allowed by default in that kind of sandbox). Don't "fix" this by
+touching an allowlist — it's an environment property of *this dev session*, not
+something to carry into README's example, which is correct guidance for an end user
+with normal internet access.
+
+
 
 
 

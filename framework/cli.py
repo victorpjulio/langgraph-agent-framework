@@ -101,6 +101,7 @@ def run_agent(
         checkpointer=checkpointer,
         skill_registry=skill_registry,
         memory_store=memory_store,
+        agent_dir=agent_dir,
     )
 
     invoke_config = {"configurable": {"thread_id": thread_id}} if thread_id else None

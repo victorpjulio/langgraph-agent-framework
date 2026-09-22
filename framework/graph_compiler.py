@@ -31,6 +31,7 @@ from typing_extensions import TypedDict
 
 from framework.config_schema import AgentConfig
 from framework.guidebook import build_guidebook_tools
+from framework.inlined_skills import build_inlined_skill_message
 from framework.knowledge_base import build_knowledge_base_tools
 from framework.memory import build_memory_tools
 from framework.model_provider import resolve_agent_model, resolve_model, wrap_with_tracked_fallback
@@ -76,6 +77,7 @@ def compile_agent_graph(
     reliability_tracker: ReliabilityTracker | None = None,
     skill_registry: SkillRegistry | None = None,
     memory_store: BaseStore | None = None,
+    agent_dir: Path | None = None,
 ) -> CompiledStateGraph:
     if config.graph not in _SUPPORTED_GRAPHS:
         raise NotImplementedError(
@@ -101,6 +103,7 @@ def compile_agent_graph(
         reliability_tracker=reliability_tracker,
         skill_registry=skill_registry,
         memory_store=memory_store,
+        agent_dir=agent_dir,
     )
 
 
@@ -113,6 +116,7 @@ def _compile_single_graph(
     reliability_tracker: ReliabilityTracker | None,
     skill_registry: SkillRegistry | None = None,
     memory_store: BaseStore | None = None,
+    agent_dir: Path | None = None,
 ) -> CompiledStateGraph:
     # §13: every configured knowledge_bases entry is always exposed as a tool
     # to this node — unlike config.tools, it isn't opt-in-by-name, since a
@@ -147,15 +151,31 @@ def _compile_single_graph(
         )
 
     # §10 lazy tier: names in config.skills.agent not found in skill_registry
-    # (or given no registry at all) resolve to nothing — not an error, see
-    # framework/skill_registry.py's module docstring for why. Only a nonempty
-    # match gets a listing message + the shared load_skill tool.
+    # (or given no registry at all) resolve to nothing here — not an error,
+    # see framework/skill_registry.py's module docstring for why. Only a
+    # nonempty match gets a listing message + the shared load_skill tool.
     resolved_skills = skill_registry.resolve(config.skills.agent) if skill_registry else []
     skill_message = SystemMessage(build_skill_listing(resolved_skills)) if resolved_skills else None
     if resolved_skills:
         tools = [*tools, build_load_skill_tool(skill_registry, resolved_skills)]
 
-    extra_system_messages = [m for m in (skill_message, memory_message) if m is not None]
+    # §10 inlined tiers: precedence is lazy-first — only names the lazy
+    # registry didn't resolve fall through to the agent-local/common
+    # search. Gated on skill_registry being present at all, same single
+    # "skills are enabled for this compile" toggle the lazy tier uses,
+    # rather than agent-local skills working independently of it.
+    inlined_message = None
+    if skill_registry is not None:
+        unresolved_names = [
+            n for n in config.skills.agent if n not in {s.name for s in resolved_skills}
+        ]
+        inlined_message = build_inlined_skill_message(
+            unresolved_names, agent_dir=agent_dir, skills_dir=skill_registry.skills_dir
+        )
+
+    extra_system_messages = [
+        m for m in (skill_message, inlined_message, memory_message) if m is not None
+    ]
 
     def _with_extra_system_messages(messages: list) -> list:
         return [*extra_system_messages, *messages] if extra_system_messages else messages
