@@ -328,6 +328,47 @@ look instruction-shaped without having called the tool at all (same class of ris
 framework's own tool-calling). Output shape is corroborating evidence, not the proof
 itself, for a live tool-use claim.
 
+## A tool's own `description` field is not enough to make a local model use it proactively — confirmed by hand, twice
+
+`framework/memory.py`'s `recall` tool has a clear description ("Recall facts previously
+saved to long-term memory"). Asked a question in a brand-new conversation that depended
+on a fact remembered in a *different* one, `qwen3.8` still just answered "I don't have
+memory of past conversations" and never tried calling it. An explicit `SystemMessage`
+telling the model it has memory tools and when to use them fixed this completely, live,
+across two different facts. Same class of finding as the supervisor needing an explicit
+system prompt naming valid workers (§2) and skills needing a listing message, not just
+a bound tool — a real local model's tool descriptions are not a substitute for the
+system prompt actually telling it the tool exists and when it matters. Don't assume a
+new always-on tool will get used just because it's bound and well-described; check by
+hand with a real model before considering the wiring done.
+
+## LangGraph's `InMemoryStore` has no disk persistence at all — a different limitation from `InMemoryVectorStore`, don't conflate them
+
+Checked its real method list by hand: no `dump`/`load`, unlike `knowledge_base.py`'s
+`InMemoryVectorStore` (which has both). `framework/memory.py`'s long-term memory only
+survives across separate `compile_agent_graph()`/`invoke()` calls that share the *same
+Python object* — confirmed live, twice, with two `compile_agent_graph()` calls in one
+process sharing one `Store` instance. `cli.py`'s `run` builds a fresh `InMemoryStore()`
+on every invocation, so `memory: true` does nothing useful across two separate CLI
+calls, only within one process (a single CLI `run`, or a long-running embedded use).
+Don't reach for `InMemoryStore` expecting the same cross-process persistence
+`SqliteSaver` gives the checkpointer — that needs `PostgresStore`, deliberately out of
+v0 scope, the same call already made for the checkpointer's own SQLite-not-Postgres
+scoping (§5).
+
+## `BaseStore.search(query=...)` silently ignores `query` unless the store has an `index=` config — same silent-no-op shape as other gotchas in this file, confirmed by hand
+
+`InMemoryStore()` with no `index=` and `.search(namespace, query="anything")` returns
+every item in the namespace, unranked — verified with a query text that shares zero
+words with either stored fact, both came back anyway. This isn't a bug in `memory.py`;
+it's `BaseStore`'s own documented behavior, just easy to miss because nothing raises or
+warns. `recall`'s docstring/comment says so explicitly rather than silently returning
+what looks like "search results" that are actually just "everything." If a future
+change wants real ranking, it needs an `IndexConfig` (`dims`, `embed`, `fields`) built
+from the same `EmbeddingConfig`/`init_embeddings` machinery `knowledge_base.py` already
+has — not done, since `memory:` has no embedding config field today.
+
+
 
 
 

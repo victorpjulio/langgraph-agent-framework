@@ -399,7 +399,7 @@ This is sufficient for a locally-run library/CLI; it stops being sufficient the 
 interface becomes required, not optional — revisit then, don't build it speculatively
 now.
 
-### 13. Memory & RAG — RAG half **built** (v0.4), long-term memory still open
+### 13. Memory & RAG — both halves **built** (v0.4)
 
 Two distinct capabilities, easy to conflate, both fitting the existing tool registry
 (§3) rather than needing a new subsystem:
@@ -423,18 +423,50 @@ Two distinct capabilities, easy to conflate, both fitting the existing tool regi
   confirmed by hand its supported-provider set is a **different, overlapping-but-not-
   identical** list from chat's `Provider` literal (`bedrock_converse` and `google_genai`
   aren't embedding providers at all), which is why `EmbeddingConfig.provider` is a plain
-  `str`, not `Provider`. This *generalizes* the guidebook fallback in §10 rather than
-  duplicating it — built first as planned, guidebook's confidence-threshold fallback
-  still needs to be wired as one caller of it (not done yet).
-- **Long-term / cross-thread memory** — the one genuinely new component, **not built
-  yet**. Uses LangGraph's `Store` interface (`InMemoryStore` for local dev,
-  `PostgresStore` for anything long-running) — separate from the checkpointer, because a
-  checkpoint is scoped to one thread and this needs to survive across threads (user
-  preferences, facts learned in a past session). Scope v0 to **explicit tool call
-  only** — a `remember(fact: str)` / `recall(query: str)` tool pair the model calls
-  deliberately — not automatic summarization or write-every-turn, since that's a
-  consolidation pipeline with its own design questions this project doesn't need to
-  solve yet. Opt-in per agent (`memory: true`); nothing assumes it's there otherwise.
+  `str`, not `Provider`. This *generalizes* the guidebook fallback in §10, which is now
+  wired as one real caller of it (`framework/guidebook.py`, built — see §10).
+- **Long-term / cross-thread memory — built.** `framework/memory.py`: uses LangGraph's
+  `Store` interface (`InMemoryStore` for local dev, `PostgresStore` for anything
+  long-running) — separate from the checkpointer, because a checkpoint is scoped to one
+  thread and this needs to survive across threads (user preferences, facts learned in a
+  past session). Scoped to **explicit tool call only**, as planned — a `remember(fact:
+  str)` / `recall(query: str)` tool pair the model calls deliberately, not automatic
+  summarization or write-every-turn. Opt-in per agent (`memory: true`); a caller that
+  didn't provide a `memory_store` (same "opted in, no backing resource" shape as
+  `skill_registry=None`) gets no tools bound, silently, not an error.
+
+  ⚠️ **Confirmed by hand, live, twice: a real local model (`qwen3.8`) needed an explicit
+  system-prompt nudge to ever call `recall` at all.** Without one, asked a question in a
+  brand-new conversation that depended on a fact remembered in a *different* one, it
+  just answered "I don't have memory of past conversations" and never even tried the
+  tool — the tool's own `description` field wasn't enough, the same class of finding as
+  the supervisor needing an explicit system prompt naming valid workers (§2). Fixed by
+  `_compile_single_graph` prepending a `SystemMessage` telling the model it has
+  long-term memory and to call `recall` when a question might depend on it — after
+  which the same live model correctly called `recall` and answered from a fact
+  remembered in a completely separate `compile_agent_graph()`/`invoke()` call, twice,
+  with two different facts.
+
+  ⚠️ **`InMemoryStore` has no disk persistence at all — confirmed by hand, a real,
+  load-bearing limitation, not a theoretical one.** Checked its real method list: no
+  `dump`/`load`, unlike `knowledge_base.py`'s `InMemoryVectorStore`. So this only
+  demonstrates real cross-*thread* memory within one long-running process (verified:
+  two separate `compile_agent_graph()` + `invoke()` calls sharing one `Store` instance,
+  no checkpointer involved at all) — it does **not** survive across two separate CLI
+  `run` invocations, each of which builds a fresh, empty store (`cli.py`'s own
+  docstring says so explicitly). `PostgresStore` is the real answer for that,
+  deliberately out of v0 scope — the same "SQLite not Postgres/Redis" call §5's
+  checkpointer already made.
+
+  ⚠️ **`BaseStore.search()`'s `query=` parameter is a silent no-op without an `index=`
+  (embeddings) config on the `Store` — confirmed by hand.** `recall`'s query argument
+  currently returns every remembered fact in the namespace, unranked, not a filtered
+  subset (verified: a nonsense query returned everything anyway). Honest v0 limitation
+  for a small number of personal facts, not a bug being papered over — semantic ranking
+  would need the same `EmbeddingConfig`/`init_embeddings` machinery `knowledge_base.py`
+  already has, wired into an `IndexConfig` on the `Store`; not done, since `memory:` has
+  no embedding config field today (`memory: true` is still a plain bool, matching every
+  design reference to it in this doc).
 
 **Tool vs. MCP server vs. remote agent, for either capability:** the registry (§3)
 treats all three identically at the binding level, so this is not an architecture
@@ -797,7 +829,7 @@ this, not settled by this sketch.
 | v0.1 ✅ | Config schema + single-agent ReAct graph + CLI `run`, one model provider (Anthropic, since that's the known-good baseline), config/graph-compiler unit tests (§11) using a fake chat model — done, including `research-lookup` running end to end |
 | v0.2 ✅ | Multi-provider model layer, tool registry (MCP + native tools), fallback models — all seven providers (§4), real `.with_fallbacks()` chaining, and MCP over stdio + streamable-http + SSE (§3) done, **including a live HTTP round trip** (a real server started outside this sandbox, then a real tool discovery + invocation through `ToolRegistry` and a full compiled graph) — v0.2's last loose end is closed. |
 | v0.3 ✅ | ~~Supervisor/subgraph composition (multi-agent)~~ ✅ (§2 — verified live: a real two-worker supervisor, real local models, no mocking, correctly routes a math question to one worker and a geography question to the other, both producing correct final answers), ~~checkpointer persistence~~ ✅ (§5, SQLite), ~~dynamic model routing~~ ✅ (§14, `framework/model_router.py` + `ReliabilityTracker` — verified live: the same real config routes a "debug" prompt to Anthropic and a "summarize" prompt to a local ollama model, with no ANTHROPIC_API_KEY set, failing only on the candidate that genuinely needed it) |
-| v0.4 (in progress) | Corpus: ~~guidebooks + retriever-node fallback~~ ✅ (`framework/guidebook.py` — self-indexing reader + fallback retriever tool pair, interim always-on shape ahead of the lazy skill tier), ~~`SkillRegistry`/`load_skill` lazy tool~~ ✅ (`framework/skill_registry.py` — verified live against a real local model, which genuinely called `load_skill` and followed the loaded skill's structure), inlined skill tiers still open; Memory & RAG (§13): ~~`knowledge_bases:` retriever tool~~ ✅ (`in_memory` backend, real disk persistence, verified through both direct tool invocation and a full compiled graph with `ToolNode` dispatch), opt-in long-term memory via LangGraph `Store` still open |
+| v0.4 (in progress) | Corpus: ~~guidebooks + retriever-node fallback~~ ✅ (`framework/guidebook.py` — self-indexing reader + fallback retriever tool pair, interim always-on shape ahead of the lazy skill tier), ~~`SkillRegistry`/`load_skill` lazy tool~~ ✅ (`framework/skill_registry.py` — verified live against a real local model, which genuinely called `load_skill` and followed the loaded skill's structure), inlined skill tiers still open; Memory & RAG (§13): ~~`knowledge_bases:` retriever tool~~ ✅ (`in_memory` backend, real disk persistence, verified through both direct tool invocation and a full compiled graph with `ToolNode` dispatch), ~~opt-in long-term memory via LangGraph `Store`~~ ✅ (`framework/memory.py` — verified live, twice, against a real local model recalling a fact across two independent `compile_agent_graph()` calls sharing one `Store`, no checkpointer involved) — inlined skill tiers (§10) are the only piece of the original v0.4 scope left before this milestone is fully closed |
 | v0.5 | `serve` + streaming API, human-in-the-loop approval gates, A2A client (`type: a2a` tool binding) + `ops-triage` complex example (Decision 4) |
 | v0.6 | Auth plugin interface, LangSmith/OTel observability, docs + example agents; resource authorization (§15) — identity-in-config + pluggable `Authorizer` + `authorize` node, paired here with the auth plugin work since both are about who's allowed to do what, though §15's A2A-identity-propagation sub-piece needs v0.5's A2A client to exist first |
 

@@ -13,6 +13,16 @@ for anyone who *does* want to ship tools as a real installed package.
 persistence via `SqliteSaver` — confirmed by hand that a second `run_agent()` call
 against the same db file and thread id sees the first call's messages, not just its
 own. Omitting both keeps the original no-persistence behavior exactly as before.
+
+`memory: true` (§13) gets an `InMemoryStore` built fresh in `main()` on every
+invocation — unlike the checkpointer, this does **not** persist across separate
+`run` calls (confirmed by hand: LangGraph's `InMemoryStore` has no disk
+persistence at all, no `dump`/`load`). It's real within one invocation (a model
+that calls `remember` then `recall` in the same turn sees its own write), and
+real across threads in a long-running *embedded* process that keeps one `Store`
+instance alive across multiple `graph.invoke()` calls — just not across two
+separate CLI processes. `PostgresStore` is the real answer for that, out of
+scope here the same way Postgres/Redis are out of scope for the checkpointer.
 """
 
 from __future__ import annotations
@@ -26,6 +36,8 @@ from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.messages import HumanMessage
 from langgraph.checkpoint.base import BaseCheckpointSaver
 from langgraph.checkpoint.sqlite import SqliteSaver
+from langgraph.store.base import BaseStore
+from langgraph.store.memory import InMemoryStore
 
 from framework.agent_loader import build_tool_registry
 from framework.config_schema import load_agent_config
@@ -64,6 +76,7 @@ def run_agent(
     checkpointer: BaseCheckpointSaver | None = None,
     thread_id: str | None = None,
     skill_registry: SkillRegistry | None = None,
+    memory_store: BaseStore | None = None,
 ) -> str:
     """`model` is a test-injection seam (mirrors compile_agent_graph's) — the
     real CLI path never passes it, so `run` always resolves a real model.
@@ -82,7 +95,12 @@ def run_agent(
     config = load_agent_config(config_path)
     registry = build_tool_registry(agent_dir, tools_module)
     graph = compile_agent_graph(
-        config, registry, model=model, checkpointer=checkpointer, skill_registry=skill_registry
+        config,
+        registry,
+        model=model,
+        checkpointer=checkpointer,
+        skill_registry=skill_registry,
+        memory_store=memory_store,
     )
 
     invoke_config = {"configurable": {"thread_id": thread_id}} if thread_id else None
@@ -154,6 +172,9 @@ def main(argv: list[str] | None = None) -> None:
                     checkpointer=checkpointer,
                     thread_id=args.thread_id,
                     skill_registry=SkillRegistry(args.skills_dir),
+                    # Fresh every invocation — does NOT persist across
+                    # separate `run` calls, see this module's own docstring.
+                    memory_store=InMemoryStore(),
                 )
         except FileNotFoundError as exc:
             print(str(exc), file=sys.stderr)

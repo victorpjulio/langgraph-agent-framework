@@ -1,0 +1,6 @@
+name: memory-demo
+model:
+  provider: ollama    # entirely local, no credential needed
+  model: qwen3.8
+graph: single          # built-in ReAct topology (§2)
+memory: true            # §13 — Store-backed remember/recall, opt-in per agent

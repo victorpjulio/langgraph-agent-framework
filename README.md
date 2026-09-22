@@ -385,3 +385,39 @@ inspecting the actual message trace, not just the answer's shape. A name not fou
 the registry (e.g. an *inlined*-tier skill, a separate mechanism not built yet)
 silently resolves to nothing rather than erroring.
 
+### Long-term memory (`framework/memory.py`)
+
+`memory: true` opts an agent into a `remember`/`recall` tool pair, backed by
+LangGraph's `Store` — deliberately separate from checkpointer persistence above: a
+checkpoint is scoped to one `thread_id`, this crosses thread boundaries on purpose
+(namespaced per agent name, `("memory", config.name)`):
+
+```yaml
+memory: true
+```
+
+```mermaid
+flowchart LR
+    subgraph T1 ["conversation A"]
+        R1["remember(fact)"] --> Store[("Store")]
+    end
+    subgraph T2 ["conversation B — different thread, same Store"]
+        Store --> R2["recall(query)"]
+    end
+```
+
+Verified live, twice, against a real local model: two separate `compile_agent_graph()`
++ `invoke()` calls sharing one `InMemoryStore`, no checkpointer involved — a fact
+remembered in the first call was correctly recalled in the second, for two different
+facts across two runs. A real tool description alone wasn't enough to get the model to
+call `recall` proactively; `graph_compiler.py` prepends an explicit system message
+telling the model it has memory and when to use it.
+
+⚠️ Two honest limitations, not glossed over: `InMemoryStore` has **no disk
+persistence** (confirmed by hand — no `dump`/`load`, unlike the knowledge-base
+`VectorStore` above), so `memory: true` survives across threads *within one process*
+but not across two separate CLI `run` invocations, each of which builds a fresh store.
+And `recall`'s `query` doesn't rank results — `BaseStore.search()` only does that with
+an `index=` (embeddings) config, which isn't wired up; today it returns every
+remembered fact, unranked.
+

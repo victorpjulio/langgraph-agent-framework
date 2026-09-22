@@ -22,6 +22,7 @@ from langgraph.graph import END, START, StateGraph
 from langgraph.graph.message import add_messages
 from langgraph.graph.state import CompiledStateGraph
 from langgraph.prebuilt import ToolNode, tools_condition
+from langgraph.store.base import BaseStore
 from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
 from langchain_core.runnables import Runnable
@@ -31,6 +32,7 @@ from typing_extensions import TypedDict
 from framework.config_schema import AgentConfig
 from framework.guidebook import build_guidebook_tools
 from framework.knowledge_base import build_knowledge_base_tools
+from framework.memory import build_memory_tools
 from framework.model_provider import resolve_agent_model, resolve_model, wrap_with_tracked_fallback
 from framework.model_router import resolve_router_model
 from framework.reliability import ReliabilityTracker
@@ -73,6 +75,7 @@ def compile_agent_graph(
     checkpointer: BaseCheckpointSaver | None = None,
     reliability_tracker: ReliabilityTracker | None = None,
     skill_registry: SkillRegistry | None = None,
+    memory_store: BaseStore | None = None,
 ) -> CompiledStateGraph:
     if config.graph not in _SUPPORTED_GRAPHS:
         raise NotImplementedError(
@@ -88,6 +91,7 @@ def compile_agent_graph(
             checkpointer=checkpointer,
             reliability_tracker=reliability_tracker,
             skill_registry=skill_registry,
+            memory_store=memory_store,
         )
     return _compile_single_graph(
         config,
@@ -96,6 +100,7 @@ def compile_agent_graph(
         checkpointer=checkpointer,
         reliability_tracker=reliability_tracker,
         skill_registry=skill_registry,
+        memory_store=memory_store,
     )
 
 
@@ -107,6 +112,7 @@ def _compile_single_graph(
     checkpointer: BaseCheckpointSaver | None,
     reliability_tracker: ReliabilityTracker | None,
     skill_registry: SkillRegistry | None = None,
+    memory_store: BaseStore | None = None,
 ) -> CompiledStateGraph:
     # §13: every configured knowledge_bases entry is always exposed as a tool
     # to this node — unlike config.tools, it isn't opt-in-by-name, since a
@@ -119,6 +125,27 @@ def _compile_single_graph(
         + build_guidebook_tools(config.guidebooks)
     )
 
+    # §13: memory: true opts in, but a caller that didn't provide a
+    # memory_store (same "opted in, no backing resource" shape as
+    # skill_registry=None above) gets no remember/recall tools, silently —
+    # not an error. Namespaced per agent name, not per user: see
+    # memory.py's build_memory_tools docstring for why.
+    #
+    # Confirmed live, by hand, against a real local model (qwen3.8): without
+    # an explicit nudge, a real model asked "what is my favorite color?" in
+    # a brand-new conversation just answered "I don't have memory of past
+    # conversations" and never even tried calling recall — the tool's own
+    # description alone wasn't enough, same class of finding as the
+    # supervisor needing an explicit system prompt naming valid workers (§2).
+    memory_message = None
+    if config.memory and memory_store is not None:
+        tools = [*tools, *build_memory_tools(memory_store, ("memory", config.name))]
+        memory_message = SystemMessage(
+            "You have long-term memory tools (remember/recall) that persist "
+            "across conversations. If a question might depend on a fact "
+            "remembered in a past conversation, call recall before answering."
+        )
+
     # §10 lazy tier: names in config.skills.agent not found in skill_registry
     # (or given no registry at all) resolve to nothing — not an error, see
     # framework/skill_registry.py's module docstring for why. Only a nonempty
@@ -128,8 +155,10 @@ def _compile_single_graph(
     if resolved_skills:
         tools = [*tools, build_load_skill_tool(skill_registry, resolved_skills)]
 
-    def _with_skill_prompt(messages: list) -> list:
-        return [skill_message, *messages] if skill_message is not None else messages
+    extra_system_messages = [m for m in (skill_message, memory_message) if m is not None]
+
+    def _with_extra_system_messages(messages: list) -> list:
+        return [*extra_system_messages, *messages] if extra_system_messages else messages
 
     if model is not None:
         # test-injection seam: the caller supplied a model directly, so there's
@@ -138,7 +167,7 @@ def _compile_single_graph(
         bound_model = model.bind_tools(tools) if tools else model
 
         def call_model(state: AgentState) -> dict[str, Any]:
-            return {"messages": [bound_model.invoke(_with_skill_prompt(state["messages"]))]}
+            return {"messages": [bound_model.invoke(_with_extra_system_messages(state["messages"]))]}
 
     elif config.model_router is not None:
         # §14: fresh resolution every time this node runs, not once here.
@@ -149,7 +178,7 @@ def _compile_single_graph(
                 tools=tools,
                 tracker=reliability_tracker,
             )
-            return {"messages": [routed_model.invoke(_with_skill_prompt(state["messages"]))]}
+            return {"messages": [routed_model.invoke(_with_extra_system_messages(state["messages"]))]}
 
     else:
         bound_model = resolve_agent_model(
@@ -157,7 +186,7 @@ def _compile_single_graph(
         )
 
         def call_model(state: AgentState) -> dict[str, Any]:
-            return {"messages": [bound_model.invoke(_with_skill_prompt(state["messages"]))]}
+            return {"messages": [bound_model.invoke(_with_extra_system_messages(state["messages"]))]}
 
     builder = StateGraph(AgentState)
     builder.add_node("agent", call_model)
@@ -260,6 +289,7 @@ def _compile_supervisor_graph(
     checkpointer: BaseCheckpointSaver | None,
     reliability_tracker: ReliabilityTracker | None,
     skill_registry: SkillRegistry | None = None,
+    memory_store: BaseStore | None = None,
 ) -> CompiledStateGraph:
     """Reconciled with Decision 2 (PROJECT.md §2): the idiomatic LangGraph
     supervisor pattern routes via `Command(goto=...)`, excluded from built-ins.
@@ -322,7 +352,9 @@ def _compile_supervisor_graph(
     builder.add_edge(START, "supervisor")
 
     for worker in config.workers:
-        worker_graph = load_and_compile_agent(Path(worker.config), skill_registry=skill_registry)
+        worker_graph = load_and_compile_agent(
+            Path(worker.config), skill_registry=skill_registry, memory_store=memory_store
+        )
         builder.add_node(worker.name, worker_graph)
         builder.add_edge(worker.name, "supervisor")
 

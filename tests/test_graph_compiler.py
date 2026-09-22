@@ -7,6 +7,7 @@ from langchain_core.language_models.fake_chat_models import GenericFakeChatModel
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
 from langchain_core.runnables import RunnableLambda
 from langchain_core.tools import tool
+from langgraph.store.memory import InMemoryStore
 
 from framework.config_schema import (
     AgentConfig,
@@ -317,6 +318,101 @@ def test_skills_not_in_registry_resolve_to_no_system_prompt_and_no_load_skill_to
     graph = compile_agent_graph(
         config, ToolRegistry(), model=fake_model, skill_registry=SkillRegistry("/nonexistent")
     )
+    result = graph.invoke({"messages": [HumanMessage("hello")], "scratch": {}})
+
+    assert result["messages"][-1].content == "hi"
+
+
+def test_memory_tools_cross_thread_through_two_separate_compiled_graphs():
+    """§13: the actual design goal — memory bypasses thread_id entirely, by
+    design, so this test deliberately uses no checkpointer at all. One real
+    InMemoryStore, two separate compile_agent_graph() calls (standing in for
+    two independent conversations), a fact remembered in the first is
+    recalled in the second."""
+    store = InMemoryStore()
+    config = AgentConfig(
+        name="memory-agent",
+        model=ModelConfig(provider="anthropic", model="claude-sonnet-4-6"),
+        memory=True,
+    )
+
+    remember_call = AIMessage(
+        content="",
+        tool_calls=[{"name": "remember", "args": {"fact": "the sky is blue"}, "id": "1"}],
+    )
+    remember_done = AIMessage(content="got it")
+    first_conversation_model = FakeToolCallingChatModel(
+        messages=iter([remember_call, remember_done])
+    )
+    first_graph = compile_agent_graph(
+        config, ToolRegistry(), model=first_conversation_model, memory_store=store
+    )
+    first_graph.invoke({"messages": [HumanMessage("remember: the sky is blue")], "scratch": {}})
+
+    recall_call = AIMessage(
+        content="", tool_calls=[{"name": "recall", "args": {"query": "sky"}, "id": "2"}]
+    )
+    recall_answer = AIMessage(content="the sky is blue")
+    second_conversation_model = FakeToolCallingChatModel(
+        messages=iter([recall_call, recall_answer])
+    )
+    second_graph = compile_agent_graph(
+        config, ToolRegistry(), model=second_conversation_model, memory_store=store
+    )
+    result = second_graph.invoke(
+        {"messages": [HumanMessage("what do you remember about the sky?")], "scratch": {}}
+    )
+
+    tool_messages = [m for m in result["messages"] if isinstance(m, ToolMessage)]
+    assert tool_messages[0].content == [{"type": "text", "text": "the sky is blue"}]
+    assert result["messages"][-1].content == "the sky is blue"
+
+
+def test_memory_true_injects_a_system_message_nudging_recall():
+    """Regression guard for a real, live finding (PROJECT.md §13): a real
+    local model (qwen3.8), asked a question in a brand-new conversation that
+    depended on a fact remembered in a *different* one, answered "I don't
+    have memory of past conversations" and never even tried calling recall
+    — the tool's own description wasn't enough. Confirmed by hand that an
+    explicit system message fixes this completely, live, twice. This test
+    guards that the message is actually sent, the same way the skills one
+    guards the skill listing."""
+
+    class RecordingFakeChatModel(FakeToolCallingChatModel):
+        received: list = []
+
+        def _generate(self, messages, stop=None, run_manager=None, **kwargs):
+            self.received.append(messages)
+            return super()._generate(messages, stop=stop, run_manager=run_manager, **kwargs)
+
+    fake_model = RecordingFakeChatModel(messages=iter([AIMessage(content="hi")]))
+    config = AgentConfig(
+        name="memory-agent",
+        model=ModelConfig(provider="anthropic", model="claude-sonnet-4-6"),
+        memory=True,
+    )
+
+    graph = compile_agent_graph(
+        config, ToolRegistry(), model=fake_model, memory_store=InMemoryStore()
+    )
+    graph.invoke({"messages": [HumanMessage("hello")], "scratch": {}})
+
+    assert isinstance(fake_model.received[0][0], SystemMessage)
+    assert "recall" in fake_model.received[0][0].content
+
+
+def test_memory_true_without_a_store_binds_no_memory_tools():
+    """Same "opted in, no backing resource provided" shape as skill_
+    registry=None — not an error, confirmed the graph behaves exactly as if
+    memory: true were never set."""
+    config = AgentConfig(
+        name="memory-agent-no-store",
+        model=ModelConfig(provider="anthropic", model="claude-sonnet-4-6"),
+        memory=True,
+    )
+    fake_model = GenericFakeChatModel(messages=iter([AIMessage(content="hi")]))
+
+    graph = compile_agent_graph(config, ToolRegistry(), model=fake_model, memory_store=None)
     result = graph.invoke({"messages": [HumanMessage("hello")], "scratch": {}})
 
     assert result["messages"][-1].content == "hi"

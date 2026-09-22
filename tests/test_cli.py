@@ -84,7 +84,15 @@ def test_main_run_delegates_to_run_agent(agents_dir: Path, monkeypatch, capsys):
     calls = {}
 
     def fake_run_agent(
-        name, prompt, agents_dir_arg, tools_module, *, checkpointer, thread_id, skill_registry
+        name,
+        prompt,
+        agents_dir_arg,
+        tools_module,
+        *,
+        checkpointer,
+        thread_id,
+        skill_registry,
+        memory_store,
     ):
         calls["args"] = (name, prompt, agents_dir_arg, tools_module)
         calls["checkpointer"] = checkpointer
