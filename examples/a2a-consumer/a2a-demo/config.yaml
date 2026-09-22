@@ -1,0 +1,10 @@
+name: a2a-demo
+model:
+  provider: ollama    # entirely local, no credential needed
+  model: qwen3.8
+graph: single          # built-in ReAct topology (§2)
+tools:
+  - type: a2a           # §3/§8 — calls memory-demo's own recall skill over
+    name: recall_shared_memory  # HTTP, bypassing memory-demo's own model
+    url: http://127.0.0.1:8000/agents/memory-demo
+    skill: recall

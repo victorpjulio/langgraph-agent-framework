@@ -3,6 +3,7 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
+import httpx
 import pytest
 from langchain_core.tools import tool
 
@@ -152,8 +153,67 @@ def test_mcp_binding_without_command_raises_value_error():
         registry.resolve([binding])
 
 
-def test_a2a_binding_raises_not_implemented_with_milestone():
+def test_a2a_binding_calls_the_real_httpx_stack_via_a_mock_transport(monkeypatch):
+    """§3/§8: not mocked at the httpx level — a real httpx.Client, real JSON
+    request/response serialization, real raise_for_status() — only the
+    actual network transport is swapped for httpx's own MockTransport, so
+    this exercises the genuine HTTP client code path without a real socket
+    (confirmed elsewhere in this session: binding/connecting a real one is
+    denied in this sandbox). Resolution does a real schema GET first (same
+    as MCP's own client.get_tools() discovering real schemas over the wire),
+    then the actual call is a real POST with the discovered field name."""
+    captured = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.method == "GET":
+            return httpx.Response(200, json={"query": {"type": "string"}})
+        captured["url"] = str(request.url)
+        captured["body"] = request.read()
+        return httpx.Response(200, json={"result": "widgets are small parts"})
+
+    real_client = httpx.Client
+    monkeypatch.setattr(
+        "framework.tool_registry.httpx.Client",
+        lambda **kwargs: real_client(transport=httpx.MockTransport(handler), **kwargs),
+    )
+
     registry = ToolRegistry()
-    binding = ToolBinding(type="a2a", name="memory", url="http://localhost:8101")
-    with pytest.raises(NotImplementedError, match="v0.5"):
+    binding = ToolBinding(
+        type="a2a", name="knowledge_base", url="http://localhost:8102/agents/rag-agent", skill="retrieve"
+    )
+    resolved = registry.resolve([binding])
+
+    assert [t.name for t in resolved] == ["knowledge_base"]
+    assert resolved[0].args == {"query": {"title": "Query", "type": "string"}}
+    result = resolved[0].invoke({"query": "what are widgets"})
+
+    assert result == "widgets are small parts"
+    assert captured["url"] == "http://localhost:8102/agents/rag-agent/skills/retrieve"
+    assert b"what are widgets" in captured["body"]
+
+
+def test_a2a_binding_propagates_a_real_non_2xx_response(monkeypatch):
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.method == "GET":
+            return httpx.Response(200, json={"query": {"type": "string"}})
+        return httpx.Response(404, json={"detail": "no skill named 'nope'"})
+
+    real_client = httpx.Client
+    monkeypatch.setattr(
+        "framework.tool_registry.httpx.Client",
+        lambda **kwargs: real_client(transport=httpx.MockTransport(handler), **kwargs),
+    )
+
+    registry = ToolRegistry()
+    binding = ToolBinding(type="a2a", name="broken", url="http://localhost:8102/agents/rag-agent", skill="nope")
+    resolved = registry.resolve([binding])
+
+    with pytest.raises(httpx.HTTPStatusError):
+        resolved[0].invoke({"query": "x"})
+
+
+def test_a2a_binding_without_url_or_skill_raises_value_error():
+    registry = ToolRegistry()
+    binding = ToolBinding(type="a2a", name="broken")
+    with pytest.raises(ValueError, match="url.*skill"):
         registry.resolve([binding])

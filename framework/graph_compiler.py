@@ -26,6 +26,7 @@ from langgraph.store.base import BaseStore
 from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
 from langchain_core.runnables import Runnable
+from langchain_core.tools import BaseTool
 from pydantic import BaseModel
 from typing_extensions import TypedDict
 
@@ -79,7 +80,13 @@ def compile_agent_graph(
     skill_registry: SkillRegistry | None = None,
     memory_store: BaseStore | None = None,
     agent_dir: Path | None = None,
+    precomputed_tools: tuple[list[BaseTool], list[SystemMessage]] | None = None,
 ) -> CompiledStateGraph:
+    """`precomputed_tools` is a seam for a caller (`server.py`'s §3 A2A skill
+    exposure) that already called `resolve_agent_tools()` itself and needs
+    the *same* resolved tools inside the compiled graph too — without this,
+    every MCP server/knowledge base/etc. this config names would resolve
+    twice, once for the caller's own use and once more inside compile."""
     if config.graph not in _SUPPORTED_GRAPHS:
         raise NotImplementedError(
             f"graph={config.graph!r} is not wired up yet — only 'single' and "
@@ -105,20 +112,26 @@ def compile_agent_graph(
         skill_registry=skill_registry,
         memory_store=memory_store,
         agent_dir=agent_dir,
+        precomputed_tools=precomputed_tools,
     )
 
 
-def _compile_single_graph(
+def resolve_agent_tools(
     config: AgentConfig,
     tool_registry: ToolRegistry,
     *,
-    model: BaseChatModel | None,
     checkpointer: BaseCheckpointSaver | None,
-    reliability_tracker: ReliabilityTracker | None,
     skill_registry: SkillRegistry | None = None,
     memory_store: BaseStore | None = None,
     agent_dir: Path | None = None,
-) -> CompiledStateGraph:
+) -> tuple[list[BaseTool], list[SystemMessage]]:
+    """Assembles the final tool list + any system messages every consumer of
+    this config's tools needs — extracted out of `_compile_single_graph` so
+    `framework/server.py` can expose the *same* resolved tools individually
+    (§3's `type: a2a` — a served agent's `a2a_skills` are its own already-
+    resolved tools, not a second resolution path) without duplicating this
+    logic or needing to re-derive it from a compiled graph, which doesn't
+    expose its own tool list back out."""
     # §13: every configured knowledge_bases entry is always exposed as a tool
     # to this node — unlike config.tools, it isn't opt-in-by-name, since a
     # knowledge base only exists to be retrieved from by the agent that owns it.
@@ -192,6 +205,29 @@ def _compile_single_graph(
     extra_system_messages = [
         m for m in (skill_message, inlined_message, memory_message) if m is not None
     ]
+    return tools, extra_system_messages
+
+
+def _compile_single_graph(
+    config: AgentConfig,
+    tool_registry: ToolRegistry,
+    *,
+    model: BaseChatModel | None,
+    checkpointer: BaseCheckpointSaver | None,
+    reliability_tracker: ReliabilityTracker | None,
+    skill_registry: SkillRegistry | None = None,
+    memory_store: BaseStore | None = None,
+    agent_dir: Path | None = None,
+    precomputed_tools: tuple[list[BaseTool], list[SystemMessage]] | None = None,
+) -> CompiledStateGraph:
+    tools, extra_system_messages = precomputed_tools or resolve_agent_tools(
+        config,
+        tool_registry,
+        checkpointer=checkpointer,
+        skill_registry=skill_registry,
+        memory_store=memory_store,
+        agent_dir=agent_dir,
+    )
 
     def _with_extra_system_messages(messages: list) -> list:
         return [*extra_system_messages, *messages] if extra_system_messages else messages

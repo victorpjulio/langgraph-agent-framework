@@ -1,0 +1,43 @@
+# Real orchestration for the A2A example (§3/§8): a2a-demo's own tool
+# resolution does a real HTTP call to memory-demo's server *at compile
+# time* (fetching that skill's real schema, confirmed by hand — see
+# framework/tool_registry.py), so memory-demo's server has to already be
+# up and answering before a2a-consumer's container even starts. depends_on
+# + a healthcheck (not just depends_on alone, which only waits for the
+# container to *start*, not for the app inside it to be ready) gives that
+# ordering for real.
+#
+# a2a-demo's config.yaml points at http://127.0.0.1:8000 — that only
+# resolves to memory-provider's own port from *inside a2a-consumer's own
+# container* if the two share a network namespace, which network_mode:
+# "service:memory-provider" does (a real Compose feature: the consumer
+# container gets no network stack of its own, it borrows the provider's —
+# the same pattern used for sidecar containers). Without this, 127.0.0.1
+# inside a2a-consumer would mean a2a-consumer itself, not memory-provider.
+#
+# ⚠️ Unverified — sketched, not run: no Docker in the environment that
+# wrote this, same caveat as README.md's own container section.
+services:
+  memory-provider:
+    build: .
+    command: ["serve", "--agents-dir", "examples/agents", "--port", "8000", "--host", "0.0.0.0"]
+    # Both ports published here, not on a2a-consumer below — network_mode:
+    # "service:memory-provider" means a2a-consumer has no network stack of
+    # its own to publish a port from; memory-provider's is the only one
+    # that actually exists from the host's point of view.
+    ports:
+      - "8000:8000"
+      - "8001:8001"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/agents')"]
+      interval: 2s
+      timeout: 2s
+      retries: 15
+
+  a2a-consumer:
+    build: .
+    command: ["serve", "--agents-dir", "examples/a2a-consumer", "--port", "8001", "--host", "0.0.0.0"]
+    network_mode: "service:memory-provider"
+    depends_on:
+      memory-provider:
+        condition: service_healthy

@@ -170,16 +170,66 @@ retriever or a memory read/write pair can be either a native `@tool` or an MCP s
 the registry already treats both identically, so this needs no new mechanism. See §13
 for which shape fits which case.
 
-**A third binding kind: `type: a2a` — calling another agent as a tool.** Not every
-composed capability is a plain function or an MCP server; it can be a whole other
-`langgraph-agent-framework` agent, `serve`d standalone (§7/§8) and called over A2A
-rather than wrapped as an MCP tool. The binding is still just an entry in `tools:`
-(`{type: a2a, name: <n>, url: <agent-url>, skill: <a2a-skill-name>}`) — the graph
-compiler needs no new node type, since the A2A call is just another async tool
-function under the hood. This matters specifically because a remote agent can carry
-its own reasoning (query rewriting, curation, re-ranking) where a raw store or
-retriever call can't. See §13's "remote agent" deployment shape and the `ops-triage`
-example in the Decisions section.
+**A third binding kind: `type: a2a` — calling another agent as a tool. Built (v0.5).**
+Not every composed capability is a plain function or an MCP server; it can be a whole
+other `langgraph-agent-framework` agent, `serve`d (§8) and called over a real HTTP
+call — `framework/tool_registry.py`'s `_resolve_a2a_binding`. The binding is still just
+an entry in `tools:` (`{type: a2a, name: <n>, url: <agent-url>, skill: <a2a-skill-name>}`)
+— the graph compiler needs no new node type, since the A2A call is just another
+tool function under the hood, a plain synchronous `httpx.Client` (no
+`asyncio.run()`/sync-bridge needed the way MCP's async-only tools require — confirmed
+by hand `ToolNode` already dispatches every sync tool call, this one included, through
+its own worker thread, same finding §6/§8 already made).
+
+`binding.url` is the *specific remote agent's own* base URL — the same path
+`server.py`'s `/chat`/`/stream` endpoints live under (e.g.
+`http://host:8000/agents/memory-demo`), since multi-agent hosting is all `serve` builds
+today; standalone single-agent `serve <agent> --port N` is still open. `binding.skill`
+names which of that remote agent's own `a2a_skills` to call.
+
+⚠️ **Resolution fetches the real remote schema first, at resolve/compile time — a real
+bug found and fixed before this worked at all.** `StructuredTool.from_function` with no
+`args_schema` infers one from a bare `**kwargs` function signature, but that produces a
+schema with one field literally named `"kwargs"`, not "accept any top-level key" — a
+real call like `{"query": "x"}` silently resolved to an empty call, no error, no data,
+confirmed by hand. A permissive `extra="allow"` pydantic model with zero *declared*
+fields has the identical problem. The fix: `_resolve_a2a_binding` does a real `GET
+.../skills/<skill>/schema` first (mirroring MCP's own `client.get_tools()` discovering
+real schemas over the wire) and builds a matching concrete schema via `pydantic.
+create_model` from the real field names/types, confirmed by hand this forwards
+correctly. This is also *why* the remote agent's server has to already be up before a
+caller resolves an A2A tool pointing at it — a real ordering constraint, not just a
+style choice; see the `a2a-demo`/`memory-demo` example below for how this plays out
+with two `serve` processes.
+
+**Server side, §8: `a2a_skills: [...]` exposes named, already-resolved tools directly
+— bypassing that agent's own model/graph entirely.** `GET /skills/{skill}/schema` (the
+tool's real JSON schema) and `POST /skills/{skill}` (calls `tool.ainvoke()` on it
+directly) — a plain passthrough, per this section's own "default to native tools ... a
+dumb passthrough" framing (§13), just reached over HTTP. A name in `a2a_skills` not
+matching any resolved tool raises at `build_app()` time — same reasoning as
+`requires_approval`'s loud validation (§6): a skill someone believes is exposed but
+isn't is a materially worse failure than an error at startup. Resolving a served
+agent's tools once, directly (via the same `resolve_agent_tools()` `_compile_single_
+graph` itself calls), and handing that *same* resolved list into `compile_agent_graph`
+via a `precomputed_tools` seam avoids resolving every MCP server/knowledge base this
+config names twice — once for `a2a_skills` exposure, once more inside compilation.
+
+**Verified two ways.** A `TestClient`-driven round trip with fakes: a real `httpx.
+Client` (only its transport swapped for one dispatching straight into the same
+in-process ASGI app, not a real socket) doing a real schema `GET` then a real skill
+`POST`, both sides of the loop, no mocking of `tool_registry.py`'s own logic. And a
+real example, `examples/agents/memory-demo` (`a2a_skills: [remember, recall]`) +
+`examples/a2a-consumer/a2a-demo` (`type: a2a` pointing at it) — kept in **separate**
+agent directories deliberately: both under one `--agents-dir` would mean `a2a-demo`'s
+own compile-time schema fetch happens before `serve`'s `uvicorn.run()` even starts
+listening, a real bootstrapping problem, not a hypothetical one. A `docker-compose.yml`
+at repo root orchestrates the correct order for local dev — `memory-provider` first
+(with a healthcheck, not just `depends_on` alone, which only waits for the container to
+*start*, not the app inside it to answer), `a2a-consumer` second, sharing its network
+namespace (`network_mode: "service:memory-provider"`) so the consumer's config can
+keep pointing at a plain `127.0.0.1` URL. ⚠️ Unverified — sketched, not run: no Docker
+in the environment that wrote this, same caveat as README's earlier container section.
 
 ### 4. Model provider layer — **built: every `Provider` literal value resolves to something real**
 
@@ -356,9 +406,10 @@ between them — the second correctly recalled a fact the first had remembered,
 confirming real cross-*request* persistence through an actual server process, the exact
 scenario this design was for and the CLI's one-shot `run` structurally cannot show.
 
-**Server and client sides of A2A, both needed.** Every `serve`d agent is already an
-A2A *server* (§7). §3's `type: a2a` tool binding is the corresponding A2A *client* —
-one agent calling another agent's endpoint the same way the original's `agent_url` +
+**Server and client sides of A2A, both needed. Both built (v0.5).** Every `serve`d
+agent is already an A2A *server* — `a2a_skills: [...]` (see §3) exposes its own named
+tools directly. §3's `type: a2a` tool binding is the corresponding A2A *client* — one
+agent calling another agent's endpoint the same way the original's `agent_url` +
 `a2a_skills` fields imply, just made explicit as a tool-registry concern instead of an
 implicit config field. Both directions ship together; there's no case where a
 framework agent serves A2A but can't also consume it.
@@ -954,7 +1005,7 @@ this, not settled by this sketch.
 | v0.2 ✅ | Multi-provider model layer, tool registry (MCP + native tools), fallback models — all seven providers (§4), real `.with_fallbacks()` chaining, and MCP over stdio + streamable-http + SSE (§3) done, **including a live HTTP round trip** (a real server started outside this sandbox, then a real tool discovery + invocation through `ToolRegistry` and a full compiled graph) — v0.2's last loose end is closed. |
 | v0.3 ✅ | ~~Supervisor/subgraph composition (multi-agent)~~ ✅ (§2 — verified live: a real two-worker supervisor, real local models, no mocking, correctly routes a math question to one worker and a geography question to the other, both producing correct final answers), ~~checkpointer persistence~~ ✅ (§5, SQLite), ~~dynamic model routing~~ ✅ (§14, `framework/model_router.py` + `ReliabilityTracker` — verified live: the same real config routes a "debug" prompt to Anthropic and a "summarize" prompt to a local ollama model, with no ANTHROPIC_API_KEY set, failing only on the candidate that genuinely needed it) |
 | v0.4 ✅ | Corpus: ~~guidebooks + retriever-node fallback~~ ✅ (`framework/guidebook.py` — self-indexing reader + fallback retriever tool pair, interim always-on shape ahead of the lazy skill tier), ~~`SkillRegistry`/`load_skill` lazy tool~~ ✅ (`framework/skill_registry.py` — verified live against a real local model, which genuinely called `load_skill` and followed the loaded skill's structure), ~~inlined skill tiers~~ ✅ (`framework/inlined_skills.py` — agent-local + repo-root-common, verified live against `research-lookup`'s `citation_style` skill, dormant since v0.1, and precedence-tested against the lazy tier through a real compiled graph; `tools/<tool>/` per-tool tier deliberately not built — no shared named-tool-directory concept exists to hang it off); Memory & RAG (§13): ~~`knowledge_bases:` retriever tool~~ ✅ (`in_memory` backend, real disk persistence, verified through both direct tool invocation and a full compiled graph with `ToolNode` dispatch), ~~opt-in long-term memory via LangGraph `Store`~~ ✅ (`framework/memory.py` — verified live, twice, against a real local model recalling a fact across two independent `compile_agent_graph()` calls sharing one `Store`, no checkpointer involved) |
-| v0.5 (in progress) | ~~`serve` + streaming API~~ ✅ (`framework/server.py` — chat + `tokens`/`steps` streaming, pluggable auth, every agent compiled once at startup sharing one `Store`/checkpointer; verified live against a real running `uvicorn` process — chat, real token streaming, and two independent requests round-tripping a remembered fact with no thread shared, after finding and fixing a real bug: missing `thread_id` + an always-attached checkpointer raised on every request until `_invoke_config` was fixed to always supply one), ~~human-in-the-loop approval gates~~ ✅ (`framework/approval.py` — `requires_approval: [...]` wraps a named tool with `interrupt()`; verified live twice against a real local model, both approved and denied, plus a real HTTP pause/resume round trip that also surfaced and fixed a real gap — `ChatResponse` didn't echo back the `thread_id` a caller needs to resume with), A2A client (`type: a2a` tool binding) + `ops-triage` complex example (Decision 4) still open |
+| v0.5 (in progress) | ~~`serve` + streaming API~~ ✅ (`framework/server.py` — chat + `tokens`/`steps` streaming, pluggable auth, every agent compiled once at startup sharing one `Store`/checkpointer; verified live against a real running `uvicorn` process — chat, real token streaming, and two independent requests round-tripping a remembered fact with no thread shared, after finding and fixing a real bug: missing `thread_id` + an always-attached checkpointer raised on every request until `_invoke_config` was fixed to always supply one), ~~human-in-the-loop approval gates~~ ✅ (`framework/approval.py` — `requires_approval: [...]` wraps a named tool with `interrupt()`; verified live twice against a real local model, both approved and denied, plus a real HTTP pause/resume round trip that also surfaced and fixed a real gap — `ChatResponse` didn't echo back the `thread_id` a caller needs to resume with), ~~A2A client~~ ✅ (`type: a2a` tool binding, `tool_registry.py` — real schema discovery + a real synchronous `httpx` call; found and fixed a real bug along the way where a bare-`**kwargs` tool schema silently dropped every argument) + ~~server-side skill exposure~~ ✅ (`a2a_skills: [...]`, `server.py` — a real HTTP round trip verified both with `TestClient` and, sketched via a new `docker-compose.yml`, two real `serve` processes) — the full `ops-triage` complex example (Decision 4) is still open, though its two building blocks (A2A + `serve`) are both done |
 | v0.6 | Auth plugin interface, LangSmith/OTel observability, docs + example agents; resource authorization (§15) — identity-in-config + pluggable `Authorizer` + `authorize` node, paired here with the auth plugin work since both are about who's allowed to do what, though §15's A2A-identity-propagation sub-piece needs v0.5's A2A client to exist first |
 
 ## Decisions

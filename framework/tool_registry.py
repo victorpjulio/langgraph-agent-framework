@@ -4,21 +4,23 @@ Native `@tool` functions are looked up by name from a registry the caller
 populates. MCP servers (`type: mcp`) connect over stdio or HTTP (streamable-http
 or SSE) via `langchain-mcp-adapters` and resolve to *every* tool the server
 exposes — `name` labels the server binding, not a single tool. `type: a2a`
-remote-agent bindings still raise `NotImplementedError` naming their milestone,
-rather than disappearing silently — see PROJECT.md's note on the original
-framework's MCP failures being silent; this one deliberately isn't.
+(§8, v0.5) calls one named skill on another `serve`d agent over a real HTTP
+POST — see `_resolve_a2a_binding`.
 """
 
 from __future__ import annotations
 
 import asyncio
+from typing import Any
 
+import httpx
 from langchain_core.tools import BaseTool, StructuredTool
 from langchain_mcp_adapters.client import MultiServerMCPClient
+from pydantic import BaseModel, create_model
 
 from framework.config_schema import ToolBinding, ToolRef
 
-_BINDING_MILESTONE = {"a2a": "v0.5 (A2A client)"}
+_BINDING_MILESTONE: dict[str, str] = {}
 
 
 def _bridge_to_sync(async_tool: BaseTool) -> BaseTool:
@@ -83,6 +85,86 @@ def _resolve_mcp_binding(binding: ToolBinding) -> list[BaseTool]:
     return [_bridge_to_sync(t) for t in tools]
 
 
+_JSON_SCHEMA_TYPES: dict[str, type] = {
+    "string": str,
+    "integer": int,
+    "number": float,
+    "boolean": bool,
+    "array": list,
+    "object": dict,
+}
+
+
+def _build_args_schema(name: str, properties: dict) -> type[BaseModel]:
+    """Confirmed by hand, a real bug this avoids: `StructuredTool.from_
+    function` with no `args_schema` infers one from a plain `**kwargs`
+    function signature — but that produces a schema with one field
+    literally named `"kwargs"`, not "accept any top-level key," so a real
+    call like `{"query": "x"}` silently resolves to an empty call, no error,
+    no data. A permissive `model_config = ConfigDict(extra="allow")` with
+    zero *declared* fields has the exact same problem — LangChain's own
+    argument-forwarding only forwards fields it knows are declared.
+    `pydantic.create_model` with the *real* field names/types (fetched from
+    the remote skill's own schema — see `_resolve_a2a_binding`) is the
+    fix, confirmed by hand: a concretely-declared field forwards correctly."""
+    fields = {
+        field_name: (_JSON_SCHEMA_TYPES.get(spec.get("type"), Any), ...)
+        for field_name, spec in properties.items()
+    }
+    return create_model(f"{name}Args", **fields)
+
+
+def _resolve_a2a_binding(binding: ToolBinding) -> list[BaseTool]:
+    """§3/§8: `type: a2a` calls one named skill on another `serve`d agent.
+    `binding.url` is that specific agent's own base URL — the same path
+    `server.py`'s `/chat`/`/stream` endpoints live under, e.g.
+    `http://localhost:8000/agents/memory-demo` (multi-agent hosting is all
+    `serve` builds today; standalone single-agent `serve <agent> --port N`
+    is still open, so this is the URL shape that's actually reachable).
+    `binding.skill` names which of that agent's own `a2a_skills` to call —
+    `server.py`'s `/skills/{skill}` endpoint invokes that tool directly,
+    bypassing the remote agent's own model/graph entirely: a plain
+    passthrough, per §13's "default to native tools ... a dumb passthrough"
+    framing, just reached over HTTP instead of in-process.
+
+    Fetches the skill's real JSON-schema arg names/types from `server.py`'s
+    `/skills/{skill}/schema` at *resolve* time (once, same as MCP's own
+    `client.get_tools()` discovers real tool schemas over the wire) — the
+    local tool's schema mirrors the remote one exactly, so the model calls
+    it with the skill's real argument names, not a generic passthrough.
+
+    A plain synchronous `httpx.Client` — no `asyncio.run()`/sync-bridge
+    needed the way MCP's async-only tools require. `ToolNode` already
+    dispatches every sync tool call (this one included) through its own
+    worker thread, confirmed safe for exactly this reason (§6/§8)."""
+    if not binding.url or not binding.skill:
+        raise ValueError(f"a2a binding {binding.name!r} needs both 'url' and 'skill'")
+    base = binding.url.rstrip("/")
+    endpoint = f"{base}/skills/{binding.skill}"
+
+    with httpx.Client(timeout=30.0) as client:
+        schema_response = client.get(f"{endpoint}/schema")
+        schema_response.raise_for_status()
+        properties = schema_response.json()
+
+    args_schema = _build_args_schema(binding.name, properties)
+
+    def call(**kwargs):
+        with httpx.Client(timeout=30.0) as client:
+            response = client.post(endpoint, json=kwargs)
+            response.raise_for_status()
+            return response.json()["result"]
+
+    return [
+        StructuredTool.from_function(
+            func=call,
+            name=binding.name,
+            description=f"Calls the {binding.skill!r} skill on the remote agent at {binding.url}.",
+            args_schema=args_schema,
+        )
+    ]
+
+
 class ToolRegistry:
     """Maps native tool names to bound LangChain tools."""
 
@@ -102,6 +184,8 @@ class ToolRegistry:
         if isinstance(ref, ToolBinding):
             if ref.type == "mcp":
                 return _resolve_mcp_binding(ref)
+            if ref.type == "a2a":
+                return _resolve_a2a_binding(ref)
             raise NotImplementedError(
                 f"tool binding type={ref.type!r} (name={ref.name!r}) is not wired "
                 f"up until {_BINDING_MILESTONE[ref.type]} — see PROJECT.md §3"

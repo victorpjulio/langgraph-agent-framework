@@ -1,9 +1,11 @@
 import json
 
+import pytest
 from fastapi.testclient import TestClient
 from langchain_core.language_models.fake_chat_models import GenericFakeChatModel
 from langchain_core.messages import AIMessage
 from langgraph.checkpoint.memory import InMemorySaver
+from langgraph.store.memory import InMemoryStore
 
 from framework.server import ApiKeyAuth, NoAuth, build_app
 
@@ -11,12 +13,16 @@ FIXTURES_AGENTS_DIR = __import__("pathlib").Path(__file__).parent / "fixtures" /
 
 
 def _app(models=None, **kwargs):
-    """Defaults to a real InMemorySaver, matching cli.py's serve — every
-    served agent always has a checkpointer attached (real.py: `checkpointer
-    or InMemorySaver()`). A prior version of this helper defaulted to no
-    checkpointer at all, which let a real bug (below) pass every test here
-    while being broken in the one path that matters."""
+    """Defaults to a real InMemorySaver + InMemoryStore, matching cli.py's
+    serve exactly — every served agent always has both attached. A prior
+    version of this helper defaulted to no checkpointer at all, which let a
+    real bug pass every test here while being broken in the one path that
+    matters; memory_store had the identical gap once memory-agent's fixture
+    started declaring a2a_skills naming its own memory tools — build_app()
+    now validates a2a_skills against what actually resolved, and remember/
+    recall don't resolve at all without a memory_store."""
     kwargs.setdefault("checkpointer", InMemorySaver())
+    kwargs.setdefault("memory_store", InMemoryStore())
     return build_app(FIXTURES_AGENTS_DIR, skills_dir=FIXTURES_AGENTS_DIR / "skills", models=models, **kwargs)
 
 
@@ -228,4 +234,99 @@ def test_resume_without_thread_id_is_rejected():
     response = client.post("/agents/approval-agent/chat", json={"resume": {"approved": True}})
 
     assert response.status_code == 422
+
+
+def test_a2a_skill_schema_reflects_the_real_underlying_tool():
+    app = _app()
+    client = TestClient(app)
+
+    response = client.get("/agents/memory-agent/skills/remember/schema")
+
+    assert response.status_code == 200
+    assert response.json() == {"fact": {"title": "Fact", "type": "string"}}
+
+
+def test_a2a_skill_call_invokes_the_real_tool_directly_bypassing_the_model():
+    """§3/§8: calling a skill never touches the agent's own model at all —
+    confirmed here by not injecting a fake model for memory-agent and still
+    getting a correct result; if this went through the model/graph it would
+    need one (real credential-less construction doesn't mean a real answer)."""
+    store = InMemoryStore()
+    app = _app(memory_store=store)
+    client = TestClient(app)
+
+    remember_response = client.post(
+        "/agents/memory-agent/skills/remember", json={"fact": "the sky is blue"}
+    )
+    assert remember_response.status_code == 200
+    assert "the sky is blue" in remember_response.json()["result"]
+
+    recall_response = client.post("/agents/memory-agent/skills/recall", json={"query": "sky"})
+    assert recall_response.json()["result"] == [{"type": "text", "text": "the sky is blue"}]
+
+
+def test_a2a_skill_call_against_unknown_skill_returns_404():
+    app = _app()
+    client = TestClient(app)
+
+    response = client.post("/agents/memory-agent/skills/nope", json={})
+
+    assert response.status_code == 404
+
+
+def test_build_app_raises_when_a2a_skills_names_an_unresolved_tool(tmp_path):
+    (tmp_path / "broken-agent").mkdir()
+    (tmp_path / "broken-agent" / "config.yaml").write_text(
+        "name: broken-agent\n"
+        "model: {provider: anthropic, model: claude-sonnet-4-6}\n"
+        "graph: single\n"
+        "a2a_skills: [nonexistent_tool]\n"
+    )
+
+    with pytest.raises(ValueError, match="nonexistent_tool"):
+        build_app(tmp_path, skills_dir=tmp_path / "skills")
+
+
+def test_a2a_client_and_server_round_trip_end_to_end(monkeypatch):
+    """The full loop, both sides, no real socket: an a2a-bound tool
+    (tool_registry.py's real httpx client) calling this same server's real
+    skill endpoints, with httpx's transport swapped for one that dispatches
+    straight into this TestClient's own ASGI app instead of a real socket."""
+    import httpx
+
+    from framework.config_schema import ToolBinding
+    from framework.tool_registry import ToolRegistry
+
+    store = InMemoryStore()
+    app = _app(memory_store=store)
+    test_client = TestClient(app)
+    test_client.post("/agents/memory-agent/skills/remember", json={"fact": "remote fact"})
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        # Routes the "remote" call into the same in-process ASGI app via
+        # TestClient's own transport, instead of a real socket connection.
+        # content-type has to be forwarded explicitly — without it, the
+        # receiving app can't tell the body is JSON at all.
+        real_response = test_client.request(
+            request.method,
+            str(request.url).replace("http://test", ""),
+            content=request.read(),
+            headers={"content-type": request.headers.get("content-type", "")},
+        )
+        return httpx.Response(real_response.status_code, content=real_response.content)
+
+    real_client = httpx.Client
+    monkeypatch.setattr(
+        "framework.tool_registry.httpx.Client",
+        lambda **kwargs: real_client(transport=httpx.MockTransport(handler), **kwargs),
+    )
+
+    registry = ToolRegistry()
+    binding = ToolBinding(
+        type="a2a", name="memory_recall", url="http://test/agents/memory-agent", skill="recall"
+    )
+    resolved = registry.resolve([binding])
+
+    result = resolved[0].invoke({"query": "remote"})
+    assert result == [{"type": "text", "text": "remote fact"}]
 

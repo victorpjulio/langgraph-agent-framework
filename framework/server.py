@@ -50,11 +50,14 @@ from langgraph.graph.state import CompiledStateGraph
 from langgraph.store.base import BaseStore
 from langgraph.types import Command
 from langchain_core.messages import AIMessageChunk, HumanMessage
+from langchain_core.tools import BaseTool
 from pydantic import BaseModel, model_validator
 from sse_starlette.sse import EventSourceResponse
 
-from framework.agent_loader import load_and_compile_agent
+from framework.agent_loader import build_tool_registry, load_and_compile_agent
 from framework.cli import discover_agents
+from framework.config_schema import load_agent_config
+from framework.graph_compiler import resolve_agent_tools
 from framework.skill_registry import SkillRegistry
 
 
@@ -138,14 +141,42 @@ def build_app(
     models = models or {}
 
     graphs: dict[str, CompiledStateGraph] = {}
+    # §3/§8: a2a_skills[name] maps this agent's own exposed skill names to
+    # the already-resolved tool objects behind them — built once here,
+    # alongside compilation, via resolve_agent_tools() directly rather than
+    # a second call inside compile_agent_graph (which would resolve every
+    # MCP server/knowledge base/etc. this config names twice). A skill is
+    # called directly (tool.ainvoke()), bypassing this agent's own model
+    # entirely — a plain passthrough, per §13.
+    a2a_skills: dict[str, dict[str, BaseTool]] = {}
     for name in discover_agents(agents_dir):
         agent_dir = agents_dir / name
+        config = load_agent_config(agent_dir / "config.yaml")
+        tool_registry = build_tool_registry(agent_dir)
+        precomputed_tools = resolve_agent_tools(
+            config,
+            tool_registry,
+            checkpointer=checkpointer,
+            skill_registry=skill_registry,
+            memory_store=memory_store,
+            agent_dir=agent_dir,
+        )
+        tools_by_name = {t.name: t for t in precomputed_tools[0]}
+        unknown = set(config.a2a_skills) - set(tools_by_name)
+        if unknown:
+            raise ValueError(
+                f"agent {name!r}: a2a_skills {sorted(unknown)} match no resolved "
+                f"tool (resolved: {sorted(tools_by_name)}) — check for a typo"
+            )
+        a2a_skills[name] = {skill: tools_by_name[skill] for skill in config.a2a_skills}
+
         graphs[name] = load_and_compile_agent(
             agent_dir / "config.yaml",
             skill_registry=skill_registry,
             memory_store=memory_store,
             checkpointer=checkpointer,
             model=models.get(name),
+            precomputed_tools=precomputed_tools,
         )
 
     def _require_auth(authorization: str | None = Header(default=None)) -> None:
@@ -156,11 +187,30 @@ def build_app(
             raise HTTPException(status_code=404, detail=f"no agent named {name!r}")
         return graphs[name]
 
+    def _skill_for(name: str, skill: str) -> BaseTool:
+        if name not in graphs:
+            raise HTTPException(status_code=404, detail=f"no agent named {name!r}")
+        try:
+            return a2a_skills[name][skill]
+        except KeyError:
+            raise HTTPException(
+                status_code=404, detail=f"agent {name!r} has no skill named {skill!r}"
+            ) from None
+
     app = FastAPI(title="langgraph-agent-framework")
 
     @app.get("/agents", dependencies=[Depends(_require_auth)])
     def list_agents() -> dict[str, list[str]]:
         return {"agents": sorted(graphs)}
+
+    @app.get("/agents/{name}/skills/{skill}/schema", dependencies=[Depends(_require_auth)])
+    def skill_schema(name: str, skill: str) -> dict:
+        return _skill_for(name, skill).args
+
+    @app.post("/agents/{name}/skills/{skill}", dependencies=[Depends(_require_auth)])
+    async def call_skill(name: str, skill: str, body: dict) -> dict:
+        result = await _skill_for(name, skill).ainvoke(body)
+        return {"result": result}
 
     @app.post("/agents/{name}/chat", dependencies=[Depends(_require_auth)])
     async def chat(name: str, body: ChatRequest) -> ChatResponse:

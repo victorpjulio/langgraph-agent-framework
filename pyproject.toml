@@ -26,19 +26,23 @@ dependencies = [
     "fastapi==0.141.1",
     "uvicorn[standard]==0.53.0",
     "sse-starlette==3.4.11",
+    # §3 (v0.5) — the type: a2a tool binding's real HTTP client
+    # (tool_registry.py). Was previously only in the examples extra for
+    # research-lookup's tools.py; moved to core now that framework/ itself
+    # needs it too, rather than duplicating the same pin in two places.
+    "httpx==0.28.1",
 ]
 
 [project.optional-dependencies]
 dev = [
     "pytest==9.1.1",
 ]
-# httpx isn't a framework/ dependency — it's used only by the research-lookup
-# example's tools.py (§examples, excluded from the wheel per Decision 1). Kept
-# as an explicit extra rather than relying on it being present transitively
-# via anthropic/httpx-using packages, which is fragile if those ever change.
-examples = [
-    "httpx==0.28.1",
-]
+# examples/ itself is excluded from the wheel (Decision 1), but its own
+# dependencies beyond what framework/ already needs still go in this extra
+# rather than core. httpx moved to core dependencies above once
+# tool_registry.py (§3, A2A client) needed it too — research-lookup's
+# tools.py gets it from there now, nothing extra to declare here for it.
+examples = []
 
 [project.scripts]
 langgraph-agent = "framework.cli:main"

@@ -503,4 +503,64 @@ than a loud error at compile time — the difference between "missing a nice-to-
 precedent into a new "declared name, maybe unresolved" case without checking whether
 silently degrading is actually safe for that specific case.
 
+## `StructuredTool.from_function` with a bare `**kwargs` function silently drops every argument — confirmed by hand, cost a real debugging session
+
+`framework/tool_registry.py`'s A2A client tool originally had `def call(**kwargs)` with
+no explicit `args_schema`. Confirmed by hand: LangChain infers a schema from that
+signature with exactly one field, literally named `"kwargs"` — not "accept any
+top-level key." A real call like `{"query": "hello"}` matched no field in that inferred
+schema and silently resolved to calling `call()` with an empty dict — no error, no
+warning, just wrong data reaching the function. A permissive `pydantic.BaseModel` with
+`model_config = ConfigDict(extra="allow")` and *zero declared fields* has the identical
+problem — `_parse_input()` internally computes the right dict, but the layer that
+decides what to actually forward to `func` only forwards *declared* fields, checked by
+reading `BaseTool._parse_input`'s real source, not guessed. The fix: build a schema
+with the *real*, concrete field names via `pydantic.create_model(...)` — confirmed by
+hand a schema with an actual declared field forwards correctly. If a future tool wraps
+another callable generically without knowing its argument names ahead of time, this is
+the trap to check for first, not assume `**kwargs` "just works" the way it does in
+plain Python.
+
+## An A2A tool's schema-fetch happens at *compile* time, not call time — the remote agent's server has to already be listening before the caller resolves it
+
+`_resolve_a2a_binding` does a real HTTP `GET .../schema` when a config's tools get
+resolved (mirroring MCP's `client.get_tools()` timing) — not lazily, on first call.
+This is a real, load-bearing ordering constraint, not just a design note: two agents in
+the *same* `--agents-dir`, one calling the other via `type: a2a`, can never work, because
+`build_app()` compiles every agent in one loop *before* `uvicorn.run()` even starts
+listening — the dependent agent's schema fetch has nothing to connect to yet. This is
+why `examples/agents/memory-demo` (the provider) and `examples/a2a-consumer/a2a-demo`
+(the consumer) live in *separate* directories, served by two separate `serve`
+processes, the provider started first. True lazy resolution isn't a real fix either —
+`bind_tools()` needs a schema before the model can even be asked to consider calling
+the tool, so the schema fundamentally has to exist before any conversation happens.
+
+## `compile_agent_graph`'s tool resolution has a `precomputed_tools` seam specifically to avoid resolving the same config's tools twice
+
+`framework/server.py` needs a served agent's own resolved tools *outside* the compiled
+graph too (to expose `a2a_skills` as directly-callable endpoints) — without a seam,
+that means calling `resolve_agent_tools()` once for that purpose and `compile_agent_
+graph()` would call it *again* internally, spinning up every MCP subprocess, indexing
+every knowledge base, etc. twice per agent. `compile_agent_graph(..., precomputed_
+tools=(tools, extra_system_messages))` lets a caller that already resolved a config's
+tools hand them straight to compilation instead. If you're calling both
+`resolve_agent_tools()` and `compile_agent_graph()` for the same config, always use
+this seam — don't let the "just call both, it's simpler" instinct win, it's not simpler
+once you count the duplicated MCP servers.
+
+## Docker Compose's `network_mode: "service:X"` shares a container's network namespace — the real fix for `127.0.0.1` not crossing container boundaries
+
+Sketched (not run — no Docker in this environment) in `docker-compose.yml`: `a2a-demo`'s
+config hardcodes `url: http://127.0.0.1:8000/...`, which only reaches `memory-provider`'s
+container if `a2a-consumer` has no network namespace of its own — `network_mode:
+"service:memory-provider"` is the real Compose feature for this (the same mechanism
+sidecar containers use), not something invented for this case. Without it, `127.0.0.1`
+inside `a2a-consumer`'s own container means itself, not the other service — reaching
+another service normally needs its *service name* as the hostname instead, which would
+require the example's own config to be environment-aware. Sharing the network namespace
+avoids that, at the cost of both containers now sharing one port space (documented in
+the compose file: both ports are published on `memory-provider`, since `a2a-consumer`
+has no network stack of its own to publish from).
+
+
 

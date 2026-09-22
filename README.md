@@ -68,10 +68,10 @@ print(result["messages"][-1].content)
 
 ### Running it in a container
 
-Not something this project ships (see "Not a hosted product" above) — this is how you'd
-wrap the pip package in your own image. `--agents-dir` defaults to `./agents` (relative
-to cwd, `framework/cli.py`), so a container built with `WORKDIR /app` needs no baked-in
-path if agents are bind-mounted to `/app/agents`:
+Not something this project ships for *your own* agents (see "Not a hosted product"
+above) — this is how you'd wrap the pip package in your own image. `--agents-dir`
+defaults to `./agents` (relative to cwd, `framework/cli.py`), so a container built with
+`WORKDIR /app` needs no baked-in path if agents are bind-mounted to `/app/agents`:
 
 ```dockerfile
 FROM python:3.14-slim
@@ -210,12 +210,60 @@ tools:
 ```
 
 `name` on an `mcp` binding labels the *server*, not one tool — resolving it returns
-every tool that server exposes. `type: a2a` (calling another `langgraph-agent-
-framework` agent as a tool) is accepted by config but not wired up yet.
+every tool that server exposes.
 
 ```bash
 uv run python -m framework --agents-dir examples/agents run mcp-demo "reverse: hello"
 ```
+
+`type: a2a` calls one named skill on another `serve`d agent — its own section below,
+since it needs both sides (server-exposed skills + the client binding) to make sense.
+
+### A2A — calling another agent as a tool (`framework/tool_registry.py`, `framework/server.py`)
+
+`a2a_skills:` (server side) exposes named, already-resolved tools directly over
+HTTP, bypassing that agent's own model entirely; `type: a2a` (client side) calls one:
+
+```yaml
+# the served agent (e.g. examples/agents/memory-demo)
+memory: true
+a2a_skills: [remember, recall]
+```
+
+```yaml
+# the calling agent (e.g. examples/a2a-consumer/a2a-demo)
+tools:
+  - type: a2a
+    name: recall_shared_memory
+    url: http://127.0.0.1:8000/agents/memory-demo   # the remote agent's own base URL
+    skill: recall
+```
+
+```mermaid
+flowchart LR
+    Caller["a2a-demo's model"] -->|"recall_shared_memory(query)"| Client["httpx client"]
+    Client -->|"GET .../skills/recall/schema<br/>(once, at resolve time)"| Remote["memory-demo's server"]
+    Client -->|"POST .../skills/recall"| Remote
+    Remote -->|"tool.ainvoke() directly<br/>— memory-demo's own model never runs"| Result["result"]
+```
+
+⚠️ **The remote agent's server has to already be listening before the caller resolves
+this tool** — schema discovery is a real HTTP call at compile time, not lazy. Two
+agents that call each other can never live under the same `--agents-dir`/`serve`
+process for this reason; `memory-demo` and `a2a-demo` are in separate directories,
+served by two separate `serve` processes (provider started first):
+
+```bash
+uv run python -m framework --agents-dir examples/agents serve --port 8000
+# once that's up, in a second terminal:
+uv run python -m framework --agents-dir examples/a2a-consumer serve --port 8001
+```
+
+A `docker-compose.yml` at repo root orchestrates this ordering for local dev — a
+healthcheck (not just `depends_on` alone) waits for `memory-provider` to actually
+answer, then starts `a2a-consumer` sharing its network namespace so `127.0.0.1` still
+resolves correctly across the two containers. ⚠️ Unverified — sketched, not run, same
+caveat as the Dockerfile below.
 
 ### Model providers & fallback (`framework/model_provider.py`)
 
