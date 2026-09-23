@@ -351,6 +351,17 @@ answer, then starts `a2a-consumer` sharing its network namespace so `127.0.0.1` 
 resolves correctly across the two containers. ⚠️ Unverified — sketched, not run, same
 caveat as the Dockerfile below.
 
+**Identity propagates across the call (§15).** If the calling agent's own invocation
+carried `configurable.identity`/`workspace`, the A2A client sends them as two real HTTP
+headers (`X-A2A-Identity`, `X-A2A-Workspace` — not the JSON body, so a tool's own
+argument schema never has to make room for them), and the remote's `/skills/{skill}`
+endpoint parses them back into `configurable` for the invoked tool's own function to
+read. This bypasses the remote's graph entirely (a2a_skills always does), so it's data
+*availability* for the tool, not enforcement — `build_app()` refuses to start at all if
+an `a2a_skills`-exposed tool declares `authorization:`, since that check would silently
+never run on this path. Live-verified with a real local model deciding on its own to
+call an A2A tool with real identity/workspace, round-tripped through real headers.
+
 ### Model providers & fallback (`framework/model_provider.py`)
 
 ```yaml

@@ -11,17 +11,28 @@ POST — see `_resolve_a2a_binding`.
 from __future__ import annotations
 
 import asyncio
+import json
 from typing import Any
 
 import httpx
+from langchain_core.runnables import RunnableConfig
 from langchain_core.tools import BaseTool, StructuredTool
 from langchain_mcp_adapters.client import MultiServerMCPClient
 from pydantic import BaseModel, create_model
 
+from framework.authorization import Identity
 from framework.config_schema import ToolBinding, ToolRef
 from framework.tool_access import McpPolicy, apply_allow_deny, global_denies_for_binding
 
+# §15 (v0.6): the wire-format headers an A2A call carries the *calling*
+# context's identity/workspace over — a real HTTP header, not the JSON
+# body, so a tool's own argument schema never has to make room for them.
+# server.py's /skills/{skill} endpoint reads these same two names.
+A2A_IDENTITY_HEADER = "X-A2A-Identity"
+A2A_WORKSPACE_HEADER = "X-A2A-Workspace"
+
 _BINDING_MILESTONE: dict[str, str] = {}
+
 
 
 def _bridge_to_sync(async_tool: BaseTool) -> BaseTool:
@@ -155,7 +166,20 @@ def _resolve_a2a_binding(binding: ToolBinding) -> list[BaseTool]:
     A plain synchronous `httpx.Client` — no `asyncio.run()`/sync-bridge
     needed the way MCP's async-only tools require. `ToolNode` already
     dispatches every sync tool call (this one included) through its own
-    worker thread, confirmed safe for exactly this reason (§6/§8)."""
+    worker thread, confirmed safe for exactly this reason (§6/§8).
+
+    §15 identity propagation: `config: RunnableConfig` is an *additional*
+    parameter alongside `**kwargs` — confirmed by hand this doesn't leak
+    into the tool's own declared schema (LangChain recognizes `config` as a
+    special injectable parameter regardless of whether `args_schema` is
+    inferred or, as here, explicitly built) and that it really does arrive
+    at a plain function-based tool's own call, through `ToolNode`'s
+    threaded dispatch, inside a real compiled graph — not assumed from how
+    graph nodes receive it. `identity`/`workspace` travel as headers, not
+    the JSON body, so the wire format for the tool's own arguments never
+    changes: a remote call carries no identity/workspace at all if the
+    calling context has none, same "opt-in, no backing data -> absent, not
+    an error" shape used elsewhere in this framework."""
     if not binding.url or not binding.skill:
         raise ValueError(f"a2a binding {binding.name!r} needs both 'url' and 'skill'")
     base = binding.url.rstrip("/")
@@ -168,9 +192,18 @@ def _resolve_a2a_binding(binding: ToolBinding) -> list[BaseTool]:
 
     args_schema = _build_args_schema(binding.name, properties)
 
-    def call(**kwargs):
+    def call(config: RunnableConfig, **kwargs):
+        headers = {}
+        configurable = (config or {}).get("configurable", {})
+        identity = configurable.get("identity")
+        workspace = configurable.get("workspace")
+        if identity is not None:
+            identity_dict = identity.model_dump() if isinstance(identity, Identity) else identity
+            headers[A2A_IDENTITY_HEADER] = json.dumps(identity_dict)
+        if workspace is not None:
+            headers[A2A_WORKSPACE_HEADER] = workspace
         with httpx.Client(timeout=30.0) as client:
-            response = client.post(endpoint, json=kwargs)
+            response = client.post(endpoint, json=kwargs, headers=headers)
             response.raise_for_status()
             return response.json()["result"]
 

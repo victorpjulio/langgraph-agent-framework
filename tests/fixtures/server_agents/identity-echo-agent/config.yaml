@@ -1,0 +1,9 @@
+name: identity-echo-agent
+model:
+  provider: anthropic
+  model: claude-sonnet-4-6
+graph: single
+tools:
+  - echo_identity
+a2a_skills:
+  - echo_identity

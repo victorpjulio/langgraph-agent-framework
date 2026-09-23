@@ -63,6 +63,7 @@ from framework.graph_compiler import resolve_agent_tools
 from framework.observability import build_observability_callbacks
 from framework.skill_registry import SkillRegistry
 from framework.tool_access import McpPolicy
+from framework.tool_registry import A2A_IDENTITY_HEADER, A2A_WORKSPACE_HEADER
 
 
 class AuthStrategy(Protocol):
@@ -219,6 +220,24 @@ def build_app(
                 f"agent {name!r}: a2a_skills {sorted(unknown)} match no resolved "
                 f"tool (resolved: {sorted(tools_by_name)}) — check for a typo"
             )
+        # §15: a2a_skills bypasses this agent's own graph entirely (that's
+        # the whole point — a plain passthrough), which means the graph's
+        # own authorize node never runs for a call reaching a skill this
+        # way. Exposing an authorization:-gated tool via a2a_skills would
+        # silently skip the only enforcement point that config declared —
+        # raise loudly here rather than let that be a quiet gap, same
+        # "misconfigured safety-relevant field must not silently degrade"
+        # posture as requires_approval's own compile-time validation.
+        tool_authorizations = precomputed_tools[2]
+        gated_but_exposed = set(config.a2a_skills) & set(tool_authorizations)
+        if gated_but_exposed:
+            raise ValueError(
+                f"agent {name!r}: a2a_skills {sorted(gated_but_exposed)} declare "
+                "authorization: (§15), but a2a_skills bypasses the graph's "
+                "authorize node entirely — exposing them this way would "
+                "silently skip that check. Don't expose an authorization-gated "
+                "tool via a2a_skills."
+            )
         a2a_skills[name] = {skill: tools_by_name[skill] for skill in config.a2a_skills}
 
         graphs[name] = load_and_compile_agent(
@@ -260,8 +279,39 @@ def build_app(
         return _skill_for(name, skill).args
 
     @app.post("/agents/{name}/skills/{skill}", dependencies=[Depends(_require_auth)])
-    async def call_skill(name: str, skill: str, body: dict) -> dict:
-        result = await _skill_for(name, skill).ainvoke(body)
+    async def call_skill(
+        name: str,
+        skill: str,
+        body: dict,
+        x_a2a_identity: str | None = Header(default=None, alias=A2A_IDENTITY_HEADER),
+        x_a2a_workspace: str | None = Header(default=None, alias=A2A_WORKSPACE_HEADER),
+    ) -> dict:
+        # §15: relays whatever identity/workspace the *calling* agent's own
+        # context carried (tool_registry.py's _resolve_a2a_binding sends
+        # these same two header names) into this call's own configurable —
+        # available to the invoked tool's own function if it reads config
+        # directly. This bypasses the graph entirely (a2a_skills always
+        # does — see build_app()'s own note on why an authorization:-gated
+        # tool can't be exposed this way), so this is data availability,
+        # not enforcement.
+        #
+        # ⚠️ Always pass a real, explicit config — never `None` — even when
+        # configurable ends up empty. Confirmed by hand, a real bug this
+        # avoids: `.ainvoke(body, config=None)` doesn't start a clean,
+        # isolated config; LangChain's own contextvar-based propagation
+        # (`var_child_runnable_config`) means `config=None` inherits
+        # whatever *ambient* config happens to be active in the current
+        # context instead — real data leakage if this endpoint is ever
+        # reached from inside another LangChain call already running in the
+        # same process (exactly what a two-agent same-process embedding, or
+        # this framework's own TestClient-driven tests, can do). An
+        # explicit `{"configurable": {}}` has no such leakage.
+        configurable: dict = {}
+        if x_a2a_identity is not None:
+            configurable["identity"] = json.loads(x_a2a_identity)
+        if x_a2a_workspace is not None:
+            configurable["workspace"] = x_a2a_workspace
+        result = await _skill_for(name, skill).ainvoke(body, config={"configurable": configurable})
         return {"result": result}
 
     @app.post("/agents/{name}/chat", dependencies=[Depends(_require_auth)])

@@ -304,6 +304,71 @@ def test_a2a_binding_calls_the_real_httpx_stack_via_a_mock_transport(monkeypatch
     assert b"what are widgets" in captured["body"]
 
 
+def test_a2a_binding_forwards_identity_and_workspace_as_headers(monkeypatch):
+    """§15: identity/workspace travel as real HTTP headers, not the JSON
+    body — confirmed here the header names match server.py's own constants
+    and that the body still carries only the tool's own declared args."""
+    captured = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.method == "GET":
+            return httpx.Response(200, json={"query": {"type": "string"}})
+        captured["headers"] = dict(request.headers)
+        captured["body"] = request.read()
+        return httpx.Response(200, json={"result": "widgets are small parts"})
+
+    real_client = httpx.Client
+    monkeypatch.setattr(
+        "framework.tool_registry.httpx.Client",
+        lambda **kwargs: real_client(transport=httpx.MockTransport(handler), **kwargs),
+    )
+
+    registry = ToolRegistry()
+    binding = ToolBinding(
+        type="a2a", name="knowledge_base", url="http://localhost:8102/agents/rag-agent", skill="retrieve"
+    )
+    resolved = registry.resolve([binding])
+
+    result = resolved[0].invoke(
+        {"query": "what are widgets"},
+        config={"configurable": {"identity": {"subject": "alice", "claims": {}}, "workspace": "ws-1"}},
+    )
+
+    assert result == "widgets are small parts"
+    assert captured["headers"]["x-a2a-identity"] == '{"subject": "alice", "claims": {}}'
+    assert captured["headers"]["x-a2a-workspace"] == "ws-1"
+    assert captured["body"] == b'{"query":"what are widgets"}'
+
+
+def test_a2a_binding_sends_no_identity_headers_when_configurable_has_none(monkeypatch):
+    """Opt-in, no backing data -> absent, not an error — same shape used
+    elsewhere in this framework (skill_registry=None, memory_store=None)."""
+    captured = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.method == "GET":
+            return httpx.Response(200, json={"query": {"type": "string"}})
+        captured["headers"] = dict(request.headers)
+        return httpx.Response(200, json={"result": "widgets are small parts"})
+
+    real_client = httpx.Client
+    monkeypatch.setattr(
+        "framework.tool_registry.httpx.Client",
+        lambda **kwargs: real_client(transport=httpx.MockTransport(handler), **kwargs),
+    )
+
+    registry = ToolRegistry()
+    binding = ToolBinding(
+        type="a2a", name="knowledge_base", url="http://localhost:8102/agents/rag-agent", skill="retrieve"
+    )
+    resolved = registry.resolve([binding])
+
+    resolved[0].invoke({"query": "what are widgets"})
+
+    assert "x-a2a-identity" not in captured["headers"]
+    assert "x-a2a-workspace" not in captured["headers"]
+
+
 def test_a2a_binding_propagates_a_real_non_2xx_response(monkeypatch):
     def handler(request: httpx.Request) -> httpx.Response:
         if request.method == "GET":

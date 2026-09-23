@@ -696,6 +696,30 @@ the actual installed version rather than assuming a specific error-handling defa
 from memory or generic docs — this is exactly the kind of detail that varies by
 version and is easy to get backwards.
 
+## `tool.ainvoke(body, config=None)` doesn't start a clean config — it inherits whatever ambient LangChain context happens to be active
+
+Building §15's A2A identity propagation (`server.py`'s `/skills/{skill}` endpoint),
+the original code passed `config=None` whenever no identity/workspace headers were
+sent, on the reasoning that "no data to add" should mean "no config." Caught live: a
+real local model (`qwen3.8`) calling a real `type: a2a` tool with no identity supplied
+raised `PydanticSerializationError: Unable to serialize unknown type: <class
+'function'>` — the endpoint's own `config=None` had inherited the *calling* agent's
+own live Pregel runtime object (a dict genuinely containing live function/method
+references, the same `__pregel_call`/`__pregel_send`/etc. keys already documented
+elsewhere in this file) from LangChain's contextvar-based config propagation
+(`langchain_core.runnables.config.var_child_runnable_config`) — because the live-check
+harness ran both the calling agent and the "remote" endpoint in the same process/
+thread (no second real `serve` process — this sandbox still denies binding a real
+listening socket). Confirmed by hand with a minimal repro, isolated from any graph:
+set an ambient config via that same contextvar, then call `tool.ainvoke(x, config=
+None)` — it inherits the ambient dict verbatim; `tool.ainvoke(x, config={"configurable":
+{}})` does not. Fixed by never passing `config=None`, always an explicit dict even when
+empty. General lesson: `config=None` is not "no config" to a LangChain `Runnable` — it
+means "whatever's ambient," and any endpoint that could ever be reached from inside
+another already-running LangChain call (which a same-process A2A-style dispatch is a
+completely ordinary way to end up doing) needs an explicit, real config to guarantee
+isolation, not a `None` that's silently correct only by accident of caller context.
+
 
 
 

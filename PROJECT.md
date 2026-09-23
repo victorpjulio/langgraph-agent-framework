@@ -1064,12 +1064,65 @@ integration path, likely calling something registry-shaped directly rather than 
 through `Authorizer.check()` at all. Not designed here — deliberately left as a named
 gap rather than bent to fit the single-resource shape above.
 
-⚠️ **Real cross-milestone dependency, same shape as §14's tie to §13's `Store`:**
-identity needs to reach a remote agent across a `type: a2a` tool call (§3/§8, v0.5) —
-that's a wire-format concern (a header or field carrying `Identity`) that doesn't
-exist yet. **Still open, deliberately** — A2A itself is built (v0.5), but propagating
-identity *across* an A2A call is a real, separate wire-format decision this pass
-didn't make; a `type: a2a` call today carries no identity at all.
+⚠️→✅ **Real cross-milestone dependency, same shape as §14's tie to §13's `Store` —
+resolved.** Identity needed a wire format to reach a remote agent across a `type: a2a`
+tool call (§3/§8, v0.5); it now does. `tool_registry.py`'s `_resolve_a2a_binding` reads
+`identity`/`workspace` from the calling context's own `configurable` (confirmed by hand
+that a plain function-based tool — not just a graph node — really does receive its own
+invocation's `RunnableConfig` when its underlying function declares a `config:
+RunnableConfig` parameter, through `ToolNode`'s threaded dispatch, inside a real
+compiled graph) and forwards them as two real HTTP headers, `X-A2A-Identity` (JSON) and
+`X-A2A-Workspace` — headers, not the JSON body, so a tool's own argument schema never
+has to make room for them. `server.py`'s `/skills/{skill}` endpoint parses the same two
+header names into `configurable`, available to whatever the invoked tool's own function
+does with it — this bypasses the remote agent's graph entirely (same as it already did
+before this pass; a2a_skills is a passthrough), so this is data *availability*, not
+enforcement. If a calling context has no identity/workspace at all, no headers are sent
+— same "opt-in, no backing data -> absent, not an error" shape used elsewhere in this
+framework.
+
+⚠️ **A real, live-caught bug this pass found and fixed: passing `config=None` to
+`.ainvoke()` doesn't start a clean, isolated config.** LangChain's own contextvar-based
+propagation (`var_child_runnable_config`) means `config=None` inherits whatever
+*ambient* config happens to be active in the current context instead — confirmed by
+hand with a minimal repro (set an ambient config via the contextvar, `config=None`
+inherited it verbatim; `config={"configurable": {}}` didn't). Caught live: a real local
+model (`qwen3.8`) calling a real `type: a2a` tool with no identity supplied raised
+`PydanticSerializationError: Unable to serialize unknown type: <class 'function'>` —
+the "remote" `/skills/{skill}` endpoint's own `config=None` had inherited the *calling*
+agent's own live Pregel runtime object (genuinely containing live function/method
+references) from the ambient contextvar, because the live-check harness ran both sides
+in the same process/thread (no real second `serve` process — binding a real listening
+socket is still denied in this sandbox, the same constraint the original A2A feature
+hit). Fixed by always passing an explicit `{"configurable": configurable}`, never
+`None`, in `call_skill`. A regression test reproduces the exact leakage shape (an
+ambient config set via the same contextvar before the request) and is confirmed by hand
+to fail without the fix.
+
+**Also new: a safety net against a genuinely silent gap this pass would otherwise have
+left.** `a2a_skills` bypasses the graph's `authorize` node entirely (it always has —
+that's the "plain passthrough" §13 already documents), so exposing a tool that declares
+`authorization:` via `a2a_skills` would silently skip the only enforcement point that
+config named. `build_app()` now raises at startup if any name in `a2a_skills` also
+appears in the agent's own `tool_authorizations` — same "misconfigured safety-relevant
+field must not silently degrade" posture as `requires_approval`'s own compile-time
+checkpointer validation.
+
+**Verified live, no mocking of the model or the A2A/HTTP code path**: a real local
+model (`qwen3.8`) making its own decision to call a real `type: a2a` tool, routed
+through a `TestClient`-backed "remote" agent (`identity-echo-agent`, a new test
+fixture whose one tool echoes back its own `configurable`) — non-A2A traffic (the
+model's own real Ollama calls) passed through to the real network unmodified, only the
+A2A endpoint's own host was intercepted. With `identity`/`workspace` supplied at invoke
+time, the model reported back exactly what the remote received — the real values,
+round-tripped through real HTTP headers. With none supplied, confirmed (after the fix)
+an empty object, not a leak.
+
+**Also unit/integration-tested** (`tests/test_tool_registry.py`, `tests/test_server.py`):
+headers sent when identity/workspace are present and their exact values, no headers
+sent when absent, the body still carrying only the tool's own declared args, the
+ambient-config-leakage regression test, and the `build_app()` startup raise for an
+authorization-gated skill exposed via `a2a_skills`.
 
 **Resolved: how a native tool reference attaches an `authorization:` block.**
 `ToolBinding.type` now defaults to `"native"` — a config author writes `{name:
@@ -1151,7 +1204,6 @@ and the loud raise when `authorization:` is declared with no `authorizer:` confi
   original sketch — a `list_*`-style tool needs its own integration path, likely
   calling something registry-shaped directly rather than `Authorizer.check()`. Not
   designed, not built.
-- **A2A identity propagation** — see the cross-milestone dependency note above.
 
 ### 16. Curated tool access — **built**: three static, config-time allow/deny layers
 

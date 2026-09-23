@@ -36,7 +36,9 @@ def test_list_agents_returns_discovered_names():
     response = client.get("/agents")
 
     assert response.status_code == 200
-    assert response.json() == {"agents": ["approval-agent", "echo-agent", "memory-agent"]}
+    assert response.json() == {
+        "agents": ["approval-agent", "echo-agent", "identity-echo-agent", "memory-agent"]
+    }
 
 
 def test_chat_returns_the_fake_models_response():
@@ -434,3 +436,106 @@ def test_a2a_client_and_server_round_trip_end_to_end(monkeypatch):
     result = resolved[0].invoke({"query": "remote"})
     assert result == [{"type": "text", "text": "remote fact"}]
 
+
+
+def test_call_skill_threads_identity_and_workspace_headers_into_configurable():
+    """§15: server.py's /skills/{skill} endpoint parses the two A2A header
+    names tool_registry.py's client side sends, and makes them available to
+    the invoked tool's own function via configurable — real end to end
+    through a TestClient-driven ASGI request, not a direct function call."""
+    app = _app()
+    client = TestClient(app)
+
+    response = client.post(
+        "/agents/identity-echo-agent/skills/echo_identity",
+        json={"x": "hi"},
+        headers={
+            "X-A2A-Identity": '{"subject": "alice", "claims": {}}',
+            "X-A2A-Workspace": "ws-1",
+        },
+    )
+
+    assert response.status_code == 200
+    assert response.json() == {
+        "result": {"identity": {"subject": "alice", "claims": {}}, "workspace": "ws-1"}
+    }
+
+
+def test_call_skill_with_no_identity_headers_gets_empty_configurable():
+    app = _app()
+    client = TestClient(app)
+
+    response = client.post("/agents/identity-echo-agent/skills/echo_identity", json={"x": "hi"})
+
+    assert response.status_code == 200
+    assert response.json() == {"result": {}}
+
+
+def test_call_skill_does_not_leak_ambient_langchain_config_when_no_headers_sent():
+    """Regression test for a real bug caught live: a call with no identity
+    headers must not inherit whatever *ambient* LangChain config happens to
+    be active in the current context (LangChain's own contextvar-based
+    propagation, `var_child_runnable_config`) — confirmed by hand that
+    `.ainvoke(body, config=None)` does exactly that, while an explicit
+    `{"configurable": {}}` doesn't. Reproduces the actual leakage shape: an
+    ambient config set on the same context this request runs in (the same
+    thing that happens for real when one agent's tool execution calls this
+    endpoint from within its own already-running graph)."""
+    from langchain_core.runnables.config import var_child_runnable_config
+
+    app = _app()
+    client = TestClient(app)
+
+    token = var_child_runnable_config.set(
+        {"configurable": {"identity": {"subject": "should-not-leak"}, "workspace": "should-not-leak"}}
+    )
+    try:
+        response = client.post("/agents/identity-echo-agent/skills/echo_identity", json={"x": "hi"})
+    finally:
+        var_child_runnable_config.reset(token)
+
+    assert response.json() == {"result": {}}
+
+
+def test_build_app_raises_when_an_authorization_gated_tool_is_exposed_via_a2a_skills(tmp_path):
+    """§15: a2a_skills bypasses the graph's authorize node entirely, so
+    exposing an authorization:-gated tool this way would silently skip the
+    only enforcement point that config declared — build_app() must catch
+    this at startup, not let it be a live, silent gap."""
+    agent_dir = tmp_path / "agents" / "gated-a2a-agent"
+    agent_dir.mkdir(parents=True)
+    (agent_dir / "config.yaml").write_text(
+        """
+name: gated-a2a-agent
+model:
+  provider: anthropic
+  model: claude-sonnet-4-6
+authorizer: tests.fixtures.fake_authorizer:ALWAYS_ALLOW
+tools:
+  - name: read_thing
+    authorization:
+      resource_type: thing
+      action: viewer
+      resource_id_from: thing_id
+a2a_skills:
+  - read_thing
+"""
+    )
+    (agent_dir / "tools.py").write_text(
+        "from langchain_core.tools import tool\n"
+        "\n"
+        "@tool\n"
+        "def read_thing(thing_id: str) -> str:\n"
+        '    """Read a thing."""\n'
+        "    return f\"contents of {thing_id}\"\n"
+        "\n"
+        "TOOLS = [read_thing]\n"
+    )
+
+    with pytest.raises(ValueError, match="bypasses the graph's authorize node"):
+        build_app(
+            tmp_path / "agents",
+            skills_dir=tmp_path / "agents" / "skills",
+            checkpointer=InMemorySaver(),
+            memory_store=InMemoryStore(),
+        )
