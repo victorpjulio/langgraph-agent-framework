@@ -61,6 +61,7 @@ from framework.cli import discover_agents
 from framework.config_schema import load_agent_config
 from framework.graph_compiler import resolve_agent_tools
 from framework.observability import build_observability_callbacks
+from framework.reliability import ReliabilityTracker
 from framework.skill_registry import SkillRegistry
 from framework.tool_access import McpPolicy
 from framework.tool_registry import A2A_IDENTITY_HEADER, A2A_WORKSPACE_HEADER
@@ -206,6 +207,15 @@ def build_app(
     auth = auth or NoAuth()
     skill_registry = SkillRegistry(skills_dir)
     models = models or {}
+    # §14 (v0.7): one shared tracker across every served agent, backed by the
+    # same Store `memory: true` already uses (a different namespace) — real
+    # cross-restart/cross-replica circuit-breaker state if --store-db points
+    # at Postgres, in-memory-per-process otherwise, same posture memory_store
+    # itself already has. Only agents with model_router: configured ever
+    # actually read it; constructing one unconditionally is cheap (no I/O
+    # until record_success/failure/is_open are called) and matches how
+    # checkpointer/memory_store are already shared uniformly.
+    reliability_tracker = ReliabilityTracker(store=memory_store)
 
     graphs: dict[str, CompiledStateGraph] = {}
     # §3/§8: a2a_skills[name] maps this agent's own exposed skill names to
@@ -259,6 +269,7 @@ def build_app(
             agent_dir / "config.yaml",
             skill_registry=skill_registry,
             memory_store=memory_store,
+            reliability_tracker=reliability_tracker,
             checkpointer=checkpointer,
             model=models.get(name),
             precomputed_tools=precomputed_tools,

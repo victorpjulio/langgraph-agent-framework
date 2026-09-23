@@ -838,10 +838,53 @@ one empirically-tracked metric, rather than building a second, weaker mechanism 
 to it.
 
 **A shared `ReliabilityTracker`, owned by neither fallback nor the router.** Per-
-candidate rolling outcome counts (in-memory for v0 — no cross-restart persistence yet;
-that's a natural fit for §13's `Store` once it exists, not a v0.3 blocker). Two
-mechanically-detectable signals feed it, deliberately excluding anything that would
-need a grader call:
+candidate rolling outcome counts. **Store-backed persistence closed (v0.7)**: an
+optional `store=` (the same `Store` `memory: true` already uses, a different
+namespace) gives cross-restart/cross-replica persistence — the "natural fit for §13's
+`Store` once it exists" this section named at v0.3. `store=None` (the default)
+keeps the original in-memory-only-for-this-process behavior exactly as before.
+
+⚠️→✅ **A real gap this pass found and closed, distinct from the Store work itself:
+`cli.py`/`server.py` never actually constructed a `ReliabilityTracker` at all before
+v0.7** — `compile_agent_graph` always accepted and threaded `reliability_tracker`
+correctly, but neither real entry point ever passed one in; every test exercising it
+did so via direct injection. So the feature was fully built and fully tested but
+never actually *ran* outside a test, in either the CLI or `serve`. Fixed: `main()`'s
+`run` branch and `server.py`'s `build_app()` now always construct one, backed by
+whichever `Store` is already in play (`--store-db` if given, else the same throwaway
+`InMemoryStore` `memory: true` would get) — cheap to construct even when unused (no
+I/O until `record_success`/`record_failure`/`is_open` are actually called), so every
+agent gets one uniformly, matching how `checkpointer`/`memory_store` are already
+shared.
+
+**This surfaced the tracker's real read/write asymmetry, confirmed as intentional, not
+a bug**: only the *static* fallback path (`wrap_with_tracked_fallback`, used by
+`model:`+`fallback_model:`) ever calls `record_success`/`record_failure` — the dynamic
+`model_router` path only ever calls `is_open()`, never records anything itself. This
+matches this section's own original framing exactly ("fed by fallback's error-
+observation point, read by the router") — a deliberate cross-agent signal design: one
+agent's static fallback observing a real failure should inform a *different* agent's
+router decision, if they share one tracker. Before v0.7's wiring fix, this could never
+actually happen in `serve`/`run`, since no shared tracker ever existed to carry the
+signal between agents in the first place.
+
+**Verified live, no mocking anywhere**: a real local model setup — one agent with a
+genuinely nonexistent `ollama` model name as its primary (a real invocation, a real
+failure) and a real `qwen3.8` fallback; a second, separately-compiled `model_router`
+agent, its own independent `ReliabilityTracker` instance sharing only the same real
+`Store` object, listing that exact failing `(provider, model)` pair as a candidate
+tagged to match the test prompt. The router agent correctly skipped it and used
+`qwen3.8` instead — a real routing decision changed by a real failure recorded by a
+completely different agent, through real persisted state, not asserted from mocks.
+Also unit/integration-tested (`tests/test_reliability.py`, extended
+`tests/test_graph_compiler.py`): real `Store` round trips (`InMemoryStore`, not
+mocked), rolling-window truncation surviving a reload from a wider-configured
+tracker's own persisted history, and the no-`store` default behaving exactly as
+before.
+
+Two mechanically-detectable signals feed the tracker, deliberately excluding
+anything that would need a grader call:
+
 - **API/transport errors** — timeouts, auth failures, non-2xx responses.
 - **Tool-call schema validation failures** — a tool call whose args don't match the
   tool's schema is a concrete, mechanically-detectable event, and it's the closest
@@ -1394,7 +1437,7 @@ lets a caller influence tool selection, this section is where that lock belongs.
 | v0.4 ✅ | Corpus: ~~guidebooks + retriever-node fallback~~ ✅ (`framework/guidebook.py` — self-indexing reader + fallback retriever tool pair, interim always-on shape ahead of the lazy skill tier), ~~`SkillRegistry`/`load_skill` lazy tool~~ ✅ (`framework/skill_registry.py` — verified live against a real local model, which genuinely called `load_skill` and followed the loaded skill's structure), ~~inlined skill tiers~~ ✅ (`framework/inlined_skills.py` — agent-local + repo-root-common, verified live against `research-lookup`'s `citation_style` skill, dormant since v0.1, and precedence-tested against the lazy tier through a real compiled graph; `tools/<tool>/` per-tool tier deliberately not built — no shared named-tool-directory concept exists to hang it off); Memory & RAG (§13): ~~`knowledge_bases:` retriever tool~~ ✅ (`in_memory` backend, real disk persistence, verified through both direct tool invocation and a full compiled graph with `ToolNode` dispatch), ~~opt-in long-term memory via LangGraph `Store`~~ ✅ (`framework/memory.py` — verified live, twice, against a real local model recalling a fact across two independent `compile_agent_graph()` calls sharing one `Store`, no checkpointer involved) |
 | v0.5 ✅ | ~~`serve` + streaming API~~ ✅ (`framework/server.py` — chat + `tokens`/`steps` streaming, pluggable auth, every agent compiled once at startup sharing one `Store`/checkpointer; verified live against a real running `uvicorn` process — chat, real token streaming, and two independent requests round-tripping a remembered fact with no thread shared, after finding and fixing a real bug: missing `thread_id` + an always-attached checkpointer raised on every request until `_invoke_config` was fixed to always supply one), ~~human-in-the-loop approval gates~~ ✅ (`framework/approval.py` — `requires_approval: [...]` wraps a named tool with `interrupt()`; verified live twice against a real local model, both approved and denied, plus a real HTTP pause/resume round trip that also surfaced and fixed a real gap — `ChatResponse` didn't echo back the `thread_id` a caller needs to resume with), ~~A2A client~~ ✅ (`type: a2a` tool binding, `tool_registry.py` — real schema discovery + a real synchronous `httpx` call; found and fixed a real bug along the way where a bare-`**kwargs` tool schema silently dropped every argument) + ~~server-side skill exposure~~ ✅ (`a2a_skills: [...]`, `server.py` — a real HTTP round trip verified both with `TestClient` and, sketched via a new `docker-compose.yml`, two real `serve` processes), ~~`ops-triage` complex example~~ ✅ (Decision 4 — `examples/ops-triage/`, three agents across two `serve` processes; found and fixed one more real bug, `guidebooks[].path` never getting the same relative-path resolution `workers[].config` already had; verified via the real committed configs and, live, two real `serve` processes plus a real `claude-sonnet-4-6` triage session exercising every tool, the guidebook, both skills, and cross-thread memory together — the model caught a real, documented limitation of `find_root_cause_tool`'s own output instead of trusting it blindly) |
 | v0.6 ✅ | ~~Auth plugin interface~~ ✅ (§8 — `OidcAuth`, real JWT/JWKS verification via `PyJWT`, live-verified with real cryptography per §8's own notes), ~~LangSmith/OTel observability~~ ✅ (§9 — real OTel spans as the fallback when LangSmith tracing isn't configured, live-verified via a real console exporter against a real local model and a real MCP tool), docs + example agents; ~~resource authorization~~ ✅ (§15 — identity-in-config + pluggable `Authorizer` + `authorize` node, live-verified against a real local model and a real `Authorizer` through the actual CLI; A2A-identity-propagation remains a named, deliberately open sub-piece) |
-| v0.7 🚧 | **Theme: production persistence + closing this cycle's own named follow-ups.** ~~Postgres-backed checkpointer~~ ✅ (§5) and ~~`Store`~~ ✅ (§13): SQLite/`InMemoryStore` persist across CLI invocations on one machine, not across multiple running `serve` instances sharing state, which is exactly what a real multi-process deployment needs — both sections named this gap explicitly when they shipped; closed via `--checkpoint-db`/`--store-db` accepting a `postgresql://` URI, backend inferred from the string's own scheme. ~~Identity into `server.py`'s HTTP surface~~ ✅ (§8/§15): `ChatRequest`/`StreamRequest` gained `identity`/`workspace` fields — the smaller follow-up §15 itself named the moment the CLI-only `--identity`/`--workspace` path shipped, now closed the same way A2A propagation closed the other named identity gap. `ReliabilityTracker` migrated onto `Store` (§14): in-memory-only today, explicitly flagged as "a natural fit for `Store` once it exists" — it now does. The `ops-triage` guidebook fallback gap (§10/Decision 4): its below-threshold retriever is a local `KnowledgeBaseConfig`, not the remote `knowledge_base` A2A skill the original sketch called for and its own comment claimed — a real, already-documented discrepancy between sketch and build. Deliberately excludes several other named-open items with no forcing function yet: `pipeline` topology (§2), `run -i`/standalone `serve <agent> --port N` (§3/§7), the corpus plugins tier (§10), `strategy: custom` model routing (§14), §15's "filter a result set by access" pattern, and §12 secrets (still gated on real multi-tenant hosting, which persistence alone doesn't constitute) — each stays a named, deliberately-deferred gap, not a forgotten one. |
+| v0.7 🚧 | **Theme: production persistence + closing this cycle's own named follow-ups.** ~~Postgres-backed checkpointer~~ ✅ (§5) and ~~`Store`~~ ✅ (§13): SQLite/`InMemoryStore` persist across CLI invocations on one machine, not across multiple running `serve` instances sharing state, which is exactly what a real multi-process deployment needs — both sections named this gap explicitly when they shipped; closed via `--checkpoint-db`/`--store-db` accepting a `postgresql://` URI, backend inferred from the string's own scheme. ~~Identity into `server.py`'s HTTP surface~~ ✅ (§8/§15): `ChatRequest`/`StreamRequest` gained `identity`/`workspace` fields — the smaller follow-up §15 itself named the moment the CLI-only `--identity`/`--workspace` path shipped, now closed the same way A2A propagation closed the other named identity gap. ~~`ReliabilityTracker` migrated onto `Store`~~ ✅ (§14): in-memory-only before this, explicitly flagged as "a natural fit for `Store` once it exists" — it now does; also found and fixed a bigger gap along the way — `cli.py`/`server.py` never actually constructed one at all before v0.7, so the feature had never run outside a test. The `ops-triage` guidebook fallback gap (§10/Decision 4): its below-threshold retriever is a local `KnowledgeBaseConfig`, not the remote `knowledge_base` A2A skill the original sketch called for and its own comment claimed — a real, already-documented discrepancy between sketch and build. Deliberately excludes several other named-open items with no forcing function yet: `pipeline` topology (§2), `run -i`/standalone `serve <agent> --port N` (§3/§7), the corpus plugins tier (§10), `strategy: custom` model routing (§14), §15's "filter a result set by access" pattern, and §12 secrets (still gated on real multi-tenant hosting, which persistence alone doesn't constitute) — each stays a named, deliberately-deferred gap, not a forgotten one. |
 
 ## Decisions
 

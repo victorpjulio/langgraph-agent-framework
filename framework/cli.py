@@ -64,6 +64,7 @@ from framework.agent_loader import build_tool_registry
 from framework.config_schema import load_agent_config
 from framework.graph_compiler import compile_agent_graph
 from framework.observability import build_observability_callbacks
+from framework.reliability import ReliabilityTracker
 from framework.skill_registry import SkillRegistry
 from framework.tool_access import McpPolicy, load_mcp_policy
 
@@ -151,6 +152,7 @@ def run_agent(
     thread_id: str | None = None,
     skill_registry: SkillRegistry | None = None,
     memory_store: BaseStore | None = None,
+    reliability_tracker: ReliabilityTracker | None = None,
     resume: dict | None = None,
     mcp_policy: McpPolicy | None = None,
     identity: str | None = None,
@@ -168,7 +170,11 @@ def run_agent(
     at this layer (no claims) — enough to live-test and drive the CLI; a
     richer identity (claims, a real token) is for whoever wires this to an
     actual auth layer, same "model the shape, not a specific provider" split
-    as §4's model providers.
+    as §4's model providers. `reliability_tracker` (§14, v0.7) is likewise a
+    seam mirroring `model=`/`checkpointer=` — `main()` always constructs a
+    real one, backed by whichever `Store` `--store-db` resolved to (§13),
+    same "always present, Postgres only if configured" posture `memory_store`
+    itself already has.
 
     Unlike `framework.agent_loader.load_and_compile_agent` (used for
     supervisor workers, §2), this keeps its own loading here rather than
@@ -188,6 +194,7 @@ def run_agent(
         checkpointer=checkpointer,
         skill_registry=skill_registry,
         memory_store=memory_store,
+        reliability_tracker=reliability_tracker,
         agent_dir=agent_dir,
         mcp_policy=mcp_policy,
     )
@@ -390,6 +397,11 @@ def main(argv: list[str] | None = None) -> None:
                     # `run` calls unless --store-db points at real Postgres
                     # (§7/§13); see this module's own docstring.
                     memory_store=store,
+                    # §14: always constructed, backed by the same store —
+                    # real cross-restart circuit-breaker state only if
+                    # --store-db points at Postgres, in-memory-per-process
+                    # otherwise, same posture memory_store itself already has.
+                    reliability_tracker=ReliabilityTracker(store=store),
                     resume=resume,
                     mcp_policy=mcp_policy,
                     identity=args.identity,

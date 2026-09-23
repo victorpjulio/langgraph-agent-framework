@@ -774,6 +774,43 @@ lesson: when a test's assertion is specifically about HTTP-level behavior (statu
 code, response body) rather than "does this raise," construct the client to match —
 `TestClient`'s default optimizes for the latter, not the former.
 
+## A feature can be fully built, fully tested, and never actually run outside a test — check the real entry points, not just the function signature
+
+Migrating `ReliabilityTracker` onto `Store` (§14, v0.7), the plan was "add a `store=`
+parameter, done." Checking where the real CLI/`serve` paths actually construct a
+`ReliabilityTracker` to pass it turned up nothing at all — `compile_agent_graph`
+already accepted and threaded `reliability_tracker` correctly (confirmed: it flows all
+the way to `model_router.py`'s `is_open()` call), but grepping `cli.py`/`server.py`
+found zero construction sites. Every test exercising it did so via direct
+`reliability_tracker=` injection — a real, working, thoroughly-tested feature that had
+literally never executed once in the actual CLI or server process. The signature
+being correct and the tests passing said nothing about this; only grepping the real
+entry points for an actual constructor call did. General lesson: "is this wired up"
+is a different question from "is this built and tested" — a parameter accepted
+everywhere it needs to be doesn't mean anything upstream ever supplies a real value,
+and the only way to know is to trace the real call sites, not read the function
+signature and assume.
+
+## `ReliabilityTracker`'s read/write asymmetry (fallback writes, router only reads) is intentional, not a bug — confirmed against the module's own stated design before "fixing" it
+
+Wiring `ReliabilityTracker` into `server.py` for real, the natural next question was
+"does `model_router.py` ever call `record_success`/`record_failure` on the tracker it
+reads via `is_open()`?" — it doesn't; only the static fallback path
+(`wrap_with_tracked_fallback`, used by `model:`+`fallback_model:`) ever records
+anything. Before treating this as a bug, checked `framework/reliability.py`'s own
+module docstring: "fed by fallback's error-observation point, read by the router" —
+stated as the design from the start, not an oversight. It's a deliberate cross-agent
+signal: one agent's static fallback observing a real failure informs a *different*
+agent's `model_router` decision, if they share one tracker — confirmed for real, live,
+against real local models: a `flaky-agent` with a genuinely nonexistent `ollama` model
+as primary recorded a real failure via its fallback; a separately-compiled
+`router-agent`, with its own independent tracker instance sharing only the same real
+`Store`, correctly skipped that exact `(provider, model)` pair despite a tag match
+that would otherwise have picked it. General lesson: an apparent read/write asymmetry
+in a shared-state mechanism might be the actual design, not a gap — check the
+component's own stated intent before "completing" it into something it was never
+meant to be.
+
 
 
 

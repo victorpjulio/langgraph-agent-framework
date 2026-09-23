@@ -418,6 +418,14 @@ own selection function.
 uv run python -m framework --agents-dir examples/agents run model-router-demo "please summarize this"
 ```
 
+**Reliability tracking (`framework/reliability.py`) is cross-agent, by design.** Only
+the *static* `model:`/`fallback_model:` path ever records a failure; `model_router`
+only ever reads. So one agent's fallback observing a real failure can steer a
+*different* agent's router decision away from that same candidate — as long as they
+share one `ReliabilityTracker`, which `run`/`serve` always construct and share across
+every agent, backed by `--store-db` if given (same real cross-restart/cross-replica
+persistence `memory: true` gets, a different namespace).
+
 ### Persistence (`framework/cli.py`, `SqliteSaver`/`PostgresSaver`, `PostgresStore`)
 
 `--checkpoint-db <path> --thread-id <id>` on `run` persists `messages` + `scratch`

@@ -142,6 +142,7 @@ def test_main_run_delegates_to_run_agent(agents_dir: Path, monkeypatch, capsys):
         thread_id,
         skill_registry,
         memory_store,
+        reliability_tracker,
         resume,
         mcp_policy,
         identity,

@@ -26,6 +26,7 @@ from framework.config_schema import (
 )
 from framework.graph_compiler import compile_agent_graph, resolve_agent_tools
 from framework.knowledge_base import ingest_texts
+from framework.reliability import ReliabilityTracker
 from framework.skill_registry import SkillRegistry
 from framework.tool_access import McpPolicy, McpPolicyMatch, McpPolicyRule
 from framework.tool_registry import ToolRegistry
@@ -943,6 +944,83 @@ def test_model_router_picks_candidate_per_call_through_real_compiled_graph(monke
 
     result2 = graph.invoke({"messages": [HumanMessage("please summarize this")]})
     assert result2["messages"][-1].content == "from summarizer"
+
+
+def test_reliability_tracker_shared_via_store_lets_a_router_agent_avoid_a_candidate_a_different_agents_fallback_observed_failing(
+    monkeypatch,
+):
+    """§14 (v0.7): the actual, by-design cross-agent signal this feature was
+    always meant to carry — "fed by fallback's error-observation point, read
+    by the router" (this module's own docstring) — now happens for real once
+    a Store-backed tracker is shared across every agent a process serves
+    (server.py's new wiring), not just within one agent's own compile. Two
+    *separate* `ReliabilityTracker` instances sharing one real `Store`, not
+    the same Python object passed twice — the actual thing "Store-backed"
+    has to prove, mirroring memory.py's own "two independent compiles share
+    one Store" test shape."""
+    from langgraph.store.memory import InMemoryStore
+
+    store = InMemoryStore()
+
+    # Agent A: a real fallback_model agent — its primary fails, its fallback
+    # succeeds, and wrap_with_tracked_fallback records that failure into the
+    # shared tracker/store.
+    failing_primary = FakeToolCallingChatModel(messages=iter([]))  # empty -> raises
+    working_fallback = FakeToolCallingChatModel(messages=iter([AIMessage(content="from fallback")]))
+
+    def fake_resolve_model_for_fallback(model_config):
+        return failing_primary if model_config.provider == "ollama" else working_fallback
+
+    monkeypatch.setattr("framework.model_provider.resolve_model", fake_resolve_model_for_fallback)
+
+    fallback_config = AgentConfig(
+        name="flaky-agent",
+        model=ModelConfig(provider="ollama", model="flaky-model"),
+        fallback_model=ModelConfig(provider="anthropic", model="claude-fallback"),
+    )
+    tracker_a = ReliabilityTracker(store=store, min_samples=1, open_threshold=0.5)
+    fallback_graph = compile_agent_graph(
+        fallback_config, ToolRegistry(), reliability_tracker=tracker_a
+    )
+    result1 = fallback_graph.invoke({"messages": [HumanMessage("hi")], "scratch": {}})
+    assert result1["messages"][-1].content == "from fallback"  # primary really failed
+
+    # Agent B: an unrelated model_router agent, compiled separately, with its
+    # own independent ReliabilityTracker instance — sharing only the Store.
+    # One candidate is the exact (provider, model) pair that just failed
+    # above; without the shared history it would win on tag match alone.
+    debug_candidate_model = FakeToolCallingChatModel(
+        messages=iter([AIMessage(content="from flaky candidate")])
+    )
+    reliable_candidate_model = FakeToolCallingChatModel(
+        messages=iter([AIMessage(content="from reliable candidate")])
+    )
+
+    def fake_resolve_model_for_router(model_config):
+        return debug_candidate_model if model_config.provider == "ollama" else reliable_candidate_model
+
+    monkeypatch.setattr("framework.model_router.resolve_model", fake_resolve_model_for_router)
+
+    router_config = AgentConfig(
+        name="router-agent",
+        model_router=ModelRouterConfig(
+            candidates=[
+                ModelCandidate(
+                    provider="ollama", model="flaky-model",  # the exact pair that just failed
+                    context_window=200000, speed_tier="fast", handles=["debug"],
+                ),
+                ModelCandidate(
+                    provider="anthropic", model="reliable-model",
+                    context_window=200000, speed_tier="medium", default=True,
+                ),
+            ]
+        ),
+    )
+    tracker_b = ReliabilityTracker(store=store, min_samples=1, open_threshold=0.5)
+    router_graph = compile_agent_graph(router_config, ToolRegistry(), reliability_tracker=tracker_b)
+
+    result2 = router_graph.invoke({"messages": [HumanMessage("please debug this")], "scratch": {}})
+    assert result2["messages"][-1].content == "from reliable candidate"
 
 
 def test_supervisor_routes_to_worker_then_finishes(monkeypatch):
