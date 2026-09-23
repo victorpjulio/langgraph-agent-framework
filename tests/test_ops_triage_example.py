@@ -12,7 +12,6 @@ from pathlib import Path
 
 import httpx
 from fastapi.testclient import TestClient
-from langchain_core.embeddings import DeterministicFakeEmbedding
 from langchain_core.language_models.fake_chat_models import GenericFakeChatModel
 from langchain_core.messages import AIMessage, HumanMessage
 from langgraph.checkpoint.memory import InMemorySaver
@@ -56,19 +55,6 @@ def _route_httpx_into(test_client, monkeypatch):
     )
 
 
-def _fake_embeddings(monkeypatch):
-    # ops-triage's own guidebook self-indexes immediately at compile time
-    # (framework/guidebook.py's _ensure_indexed) -- a real embedding call,
-    # not deferred to first retrieval the way knowledge_base.py's own
-    # (non-self-indexing) construction is. Faked here for the same reason
-    # every other embedding-touching test in this suite fakes it: no real
-    # embedding model is pulled in this environment.
-    monkeypatch.setattr(
-        "framework.knowledge_base.init_embeddings",
-        lambda model, provider, **kwargs: DeterministicFakeEmbedding(size=16),
-    )
-
-
 def test_ops_triage_config_resolves_its_a2a_tools_against_a_real_providers_app(monkeypatch):
     """Proves the real, committed config.yaml files are wired correctly —
     not a synthetic fixture standing in for them. ops-triage's three A2A
@@ -77,7 +63,6 @@ def test_ops_triage_config_resolves_its_a2a_tools_against_a_real_providers_app(m
     providers_app = _build_providers_app(InMemoryStore())
     providers_client = TestClient(providers_app)
     _route_httpx_into(providers_client, monkeypatch)
-    _fake_embeddings(monkeypatch)
 
     consumer_app = build_app(
         CONSUMER_DIR,
@@ -100,7 +85,6 @@ def test_ops_triage_calls_memory_write_over_a2a_and_a_second_run_recalls_it(monk
     providers_app = _build_providers_app(store)
     providers_client = TestClient(providers_app)
     _route_httpx_into(providers_client, monkeypatch)
-    _fake_embeddings(monkeypatch)
 
     remember_call = AIMessage(
         content="",

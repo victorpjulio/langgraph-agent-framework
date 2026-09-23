@@ -497,11 +497,27 @@ guidebook indexes itself automatically the first time it's used; there's nothing
 guidebooks:
   - path: guidebooks/widgets.md   # ### Case: / ### Scenario: sections
     confidence_threshold: 0.90     # advisory — the model self-assesses, not a computed score
-    retriever:                      # same KnowledgeBaseConfig shape as knowledge_bases above
-      name: widgets_guidebook
+    retriever:                      # LOCAL fallback — same KnowledgeBaseConfig shape as
+      name: widgets_guidebook        # knowledge_bases above; builds its own index
       backend: in_memory
       embedding: {provider: ollama, model: nomic-embed-text}
       persist_path: /tmp/widgets_guidebook.json
+```
+
+`retriever:` and `remote_retriever:` are mutually exclusive — exactly one is required.
+The **remote** shape (v0.7) points at an already-resolved tool from this same agent's
+own `tools:`, typically a `type: a2a` binding — no local index, no embedding call:
+
+```yaml
+tools:
+  - type: a2a
+    name: knowledge_base
+    url: http://127.0.0.1:8100/agents/rag-agent
+    skill: retrieve
+guidebooks:
+  - path: guidebooks/ops-triage.md
+    confidence_threshold: 0.90
+    remote_retriever: knowledge_base   # the tool above, by name
 ```
 
 ```mermaid

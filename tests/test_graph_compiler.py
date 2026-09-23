@@ -263,6 +263,70 @@ def test_guidebook_reader_and_fallback_retriever_work_through_a_real_compiled_gr
     assert result["messages"][-1].content == "check the motor bearing"
 
 
+def test_guidebook_with_remote_retriever_falls_back_to_an_already_resolved_tool(tmp_path):
+    """§10 (v0.7): closes the real, documented ops-triage gap — the
+    below-threshold fallback names an already-resolved tool from
+    config.tools (standing in for a real type: a2a knowledge_base skill;
+    the mechanism is identical regardless of what resolved the tool) rather
+    than building a local retriever. No embedding provider involved at all
+    — if this path tried to index anything, the real (unfaked)
+    init_embeddings call would fail this test."""
+
+    @tool
+    def knowledge_base(query: str) -> str:
+        """Search the remote knowledge base."""
+        return f"remote result for: {query}"
+
+    guidebook_path = tmp_path / "widgets.md"
+    guidebook_path.write_text(
+        "### Case: widget won't spin\nCheck the motor bearing for debris.\n"
+    )
+    guidebook_config = GuidebookConfig(path=str(guidebook_path), remote_retriever="knowledge_base")
+
+    registry = ToolRegistry()
+    registry.register(knowledge_base)
+    config = AgentConfig(
+        name="remote-guidebook-agent",
+        model=ModelConfig(provider="anthropic", model="claude-sonnet-4-6"),
+        tools=["knowledge_base"],
+        guidebooks=[guidebook_config],
+    )
+    read_call = AIMessage(
+        content="", tool_calls=[{"name": "read_knowledge_base", "args": {}, "id": "1"}]
+    )
+    retrieve_call = AIMessage(
+        content="",
+        tool_calls=[{"name": "knowledge_base", "args": {"query": "won't spin"}, "id": "2"}],
+    )
+    final_msg = AIMessage(content="check the motor bearing")
+    fake_model = FakeToolCallingChatModel(messages=iter([read_call, retrieve_call, final_msg]))
+
+    graph = compile_agent_graph(config, registry, model=fake_model)
+    result = graph.invoke({"messages": [HumanMessage("widget won't spin")], "scratch": {}})
+
+    tool_messages = [m for m in result["messages"] if isinstance(m, ToolMessage)]
+    assert len(tool_messages) == 2
+    assert "### Case: widget won't spin" in tool_messages[0].content
+    assert "knowledge_base" in tool_messages[0].content  # reader names the real remote tool
+    assert tool_messages[1].content == "remote result for: won't spin"
+    assert result["messages"][-1].content == "check the motor bearing"
+
+
+def test_guidebook_remote_retriever_naming_an_unresolved_tool_raises_at_compile_time(tmp_path):
+    guidebook_path = tmp_path / "widgets.md"
+    guidebook_path.write_text("### Case: x\ny\n")
+    guidebook_config = GuidebookConfig(path=str(guidebook_path), remote_retriever="nonexistent_tool")
+
+    config = AgentConfig(
+        name="broken-remote-guidebook-agent",
+        model=ModelConfig(provider="anthropic", model="claude-sonnet-4-6"),
+        guidebooks=[guidebook_config],
+    )
+
+    with pytest.raises(ValueError, match="nonexistent_tool"):
+        resolve_agent_tools(config, ToolRegistry(), checkpointer=None)
+
+
 def test_load_skill_tool_works_through_a_real_compiled_graph_and_prompt_lists_it(
     tmp_path, monkeypatch
 ):

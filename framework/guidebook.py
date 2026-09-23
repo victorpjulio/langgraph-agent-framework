@@ -3,10 +3,14 @@ sections (the runbook pattern, generalized), read directly by the model with
 instructions to trust its own section match above `confidence_threshold`,
 falling through to a retriever tool over that same file's sections otherwise.
 
-Reuses §13's exact `VectorStore` plumbing (`framework.knowledge_base`) for the
-fallback — confirmed in PROJECT.md §10: "that retriever fallback is a special
-case of the general `knowledge_bases:` tool" — one retrieval integration, two
-callers, not two retrieval code paths.
+The fallback is one of two shapes (`GuidebookConfig`, `config_schema.py`):
+`retriever:` (local — reuses §13's exact `VectorStore` plumbing, confirmed in
+PROJECT.md §10: "that retriever fallback is a special case of the general
+`knowledge_bases:` tool") or `remote_retriever:` (v0.7 — the name of an
+already-resolved tool from this same agent's own `tools:`, typically a
+`type: a2a` binding pointing at another agent's `knowledge_base` skill). The
+remote case builds no new tool at all — the reader's own fallback text just
+names whichever tool `resolve_agent_tools()` already resolved.
 
 Interim shape, not the final one: §10's design exposes the reader through a
 *lazy* skill (`local_guidebook`, loaded on demand once `SkillRegistry`/
@@ -21,7 +25,7 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
-from langchain_core.tools import StructuredTool
+from langchain_core.tools import BaseTool, StructuredTool
 
 from framework.config_schema import GuidebookConfig
 from framework.knowledge_base import build_retriever_tool, build_vector_store
@@ -50,7 +54,9 @@ def _ensure_indexed(config: GuidebookConfig) -> None:
     just loaded from an existing `persist_path` — so this indexes a guidebook
     exactly once per `persist_path`, not on every graph compile. `in_memory`-
     specific by nature of that check; revisit once `knowledge_base.py` wires
-    up a second backend."""
+    up a second backend. Only called for the local (`retriever:`) shape —
+    the remote shape indexes nothing here at all, that's the *other* agent's
+    own `knowledge_bases:`/ingestion concern."""
     store = build_vector_store(config.retriever)
     if store.store:
         return
@@ -62,22 +68,33 @@ def _ensure_indexed(config: GuidebookConfig) -> None:
         store.dump(config.retriever.persist_path)
 
 
-def build_guidebook_tools(configs: list[GuidebookConfig]) -> list[StructuredTool]:
-    """One reader tool + one retriever tool per configured guidebook. Both
-    always exposed, same as `knowledge_base.build_knowledge_base_tools` —
-    a guidebook only exists to be read (and, below threshold, searched) by
-    the agent that declares it."""
-    tools: list[StructuredTool] = []
+def guidebook_fallback_name(config: GuidebookConfig) -> str:
+    """The tool name the reader tells the model to fall back to — the local
+    retriever's own name, or whichever already-resolved tool
+    `remote_retriever` names. `GuidebookConfig`'s own validator guarantees
+    exactly one of the two is set."""
+    return config.retriever.name if config.retriever is not None else config.remote_retriever
+
+
+def build_guidebook_tools(configs: list[GuidebookConfig]) -> list[BaseTool]:
+    """One reader tool per configured guidebook, always exposed — a
+    guidebook only exists to be read (and, below threshold, searched) by the
+    agent that declares it. The *local* shape also gets its own retriever
+    tool built and indexed here; the *remote* shape builds nothing new — the
+    tool it falls back to already exists in `config.tools`, resolved
+    elsewhere in `resolve_agent_tools()`."""
+    tools: list[BaseTool] = []
     for config in configs:
-        _ensure_indexed(config)
         tools.append(_build_reader_tool(config))
-        tools.append(build_retriever_tool(config.retriever))
+        if config.retriever is not None:
+            _ensure_indexed(config)
+            tools.append(build_retriever_tool(config.retriever))
     return tools
 
 
 def _build_reader_tool(config: GuidebookConfig) -> StructuredTool:
     content = Path(config.path).read_text()
-    fallback_name = config.retriever.name
+    fallback_name = guidebook_fallback_name(config)
 
     def _read_guidebook() -> str:
         return (

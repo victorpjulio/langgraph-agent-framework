@@ -153,15 +153,44 @@ class GuidebookConfig(BaseModel):
     `### Case:`), read directly by the model and matched against the current
     task by the model's own judgment — `confidence_threshold` is advisory
     text embedded in the reader tool's instructions, not a score this
-    framework computes itself. `retriever` is the below-threshold fallback:
-    the *same* `KnowledgeBaseConfig`/`VectorStore` plumbing as §13, indexed
-    automatically over this file's own sections (confirmed in §10: "that
-    retriever fallback is a special case of the general `knowledge_bases:`
-    tool")."""
+    framework computes itself. The below-threshold fallback is exactly one
+    of two shapes, not both:
+
+    - `retriever`: a *local* fallback — the same `KnowledgeBaseConfig`/
+      `VectorStore` plumbing as §13, indexed automatically over this file's
+      own sections (confirmed in §10: "that retriever fallback is a special
+      case of the general `knowledge_bases:` tool").
+    - `remote_retriever` (v0.7): a *remote* fallback — the name of an
+      already-resolved tool from this same agent's `tools:` (typically a
+      `type: a2a` binding pointing at another agent's own `knowledge_base`
+      skill). Closes a real, previously-documented gap: the original design
+      sketch for a shared knowledge base across services assumed this
+      shape, but `guidebook.py` only ever supported the local one until
+      now. No new tool gets built for this case — the reader's own
+      fallback instructions just name whichever tool `config.tools` already
+      resolved; `resolve_agent_tools()` (`graph_compiler.py`) validates the
+      name actually matches something, the same loud-on-misconfiguration
+      posture `a2a_skills`/`requires_approval` already use."""
 
     path: str
     confidence_threshold: float = 0.90
-    retriever: KnowledgeBaseConfig
+    retriever: KnowledgeBaseConfig | None = None
+    remote_retriever: str | None = None
+
+    @model_validator(mode="after")
+    def _check_exactly_one_retriever(self) -> "GuidebookConfig":
+        if (self.retriever is None) == (self.remote_retriever is None):
+            raise ValueError(
+                "guidebook config needs exactly one of 'retriever' (local) or "
+                "'remote_retriever' (a tool name from this agent's own tools:) "
+                "— got "
+                + (
+                    "neither"
+                    if self.retriever is None and self.remote_retriever is None
+                    else "both"
+                )
+            )
+        return self
 
 
 class ModelCandidate(BaseModel):

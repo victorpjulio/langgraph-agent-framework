@@ -148,10 +148,33 @@ def resolve_agent_tools(
     # §13: every configured knowledge_bases entry is always exposed as a tool
     # to this node — unlike config.tools, it isn't opt-in-by-name, since a
     # knowledge base only exists to be retrieved from by the agent that owns it.
-    # §10: guidebooks get the same always-on treatment, one reader tool + one
-    # fallback retriever tool per configured guidebook.
+    # §10: guidebooks get the same always-on treatment, one reader tool + a
+    # fallback per configured guidebook — a local retriever tool guidebook.py
+    # builds itself, or (v0.7) an already-resolved tool from config.tools a
+    # remote_retriever names instead.
+    resolved_config_tools = tool_registry.resolve(config.tools, agent_allowed_tools=config.allowed_tools)
+
+    # §10 (v0.7): validated here, not inside guidebook.py — this is the one
+    # place that still has config.tools' own resolved names before they get
+    # combined with knowledge_base/guidebook tools. Same "misconfigured
+    # safety/functionality-relevant field must raise loudly" posture as
+    # a2a_skills/requires_approval's own compile-time validation, not the
+    # skill_registry-style "unresolved name silently does nothing" leniency
+    # — a guidebook telling the model to call a tool that doesn't exist
+    # would just fail confusingly at the model's own call time instead.
+    resolved_tool_names = {t.name for t in resolved_config_tools}
+    for guidebook in config.guidebooks:
+        if guidebook.remote_retriever is not None and guidebook.remote_retriever not in resolved_tool_names:
+            raise ValueError(
+                f"guidebook {guidebook.path!r}: remote_retriever="
+                f"{guidebook.remote_retriever!r} matches no resolved tool in "
+                f"tools: (resolved: {sorted(resolved_tool_names)}) — check for "
+                "a typo, or that the type: a2a binding it names is actually "
+                "listed in tools:"
+            )
+
     tools = (
-        tool_registry.resolve(config.tools, agent_allowed_tools=config.allowed_tools)
+        resolved_config_tools
         + build_knowledge_base_tools(config.knowledge_bases)
         + build_guidebook_tools(config.guidebooks)
     )

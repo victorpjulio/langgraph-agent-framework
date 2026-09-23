@@ -4,7 +4,7 @@ import pytest
 from langchain_core.embeddings import DeterministicFakeEmbedding
 
 from framework.config_schema import EmbeddingConfig, GuidebookConfig, KnowledgeBaseConfig
-from framework.guidebook import build_guidebook_tools, split_sections
+from framework.guidebook import build_guidebook_tools, guidebook_fallback_name, split_sections
 
 _SAMPLE = """\
 # Widgets guidebook
@@ -87,3 +87,51 @@ def test_ensure_indexed_is_idempotent_across_recompiles(tmp_path, monkeypatch):
     result = tools_second_compile[1].invoke({"query": "widget won't spin"})
     matches = [r for r in result if "motor bearing" in r["text"]]
     assert len(matches) == 1  # not duplicated by re-indexing
+
+
+def test_guidebook_config_requires_exactly_one_retriever_shape(tmp_path):
+    guidebook_path = tmp_path / "guidebook.md"
+    guidebook_path.write_text(_SAMPLE)
+
+    with pytest.raises(ValueError, match="got neither"):
+        GuidebookConfig(path=str(guidebook_path))
+
+    with pytest.raises(ValueError, match="got both"):
+        GuidebookConfig(
+            path=str(guidebook_path),
+            retriever=KnowledgeBaseConfig(
+                name="x", backend="in_memory", embedding=EmbeddingConfig(provider="ollama", model="unused")
+            ),
+            remote_retriever="knowledge_base",
+        )
+
+
+def test_guidebook_fallback_name_reads_whichever_shape_is_set(tmp_path):
+    guidebook_path = tmp_path / "guidebook.md"
+    guidebook_path.write_text(_SAMPLE)
+
+    remote_config = GuidebookConfig(path=str(guidebook_path), remote_retriever="knowledge_base")
+    assert guidebook_fallback_name(remote_config) == "knowledge_base"
+
+    local_config = _config(tmp_path, _SAMPLE)
+    assert guidebook_fallback_name(local_config) == "widgets_guidebook"
+
+
+def test_build_guidebook_tools_with_remote_retriever_builds_only_the_reader(tmp_path):
+    """§10 (v0.7): closes the real, documented ops-triage gap — a
+    remote_retriever guidebook builds no local retriever tool at all (the
+    tool it falls back to already exists elsewhere, resolved from
+    config.tools), and never touches the vector-store/indexing machinery —
+    confirmed by never faking init_embeddings here at all; if this path
+    tried to index anything, the real (unfaked) embedding call would raise
+    or hang, not silently pass."""
+    guidebook_path = tmp_path / "guidebook.md"
+    guidebook_path.write_text(_SAMPLE)
+    config = GuidebookConfig(path=str(guidebook_path), remote_retriever="knowledge_base")
+
+    tools = build_guidebook_tools([config])
+
+    assert [t.name for t in tools] == ["read_knowledge_base"]
+    reader_output = tools[0].invoke({})
+    assert "### Case: widget won't spin" in reader_output
+    assert "knowledge_base" in reader_output  # names the remote fallback tool by name

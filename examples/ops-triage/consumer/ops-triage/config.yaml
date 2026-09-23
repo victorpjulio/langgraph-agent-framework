@@ -37,10 +37,6 @@ skills:
 guidebooks:
   - path: guidebooks/ops-triage.md
     confidence_threshold: 0.90
-    retriever:               # LOCAL fallback, not the remote knowledge_base
-      name: ops_triage_guidebook  # A2A tool above — framework/guidebook.py
-      backend: in_memory           # doesn't support routing its fallback to
-      embedding:                    # a remote skill yet; PROJECT.md's
-        provider: ollama             # original sketch wanted that, it's a
-        model: nomic-embed-text-v2-moe  # real, documented gap, not faked here
-      persist_path: /tmp/ops_triage_guidebook.json
+    remote_retriever: knowledge_base  # the real, remote A2A tool above (§10,
+                                        # v0.7) — this framework's own
+                                        # original design sketch, closed
