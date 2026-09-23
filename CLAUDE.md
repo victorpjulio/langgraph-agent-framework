@@ -720,6 +720,44 @@ another already-running LangChain call (which a same-process A2A-style dispatch 
 completely ordinary way to end up doing) needs an explicit, real config to guarantee
 isolation, not a `None` that's silently correct only by accident of caller context.
 
+## `PostgresSaver.setup()`/`PostgresStore.setup()` must be called explicitly — the opposite of `SqliteSaver`, confirmed by reading both docstrings side by side
+
+Building v0.7's Postgres-backed checkpointer/`Store`, it would have been easy to
+assume both backends behave like `SqliteSaver` — no explicit setup call needed,
+tables created automatically on first use, since that's exactly what `SqliteSaver.
+setup()`'s own docstring says ("should not be called directly by the user ... called
+automatically when needed"). Checked the Postgres equivalents directly rather than
+assuming they matched: `PostgresSaver.setup()`/`PostgresStore.setup()`'s docstrings
+both say the literal opposite — "MUST be called directly by the user the first time
+[checkpointer/store] is used." Both are idempotent (each checks its own migrations
+table before doing anything), so calling `.setup()` unconditionally on every process
+start is correct, not just tolerated — `framework/cli.py`'s `_checkpointer_context`/
+`_store_context` do exactly that on their Postgres branches only (SQLite/in-memory
+never call it, matching each backend's own real requirement). General lesson: two
+backends implementing the "same" interface (`BaseCheckpointSaver`, LangGraph's
+`Store` base) can still have genuinely opposite setup requirements — read the
+specific backend's own docstring, don't assume behavior transfers from a sibling
+implementation just because the public interface looks the same.
+
+## This sandbox has `libpq`'s client tools but not a real Postgres server binary — confirmed by hand, not assumed
+
+Verified while trying to live-test v0.7's Postgres checkpointer/`Store`: `psql`/
+`initdb`/`pg_ctl` are all present (`/opt/homebrew/bin/*`, symlinked from the `libpq`
+Homebrew formula), but running `initdb` for real fails with `program "postgres" is
+needed by initdb but was not found` — `libpq` bundles only client-side tools
+(`pg_dump`, `pg_restore`, `psql`, etc.), never the actual `postgres`/`postmaster`
+server daemon. No Homebrew `postgresql@*` formula is installed at all. This is the
+same class of environment constraint already documented here for Docker (not
+installed) and real listening sockets (`bind()` denied) — a real, confirmed limit on
+how live a Postgres-backed feature can be verified in *this* sandbox, not a reason to
+skip trying before concluding it. The honest ceiling reached instead, same pattern as
+OIDC's "can't get a validly-signed token without a real IdP login": real unit tests
+against the actual backend classes with only `from_conn_string` itself swapped (same
+"swap only the real-network step" pattern as this repo's other tests), plus a fully
+real, unmocked connection attempt against a genuinely unreachable host — confirmed by
+hand to fail with a clean `psycopg.OperationalError`, proving the code reaches real
+connection logic and fails correctly, not that it's broken before it even tries.
+
 
 
 

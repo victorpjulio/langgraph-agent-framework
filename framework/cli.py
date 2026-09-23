@@ -11,26 +11,33 @@ can't reach them. `--tools-module` remains as an explicit dotted-path override
 for anyone who *does* want to ship tools as a real installed package.
 
 `--checkpoint-db` + `--thread-id` (v0.3, §5) give `run` real cross-invocation
-persistence via `SqliteSaver` — confirmed by hand that a second `run_agent()` call
-against the same db file and thread id sees the first call's messages, not just its
-own. Omitting both keeps the original no-persistence behavior exactly as before.
+persistence — `SqliteSaver` by default, or `PostgresSaver` (v0.7) if the value is a
+`postgresql://`/`postgres://` URI, inferred from the string's own scheme, not a
+separate flag. Confirmed by hand that a second `run_agent()` call against the same db
+(SQLite file, or the same Postgres database) and thread id sees the first call's
+messages, not just its own. Omitting both keeps the original no-persistence behavior
+exactly as before.
 
 `memory: true` (§13) gets an `InMemoryStore` built fresh in `main()` on every
-invocation — unlike the checkpointer, this does **not** persist across separate
-`run` calls (confirmed by hand: LangGraph's `InMemoryStore` has no disk
-persistence at all, no `dump`/`load`). It's real within one invocation (a model
-that calls `remember` then `recall` in the same turn sees its own write), and
-real across threads in a long-running *embedded* process that keeps one `Store`
-instance alive across multiple `graph.invoke()` calls — just not across two
-separate CLI processes. `PostgresStore` is the real answer for that, out of
-scope here the same way Postgres/Redis are out of scope for the checkpointer.
+invocation by default — unlike the checkpointer, this does **not** persist across
+separate `run` calls (confirmed by hand: LangGraph's `InMemoryStore` has no disk
+persistence at all, no `dump`/`load`). It's real within one invocation (a model that
+calls `remember` then `recall` in the same turn sees its own write), and real across
+threads in a long-running *embedded* process that keeps one `Store` instance alive
+across multiple `graph.invoke()` calls — just not across two separate CLI processes,
+unless `--store-db` (v0.7) points at a real Postgres database via `PostgresStore`, the
+only other backend — there's no SQLite-backed `Store` at all, LangGraph doesn't ship
+one.
 
 `serve` (§8) is exactly that long-running embedded process — every agent under
-`--agents-dir` is compiled *once*, at server startup, sharing one `Store` and
-one checkpointer (`InMemorySaver` by default, or `SqliteSaver` if
-`--checkpoint-db` is given) across every request for the server's lifetime.
-This is the real, live-demonstrable case for `memory: true` crossing threads
-that `run`'s one-shot process can't show.
+`--agents-dir` is compiled *once*, at server startup, sharing one `Store` and one
+checkpointer (`InMemorySaver`/`InMemoryStore` by default, or `SqliteSaver`/
+`PostgresSaver`/`PostgresStore` per `--checkpoint-db`/`--store-db`) across every
+request for the server's lifetime. This is the real, live-demonstrable case for
+`memory: true` crossing threads that `run`'s one-shot process can't show — and, with
+`--checkpoint-db`/`--store-db` both pointed at Postgres, the real case Postgres exists
+for at all: state actually shared across more than one running `serve` process, which
+neither SQLite nor `InMemoryStore` can ever do (each is scoped to one process).
 """
 
 from __future__ import annotations
@@ -46,9 +53,11 @@ from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.messages import HumanMessage
 from langgraph.checkpoint.base import BaseCheckpointSaver
 from langgraph.checkpoint.memory import InMemorySaver
+from langgraph.checkpoint.postgres import PostgresSaver
 from langgraph.checkpoint.sqlite import SqliteSaver
 from langgraph.store.base import BaseStore
 from langgraph.store.memory import InMemoryStore
+from langgraph.store.postgres import PostgresStore
 from langgraph.types import Command
 
 from framework.agent_loader import build_tool_registry
@@ -68,16 +77,67 @@ def discover_agents(agents_dir: Path) -> list[str]:
     return sorted(p.parent.name for p in agents_dir.glob("*/config.yaml"))
 
 
+def _is_postgres_uri(value: str) -> bool:
+    return value.startswith("postgresql://") or value.startswith("postgres://")
+
+
 @contextmanager
 def _checkpointer_context(checkpoint_db: str | None):
-    """`SqliteSaver.from_conn_string` is itself a context manager — confirmed by
-    hand. `nullcontext(None)` keeps the no-persistence path identical to before
-    this existed: no checkpointer, no thread_id in config."""
+    """`SqliteSaver`/`PostgresSaver.from_conn_string` are themselves context
+    managers — confirmed by hand. `checkpoint_db is None` keeps the
+    no-persistence path identical to before Postgres support existed: no
+    checkpointer, no `thread_id` required in config. Backend is inferred
+    from the connection string's own scheme (`postgresql://`/`postgres://`
+    -> Postgres, anything else -> a SQLite file path) rather than a separate
+    `--checkpoint-backend` flag — the two schemes are never ambiguous with
+    each other, so there's nothing a second flag would disambiguate.
+
+    ⚠️ Confirmed by hand, the *opposite* of `SqliteSaver`: `PostgresSaver.
+    setup()`'s own docstring says it "MUST be called directly by the user
+    the first time checkpointer is used" — `SqliteSaver.setup()`'s says the
+    opposite ("should not be called directly by the user ... called
+    automatically when needed"). Idempotent (checks its own migrations
+    table before doing anything), so calling it on every process start is
+    correct, not just harmless."""
     if checkpoint_db is None:
         yield None
+    elif _is_postgres_uri(checkpoint_db):
+        with PostgresSaver.from_conn_string(checkpoint_db) as saver:
+            saver.setup()
+            yield saver
     else:
         with SqliteSaver.from_conn_string(checkpoint_db) as saver:
             yield saver
+
+
+@contextmanager
+def _store_context(store_db: str | None):
+    """No SQLite backend for the `Store` at all, deliberately — LangGraph
+    itself doesn't ship one, so the only real choices are in-memory or
+    Postgres (unlike the checkpointer, which has both). `store_db` omitted
+    -> a fresh `InMemoryStore` per process, same behavior as before Postgres
+    support existed (does not persist across separate `run` calls — see
+    this module's own docstring). A value that isn't a `postgresql://` URI
+    is a real config error, not a silent fallback to in-memory — the same
+    "misconfigured -> raise loudly" posture `--store-db` should hold, given
+    the whole point of setting it is durable, shared state.
+
+    Same `.setup()` requirement as `PostgresSaver` — confirmed by hand,
+    `PostgresStore.setup()`'s own docstring uses the identical "MUST be
+    called directly" language."""
+    if store_db is None:
+        yield InMemoryStore()
+    elif _is_postgres_uri(store_db):
+        with PostgresStore.from_conn_string(store_db) as store:
+            store.setup()
+            yield store
+    else:
+        raise ValueError(
+            f"--store-db must be a postgresql://... URI, got {store_db!r} — "
+            "the Store has no SQLite backend (LangGraph doesn't ship one); "
+            "omit --store-db for in-memory-only, or point it at a real "
+            "Postgres database"
+        )
 
 
 def run_agent(
@@ -222,12 +282,20 @@ def main(argv: list[str] | None = None) -> None:
     run_parser.add_argument(
         "--checkpoint-db",
         default=None,
-        help="SQLite file to persist conversation state in — requires --thread-id",
+        help="SQLite file, or a postgresql://... URI (§5/§7), to persist "
+        "conversation state in — requires --thread-id",
     )
     run_parser.add_argument(
         "--thread-id",
         default=None,
         help="conversation id to persist/resume — requires --checkpoint-db",
+    )
+    run_parser.add_argument(
+        "--store-db",
+        default=None,
+        help="§13/§7: a postgresql://... URI for long-term memory (memory: "
+        "true) — omit for in-memory-only (real within one invocation, gone "
+        "after). No SQLite option; Postgres or in-memory only.",
     )
     run_parser.add_argument(
         "--identity",
@@ -250,8 +318,18 @@ def main(argv: list[str] | None = None) -> None:
     serve_parser.add_argument(
         "--checkpoint-db",
         default=None,
-        help="SQLite file for cross-restart persistence — omit for in-memory-only "
-        "(real within the server's lifetime, gone on restart)",
+        help="SQLite file, or a postgresql://... URI (§5/§7 — the real answer "
+        "for state shared across multiple serve instances), for cross-restart "
+        "persistence — omit for in-memory-only (real within the server's "
+        "lifetime, gone on restart)",
+    )
+    serve_parser.add_argument(
+        "--store-db",
+        default=None,
+        help="§13/§7: a postgresql://... URI for long-term memory (memory: "
+        "true) shared across multiple serve instances — omit for "
+        "in-memory-only (real within this server's lifetime, gone on "
+        "restart, never shared across replicas). No SQLite option.",
     )
     serve_parser.add_argument(
         "--auth",
@@ -296,7 +374,10 @@ def main(argv: list[str] | None = None) -> None:
         resume = json.loads(args.resume) if args.resume else None
         mcp_policy = load_mcp_policy(args.mcp_policy_file)
         try:
-            with _checkpointer_context(args.checkpoint_db) as checkpointer:
+            with (
+                _checkpointer_context(args.checkpoint_db) as checkpointer,
+                _store_context(args.store_db) as store,
+            ):
                 output = run_agent(
                     args.agent,
                     args.prompt,
@@ -305,9 +386,10 @@ def main(argv: list[str] | None = None) -> None:
                     checkpointer=checkpointer,
                     thread_id=args.thread_id,
                     skill_registry=SkillRegistry(args.skills_dir),
-                    # Fresh every invocation — does NOT persist across
-                    # separate `run` calls, see this module's own docstring.
-                    memory_store=InMemoryStore(),
+                    # In-memory by default — does NOT persist across separate
+                    # `run` calls unless --store-db points at real Postgres
+                    # (§7/§13); see this module's own docstring.
+                    memory_store=store,
                     resume=resume,
                     mcp_policy=mcp_policy,
                     identity=args.identity,
@@ -351,13 +433,16 @@ def main(argv: list[str] | None = None) -> None:
             auth = OidcAuth(args.oidc_issuer, args.oidc_audience, args.oidc_jwks_url)
         else:
             auth = NoAuth()
-        with _checkpointer_context(args.checkpoint_db) as checkpointer:
+        with (
+            _checkpointer_context(args.checkpoint_db) as checkpointer,
+            _store_context(args.store_db) as store,
+        ):
             app = build_app(
                 args.agents_dir,
                 skills_dir=args.skills_dir,
                 auth=auth,
                 checkpointer=checkpointer or InMemorySaver(),
-                memory_store=InMemoryStore(),
+                memory_store=store,
                 mcp_policy=load_mcp_policy(args.mcp_policy_file),
             )
             uvicorn.run(app, host=args.host, port=args.port)

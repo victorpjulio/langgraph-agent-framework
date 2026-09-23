@@ -255,3 +255,95 @@ def test_main_serve_auth_token_requires_auth_api_key(agents_dir: Path, capsys):
         )
     assert exc_info.value.code == 1
     assert "--auth api-key" in capsys.readouterr().err
+
+
+def test_is_postgres_uri_recognizes_both_real_schemes():
+    assert cli._is_postgres_uri("postgresql://user@host:5432/db") is True
+    assert cli._is_postgres_uri("postgres://user@host:5432/db") is True
+    assert cli._is_postgres_uri("/tmp/some/file.db") is False
+    assert cli._is_postgres_uri("relative.db") is False
+
+
+def test_checkpointer_context_dispatches_to_postgres_and_calls_setup(monkeypatch):
+    """Can't stand up a real Postgres server in this sandbox (confirmed by
+    hand: only libpq's client tools are installed here, not the `postgres`
+    server binary itself — the same class of environment constraint already
+    documented for Docker/real listening sockets elsewhere in this project).
+    So this verifies the real dispatch logic — the right backend class
+    chosen by URI scheme, and .setup() actually called, the one genuinely
+    surprising requirement PostgresSaver has that SqliteSaver doesn't — by
+    swapping only the outermost real-network call (from_conn_string itself),
+    the same pattern this suite already uses for OIDC's PyJWKClient and A2A's
+    httpx.Client."""
+    from contextlib import contextmanager
+
+    calls = {"setup": False}
+
+    class FakeSaver:
+        def setup(self):
+            calls["setup"] = True
+
+    @contextmanager
+    def fake_from_conn_string(conn_string):
+        assert conn_string == "postgresql://user@host:5432/db"
+        yield FakeSaver()
+
+    monkeypatch.setattr(cli.PostgresSaver, "from_conn_string", fake_from_conn_string)
+
+    with cli._checkpointer_context("postgresql://user@host:5432/db") as saver:
+        assert isinstance(saver, FakeSaver)
+
+    assert calls["setup"] is True
+
+
+def test_checkpointer_context_still_uses_sqlite_for_a_plain_path(tmp_path: Path):
+    db_path = str(tmp_path / "checkpoint.db")
+    with cli._checkpointer_context(db_path) as saver:
+        assert saver is not None
+        # SqliteSaver never requires an explicit setup() call — confirmed by
+        # hand elsewhere (its own docstring: "should not be called directly
+        # by the user"), so just resolving a real SqliteSaver here at all is
+        # the assertion — no .setup() call to check for.
+        from langgraph.checkpoint.sqlite import SqliteSaver
+
+        assert isinstance(saver, SqliteSaver)
+
+
+def test_checkpointer_context_none_yields_none():
+    with cli._checkpointer_context(None) as saver:
+        assert saver is None
+
+
+def test_store_context_dispatches_to_postgres_and_calls_setup(monkeypatch):
+    from contextlib import contextmanager
+
+    calls = {"setup": False}
+
+    class FakeStore:
+        def setup(self):
+            calls["setup"] = True
+
+    @contextmanager
+    def fake_from_conn_string(conn_string):
+        assert conn_string == "postgresql://user@host:5432/db"
+        yield FakeStore()
+
+    monkeypatch.setattr(cli.PostgresStore, "from_conn_string", fake_from_conn_string)
+
+    with cli._store_context("postgresql://user@host:5432/db") as store:
+        assert isinstance(store, FakeStore)
+
+    assert calls["setup"] is True
+
+
+def test_store_context_none_yields_a_real_in_memory_store():
+    from langgraph.store.memory import InMemoryStore
+
+    with cli._store_context(None) as store:
+        assert isinstance(store, InMemoryStore)
+
+
+def test_store_context_rejects_a_non_postgres_value():
+    with pytest.raises(ValueError, match="postgresql://"):
+        with cli._store_context("/tmp/not-a-postgres-uri.db"):
+            pass

@@ -418,7 +418,7 @@ own selection function.
 uv run python -m framework --agents-dir examples/agents run model-router-demo "please summarize this"
 ```
 
-### Persistence (`framework/cli.py`, `SqliteSaver`)
+### Persistence (`framework/cli.py`, `SqliteSaver`/`PostgresSaver`, `PostgresStore`)
 
 `--checkpoint-db <path> --thread-id <id>` on `run` persists `messages` + `scratch`
 across separate CLI invocations, keyed by `thread_id`; omit both for a stateless,
@@ -430,6 +430,22 @@ uv run python -m framework --agents-dir examples/agents run local-echo "remember
 uv run python -m framework --agents-dir examples/agents run local-echo "what did I say to remember?" \
   --checkpoint-db /tmp/convo.db --thread-id demo
 ```
+
+**Postgres, for state shared across more than one process** — SQLite and
+`InMemoryStore` are each scoped to one process; a second `serve` replica behind a load
+balancer shares nothing with the first. Give `--checkpoint-db`/`--store-db` a
+`postgresql://`/`postgres://` URI instead of a file path and the backend switches
+automatically (inferred from the string's own scheme, no separate flag):
+
+```bash
+uv run python -m framework --agents-dir examples/agents serve \
+  --checkpoint-db postgresql://user:pass@host:5432/agentdb \
+  --store-db postgresql://user:pass@host:5432/agentdb
+```
+
+`--store-db` has no SQLite option — LangGraph ships no SQLite-backed `Store` at all,
+so it's Postgres or the in-memory default, nothing else; a non-Postgres value raises
+rather than silently degrading to in-memory.
 
 ### Knowledge bases / RAG (`framework/knowledge_base.py`)
 

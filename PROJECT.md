@@ -275,7 +275,7 @@ forced-tool-choice semantics genuinely differ across providers — a fallback fi
 mid-conversation can change how tool calls come back, not just which model answers.
 Document this as a known limitation rather than building a translation layer for it.
 
-### 5. State & persistence — **checkpointer persistence built (v0.3), SQLite not Postgres/Redis**
+### 5. State & persistence — **checkpointer persistence built (v0.3), Postgres built (v0.7)**
 LangGraph requires an explicit state schema (TypedDict/Pydantic). **v0.1–v0.3 default:
 one shared flat schema for the whole graph** — `messages` (LangGraph's `add_messages`
 reducer) plus a generic `scratch: dict[str, Any]` namespaced by node name for private
@@ -287,9 +287,32 @@ LangGraph's `BaseCheckpointSaver` interface: `SqliteSaver` (real, file-backed,
 cross-process persistence — confirmed live: a second CLI process, same db file and
 `--thread-id`, correctly recalled a fact from the first process's turn) when
 `--checkpoint-db`+`--thread-id` are both given on `run`, no checkpointer (today's
-original behavior, unchanged) otherwise. Postgres/Redis-backed remain open — SQLite
-covers "persists across CLI invocations on one machine," not "shared across multiple
-running instances," which is what a real deployment (§8, `serve`) would need.
+original behavior, unchanged) otherwise.
+
+**Postgres closed (v0.7).** `--checkpoint-db` now also accepts a `postgresql://`/
+`postgres://` URI — backend is inferred from the string's own scheme, not a separate
+`--checkpoint-backend` flag, since the two schemes are never ambiguous with each
+other. This is the real answer to the gap this section itself named: SQLite covers
+"persists across CLI invocations on one machine," not "shared across multiple running
+`serve` instances," which is what a real deployment (§8) needs — `PostgresSaver`
+does. ⚠️ **A real, opposite-of-SQLite requirement, confirmed by hand, not assumed:**
+`PostgresSaver.setup()`'s own docstring says it "MUST be called directly by the user
+the first time checkpointer is used" — `SqliteSaver.setup()`'s says the opposite
+("should not be called directly ... called automatically when needed"). Missing this
+would silently work on SQLite and silently fail (missing tables) on Postgres if the
+same code path assumed both backends behaved identically; `_checkpointer_context`
+calls `.setup()` unconditionally on the Postgres branch (idempotent — it checks its
+own migrations table first). **Verified as far as this sandbox honestly allows**: this
+sandbox has `libpq`'s client tools (`psql`/`initdb`/`pg_ctl`) but not the `postgres`
+server binary itself — confirmed by hand (`initdb` fails: `program "postgres" ... was
+not found`) — so no real live Postgres round trip could run here, the same class of
+constraint already documented for Docker and real listening sockets. The honest
+ceiling reached instead: real unit tests confirming correct URI-based dispatch and
+that `.setup()` is actually called (only `from_conn_string` itself swapped, same "swap
+only the real-network step" pattern as this repo's OIDC/A2A tests), plus a real,
+*unmocked* connection attempt against a genuinely unreachable host — confirmed by hand
+this fails with a clean `psycopg.OperationalError`, not a confusing unrelated
+traceback, i.e. it reaches real connection code and fails correctly.
 
 ⚠️ **A real footgun found while wiring this: omitting a state key on `.invoke()`
 preserves its checkpointed value; passing it resets it — confirmed by hand.** The CLI
@@ -715,9 +738,24 @@ Two distinct capabilities, easy to conflate, both fitting the existing tool regi
   two separate `compile_agent_graph()` + `invoke()` calls sharing one `Store` instance,
   no checkpointer involved at all) — it does **not** survive across two separate CLI
   `run` invocations, each of which builds a fresh, empty store (`cli.py`'s own
-  docstring says so explicitly). `PostgresStore` is the real answer for that,
-  deliberately out of v0 scope — the same "SQLite not Postgres/Redis" call §5's
-  checkpointer already made.
+  docstring says so explicitly), unless `--store-db` points at a real Postgres
+  database (v0.7, below).
+
+  **`PostgresStore` closed (v0.7).** `--store-db` (new flag, both `run` and `serve`)
+  accepts a `postgresql://`/`postgres://` URI — the real answer for cross-process
+  memory this section itself deferred, the same "SQLite not Postgres/Redis" call §5's
+  checkpointer already made, resolved the same way. Unlike the checkpointer, there's
+  no SQLite option at all for the `Store` — LangGraph doesn't ship one, so the only two
+  real choices are in-memory (default, unchanged) or Postgres; a non-Postgres,
+  non-`None` value raises rather than silently falling back to in-memory, since the
+  entire point of setting `--store-db` is durability. Same `.setup()`-must-be-called
+  requirement as `PostgresSaver` (confirmed by hand, `PostgresStore.setup()`'s own
+  docstring uses identical language) — `_store_context` calls it unconditionally.
+  **Verified as far as this sandbox honestly allows** — see §5's identical note on why
+  no real live Postgres round trip could run here (only `libpq`'s client tools are
+  installed, not the `postgres` server binary): real unit tests on dispatch + `.setup()`
+  invocation, plus a real unmocked connection attempt against an unreachable host
+  confirmed to fail with a clean `psycopg.OperationalError`.
 
   ⚠️ **`BaseStore.search()`'s `query=` parameter is a silent no-op without an `index=`
   (embeddings) config on the `Store` — confirmed by hand.** `recall`'s query argument
@@ -1346,6 +1384,7 @@ lets a caller influence tool selection, this section is where that lock belongs.
 | v0.4 ✅ | Corpus: ~~guidebooks + retriever-node fallback~~ ✅ (`framework/guidebook.py` — self-indexing reader + fallback retriever tool pair, interim always-on shape ahead of the lazy skill tier), ~~`SkillRegistry`/`load_skill` lazy tool~~ ✅ (`framework/skill_registry.py` — verified live against a real local model, which genuinely called `load_skill` and followed the loaded skill's structure), ~~inlined skill tiers~~ ✅ (`framework/inlined_skills.py` — agent-local + repo-root-common, verified live against `research-lookup`'s `citation_style` skill, dormant since v0.1, and precedence-tested against the lazy tier through a real compiled graph; `tools/<tool>/` per-tool tier deliberately not built — no shared named-tool-directory concept exists to hang it off); Memory & RAG (§13): ~~`knowledge_bases:` retriever tool~~ ✅ (`in_memory` backend, real disk persistence, verified through both direct tool invocation and a full compiled graph with `ToolNode` dispatch), ~~opt-in long-term memory via LangGraph `Store`~~ ✅ (`framework/memory.py` — verified live, twice, against a real local model recalling a fact across two independent `compile_agent_graph()` calls sharing one `Store`, no checkpointer involved) |
 | v0.5 ✅ | ~~`serve` + streaming API~~ ✅ (`framework/server.py` — chat + `tokens`/`steps` streaming, pluggable auth, every agent compiled once at startup sharing one `Store`/checkpointer; verified live against a real running `uvicorn` process — chat, real token streaming, and two independent requests round-tripping a remembered fact with no thread shared, after finding and fixing a real bug: missing `thread_id` + an always-attached checkpointer raised on every request until `_invoke_config` was fixed to always supply one), ~~human-in-the-loop approval gates~~ ✅ (`framework/approval.py` — `requires_approval: [...]` wraps a named tool with `interrupt()`; verified live twice against a real local model, both approved and denied, plus a real HTTP pause/resume round trip that also surfaced and fixed a real gap — `ChatResponse` didn't echo back the `thread_id` a caller needs to resume with), ~~A2A client~~ ✅ (`type: a2a` tool binding, `tool_registry.py` — real schema discovery + a real synchronous `httpx` call; found and fixed a real bug along the way where a bare-`**kwargs` tool schema silently dropped every argument) + ~~server-side skill exposure~~ ✅ (`a2a_skills: [...]`, `server.py` — a real HTTP round trip verified both with `TestClient` and, sketched via a new `docker-compose.yml`, two real `serve` processes), ~~`ops-triage` complex example~~ ✅ (Decision 4 — `examples/ops-triage/`, three agents across two `serve` processes; found and fixed one more real bug, `guidebooks[].path` never getting the same relative-path resolution `workers[].config` already had; verified via the real committed configs and, live, two real `serve` processes plus a real `claude-sonnet-4-6` triage session exercising every tool, the guidebook, both skills, and cross-thread memory together — the model caught a real, documented limitation of `find_root_cause_tool`'s own output instead of trusting it blindly) |
 | v0.6 ✅ | ~~Auth plugin interface~~ ✅ (§8 — `OidcAuth`, real JWT/JWKS verification via `PyJWT`, live-verified with real cryptography per §8's own notes), ~~LangSmith/OTel observability~~ ✅ (§9 — real OTel spans as the fallback when LangSmith tracing isn't configured, live-verified via a real console exporter against a real local model and a real MCP tool), docs + example agents; ~~resource authorization~~ ✅ (§15 — identity-in-config + pluggable `Authorizer` + `authorize` node, live-verified against a real local model and a real `Authorizer` through the actual CLI; A2A-identity-propagation remains a named, deliberately open sub-piece) |
+| v0.7 🚧 | **Theme: production persistence + closing this cycle's own named follow-ups.** ~~Postgres-backed checkpointer~~ ✅ (§5) and ~~`Store`~~ ✅ (§13): SQLite/`InMemoryStore` persist across CLI invocations on one machine, not across multiple running `serve` instances sharing state, which is exactly what a real multi-process deployment needs — both sections named this gap explicitly when they shipped; closed via `--checkpoint-db`/`--store-db` accepting a `postgresql://` URI, backend inferred from the string's own scheme. Identity into `server.py`'s HTTP surface (§8/§15): `ChatRequest`/`StreamRequest` gain `identity`/`workspace` fields — the smaller follow-up §15 itself named the moment the CLI-only `--identity`/`--workspace` path shipped, still open after A2A propagation closed the other named identity gap. `ReliabilityTracker` migrated onto `Store` (§14): in-memory-only today, explicitly flagged as "a natural fit for `Store` once it exists" — it now does. The `ops-triage` guidebook fallback gap (§10/Decision 4): its below-threshold retriever is a local `KnowledgeBaseConfig`, not the remote `knowledge_base` A2A skill the original sketch called for and its own comment claimed — a real, already-documented discrepancy between sketch and build. Deliberately excludes several other named-open items with no forcing function yet: `pipeline` topology (§2), `run -i`/standalone `serve <agent> --port N` (§3/§7), the corpus plugins tier (§10), `strategy: custom` model routing (§14), §15's "filter a result set by access" pattern, and §12 secrets (still gated on real multi-tenant hosting, which persistence alone doesn't constitute) — each stays a named, deliberately-deferred gap, not a forgotten one. |
 
 ## Decisions
 
