@@ -1,0 +1,12 @@
+name: authz-chat-agent
+model:
+  provider: anthropic
+  model: claude-sonnet-4-6
+graph: single
+authorizer: tests.fixtures.fake_authorizer:ALWAYS_ALLOW
+tools:
+  - name: read_thing
+    authorization:
+      resource_type: thing
+      action: viewer
+      resource_id_from: thing_id

@@ -758,6 +758,22 @@ real, unmocked connection attempt against a genuinely unreachable host — confi
 hand to fail with a clean `psycopg.OperationalError`, proving the code reaches real
 connection logic and fails correctly, not that it's broken before it even tries.
 
+## `TestClient`'s default re-raises a server-side exception into the test process — it does not return the real HTTP 500 a genuine client would see
+
+Writing a regression test for §15's `authorize` node raising when a gated tool is
+called with no identity supplied, the first version asserted `response.status_code ==
+500` after a plain `TestClient(app).post(...)` — the request never returned a
+response at all; the `ValueError` propagated straight out of `client.post()` into the
+test itself, failing the test with an unhandled exception instead of a status-code
+assertion. `TestClient`'s default (`raise_server_exceptions=True`) is a debugging
+affordance — it surfaces the real traceback in-process rather than swallowing it into
+a generic 500, which is convenient when you're debugging but wrong when the test's
+actual point is confirming what a real deployed client would receive. Fixed by
+constructing that one `TestClient` with `raise_server_exceptions=False`. General
+lesson: when a test's assertion is specifically about HTTP-level behavior (status
+code, response body) rather than "does this raise," construct the client to match —
+`TestClient`'s default optimizes for the latter, not the former.
+
 
 
 

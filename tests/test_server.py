@@ -37,7 +37,13 @@ def test_list_agents_returns_discovered_names():
 
     assert response.status_code == 200
     assert response.json() == {
-        "agents": ["approval-agent", "echo-agent", "identity-echo-agent", "memory-agent"]
+        "agents": [
+            "approval-agent",
+            "authz-chat-agent",
+            "echo-agent",
+            "identity-echo-agent",
+            "memory-agent",
+        ]
     }
 
 
@@ -539,3 +545,88 @@ a2a_skills:
             checkpointer=InMemorySaver(),
             memory_store=InMemoryStore(),
         )
+
+
+def test_chat_request_threads_identity_and_workspace_into_the_authorize_node():
+    """§15/§8 (v0.7): identity/workspace are ChatRequest fields now, not
+    CLI-only — a real authorization-gated tool, reached through a real
+    compiled graph's authorize node via a real HTTP /chat request, sees the
+    exact identity/workspace the request body supplied."""
+    from tests.fixtures import fake_authorizer
+
+    fake_authorizer.CALLS.clear()
+    tool_call_msg = AIMessage(
+        content="", tool_calls=[{"name": "read_thing", "args": {"thing_id": "t-1"}, "id": "1"}]
+    )
+    final_msg = AIMessage(content="here it is")
+
+    class FakeToolCallingChatModel(GenericFakeChatModel):
+        def bind_tools(self, tools, *, tool_choice=None, **kwargs):
+            return self
+
+    model = FakeToolCallingChatModel(messages=iter([tool_call_msg, final_msg]))
+    app = _app(models={"authz-chat-agent": model})
+    client = TestClient(app)
+
+    response = client.post(
+        "/agents/authz-chat-agent/chat",
+        json={"prompt": "read t-1", "identity": "alice", "workspace": "ws-1"},
+    )
+
+    assert response.status_code == 200
+    assert response.json()["response"] == "here it is"
+    assert fake_authorizer.CALLS == [("alice", "ws-1", "thing", "t-1", "viewer")]
+
+
+def test_chat_request_without_identity_raises_when_a_gated_tool_is_called():
+    """The real authorize node's own raise (§15) surfaces through the HTTP
+    path too — a request that omits identity/workspace entirely while a
+    gated tool gets called is a real error, not a silent pass-through.
+    `raise_server_exceptions=False`: confirmed by hand, TestClient's
+    default re-raises an unhandled server-side exception into the test
+    process itself (a debugging affordance) rather than returning the real
+    HTTP 500 an actual client would see — this test wants the latter."""
+
+    tool_call_msg = AIMessage(
+        content="", tool_calls=[{"name": "read_thing", "args": {"thing_id": "t-1"}, "id": "1"}]
+    )
+
+    class FakeToolCallingChatModel(GenericFakeChatModel):
+        def bind_tools(self, tools, *, tool_choice=None, **kwargs):
+            return self
+
+    model = FakeToolCallingChatModel(messages=iter([tool_call_msg]))
+    app = _app(models={"authz-chat-agent": model})
+    client = TestClient(app, raise_server_exceptions=False)
+
+    response = client.post("/agents/authz-chat-agent/chat", json={"prompt": "read t-1"})
+
+    assert response.status_code == 500
+
+
+def test_stream_request_threads_identity_and_workspace_into_the_authorize_node():
+    from tests.fixtures import fake_authorizer
+
+    fake_authorizer.CALLS.clear()
+    tool_call_msg = AIMessage(
+        content="", tool_calls=[{"name": "read_thing", "args": {"thing_id": "t-1"}, "id": "1"}]
+    )
+    final_msg = AIMessage(content="here it is")
+
+    class FakeToolCallingChatModel(GenericFakeChatModel):
+        def bind_tools(self, tools, *, tool_choice=None, **kwargs):
+            return self
+
+    model = FakeToolCallingChatModel(messages=iter([tool_call_msg, final_msg]))
+    app = _app(models={"authz-chat-agent": model})
+    client = TestClient(app)
+
+    with client.stream(
+        "POST",
+        "/agents/authz-chat-agent/stream",
+        json={"prompt": "read t-1", "mode": "steps", "identity": "bob", "workspace": "ws-2"},
+    ) as response:
+        for _ in response.iter_lines():
+            pass
+
+    assert fake_authorizer.CALLS == [("bob", "ws-2", "thing", "t-1", "viewer")]

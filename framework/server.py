@@ -126,6 +126,8 @@ class ChatRequest(BaseModel):
     prompt: str | None = None
     thread_id: str | None = None
     resume: dict | None = None
+    identity: str | None = None
+    workspace: str | None = None
 
     @model_validator(mode="after")
     def _check_prompt_xor_resume(self) -> "ChatRequest":
@@ -150,6 +152,8 @@ class StreamRequest(BaseModel):
     prompt: str
     thread_id: str | None = None
     mode: Literal["tokens", "steps"] = "tokens"
+    identity: str | None = None
+    workspace: str | None = None
 
 
 def _resolve_thread_id(thread_id: str | None) -> str:
@@ -163,11 +167,22 @@ def _resolve_thread_id(thread_id: str | None) -> str:
     return thread_id or str(uuid.uuid4())
 
 
-def _invoke_config(thread_id: str) -> dict:
+def _invoke_config(thread_id: str, *, identity: str | None = None, workspace: str | None = None) -> dict:
+    # §15 (v0.7): identity/workspace are request fields now, not CLI-only —
+    # same plain-subject-string shape cli.py's run_agent already uses (no
+    # claims at this layer), so an authorization-gated tool's authorize
+    # node works identically whether the caller was the CLI or a real HTTP
+    # client. Built the same way run_agent builds its own configurable:
+    # only present at all if actually given.
+    configurable: dict = {"thread_id": thread_id}
+    if identity:
+        configurable["identity"] = {"subject": identity}
+    if workspace:
+        configurable["workspace"] = workspace
     # §9: attaches the OTel/structured-logging fallback only when LangSmith
     # tracing isn't already active — same shape cli.py's run_agent uses,
     # the single choke point both chat and stream go through here.
-    config: dict = {"configurable": {"thread_id": thread_id}}
+    config: dict = {"configurable": configurable}
     callbacks = build_observability_callbacks()
     if callbacks:
         config["callbacks"] = callbacks
@@ -326,7 +341,10 @@ def build_app(
         invoke_input = (
             Command(resume=body.resume) if body.resume is not None else {"messages": [HumanMessage(body.prompt)]}
         )
-        result = await graph.ainvoke(invoke_input, config=_invoke_config(thread_id))
+        result = await graph.ainvoke(
+            invoke_input,
+            config=_invoke_config(thread_id, identity=body.identity, workspace=body.workspace),
+        )
         if "__interrupt__" in result:
             return ChatResponse(interrupt=result["__interrupt__"][0].value, thread_id=thread_id)
         return ChatResponse(response=result["messages"][-1].content, thread_id=thread_id)
@@ -339,7 +357,9 @@ def build_app(
         async def event_generator():
             async for chunk in graph.astream(
                 {"messages": [HumanMessage(body.prompt)]},
-                config=_invoke_config(_resolve_thread_id(body.thread_id)),
+                config=_invoke_config(
+                    _resolve_thread_id(body.thread_id), identity=body.identity, workspace=body.workspace
+                ),
                 stream_mode=stream_mode,
             ):
                 if body.mode == "tokens":

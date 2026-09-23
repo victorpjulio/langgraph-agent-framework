@@ -660,6 +660,18 @@ keys by the token's own `kid`, so provider-side key rotation needs no restart). 
 `jwks_uri` is the provider's own `.well-known/openid-configuration` value, resolved by
 hand once and passed in — this flag doesn't do discovery itself.
 
+`identity`/`workspace` are optional request-body fields on `/chat` and `/stream` (§15,
+v0.7) — a real HTTP client can drive an `authorization:`-gated tool's `authorize` node
+the same way the CLI's `--identity`/`--workspace` already could:
+
+```bash
+curl -s -X POST localhost:8000/agents/my-agent/chat \
+  -d '{"prompt": "delete notebook nb-1", "identity": "alice", "workspace": "ws-1"}'
+```
+
+A gated tool call with no identity/workspace supplied raises the `authorize` node's
+own real error, surfaced as a genuine HTTP 500 — not a silent pass-through.
+
 Verified live against a real running `uvicorn` process — a plain chat request, real
 token-by-token streaming, and two fully independent requests to a `memory: true` agent
 with no `thread_id` shared between them, the second correctly recalling a fact the
