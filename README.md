@@ -646,6 +646,38 @@ curl -s -X POST localhost:8000/agents/memory-demo/chat \
 # -> "Your favorite color is teal!" — a genuinely separate request, no shared thread
 ```
 
+### Observability (`framework/observability.py`)
+
+LangSmith tracing is a native, zero-code fit for LangGraph — set `LANGSMITH_TRACING=true`
+plus an API key and every graph/model/tool call traces to LangSmith automatically, no
+framework code involved. `framework/observability.py` is only the *fallback*, active
+only when LangSmith tracing isn't configured: real OpenTelemetry spans (one per chain/
+llm/tool run, correctly nested) via a `BaseCallbackHandler` attached to every
+`run`/`serve` invocation's own `config={"callbacks": [...]}`.
+
+This framework never configures a `TracerProvider`/exporter itself — that's the
+deploying application's decision, same as every other access/observability choice
+here. To see real spans, configure one yourself:
+
+```python
+from opentelemetry import trace
+from opentelemetry.sdk.trace import TracerProvider
+from opentelemetry.sdk.trace.export import SimpleSpanProcessor, ConsoleSpanExporter
+
+provider = TracerProvider()
+provider.add_span_processor(SimpleSpanProcessor(ConsoleSpanExporter()))
+trace.set_tracer_provider(provider)
+import framework.observability as obs
+obs._tracer = provider.get_tracer("my-app")  # get_tracer() is cached at import time
+
+from framework.cli import main
+main(["--agents-dir", "examples/agents", "run", "curated-access-demo", "read notes.txt"])
+```
+
+Verified live this way against a real local model (`qwen3.8`/Ollama) and a real MCP
+tool: real, correctly-nested spans for `LangGraph` (top-level), `agent`, `tools`, the
+real `read_file` MCP tool, and the real `ChatOllama` model call.
+
 ### Human-in-the-loop approval gates (`framework/approval.py`)
 
 `requires_approval:` names a tool that must be approved before its real logic runs —

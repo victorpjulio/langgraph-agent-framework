@@ -60,6 +60,7 @@ from framework.agent_loader import build_tool_registry, load_and_compile_agent
 from framework.cli import discover_agents
 from framework.config_schema import load_agent_config
 from framework.graph_compiler import resolve_agent_tools
+from framework.observability import build_observability_callbacks
 from framework.skill_registry import SkillRegistry
 from framework.tool_access import McpPolicy
 
@@ -162,7 +163,14 @@ def _resolve_thread_id(thread_id: str | None) -> str:
 
 
 def _invoke_config(thread_id: str) -> dict:
-    return {"configurable": {"thread_id": thread_id}}
+    # §9: attaches the OTel/structured-logging fallback only when LangSmith
+    # tracing isn't already active — same shape cli.py's run_agent uses,
+    # the single choke point both chat and stream go through here.
+    config: dict = {"configurable": {"thread_id": thread_id}}
+    callbacks = build_observability_callbacks()
+    if callbacks:
+        config["callbacks"] = callbacks
+    return config
 
 
 def build_app(

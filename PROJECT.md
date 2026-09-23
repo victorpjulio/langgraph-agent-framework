@@ -436,10 +436,74 @@ agent calling another agent's endpoint the same way the original's `agent_url` +
 implicit config field. Both directions ship together; there's no case where a
 framework agent serves A2A but can't also consume it.
 
-### 9. Observability
-LangSmith tracing is a native fit for LangGraph and should be the default when a
-`LANGSMITH_API_KEY` is set; fall back to structured logging + OpenTelemetry spans
-otherwise, so it's not a hard dependency.
+### 9. Observability — **built** (v0.6)
+LangSmith tracing is a native fit for LangGraph and is the default whenever it's
+configured — `LANGSMITH_TRACING=true` (or the legacy `LANGCHAIN_TRACING_V2`) plus an
+API key makes every graph/model/tool call trace to LangSmith automatically, via
+LangChain's own global tracer registration. Nothing in this framework needs to do
+anything for that path; `framework/observability.py` exists purely for the *fallback*
+— structured logging + real OpenTelemetry spans — active only when LangSmith tracing
+isn't configured, via the real `langsmith.utils.tracing_is_enabled()` (not
+reimplemented: confirmed by reading its own source that it checks both the
+`LANGSMITH_*` and legacy `LANGCHAIN_*` env-var namespaces, so this framework can never
+drift from whatever LangSmith itself actually checks).
+
+⚠️ **`langsmith.utils.get_env_var` is `@lru_cache`'d — confirmed by hand, a real gotcha
+for anything that changes these env vars mid-process (tests, mainly).** Setting
+`LANGSMITH_TRACING` after the first check doesn't take effect until
+`get_env_var.cache_clear()` is called; every test touching these env vars clears it
+both before and after, so a cached value can't leak across tests regardless of order.
+In a real deployed process this is a non-issue — env vars are set once at startup, not
+changed mid-run.
+
+**Only the OTel API is a core dependency, never the SDK** — `ObservabilityCallback
+Handler` calls `get_tracer()`/`start_span()`, which are safe no-ops without a configured
+`TracerProvider`. Configuring a real `TracerProvider`/exporter (console, OTLP,
+whatever) is the deploying application's decision, never a default this framework
+picks silently — same posture as §15's `Authorizer.fail_open_on_unavailable` and §16's
+global MCP policy file. `opentelemetry-sdk` is dev-only, needed only for tests to
+install a real in-memory exporter and assert on real finished spans.
+
+**One handler, attached to the `config={"callbacks": [...]}` every invoke-config-
+building call site already constructs** (`cli.py`'s `run_agent`, `server.py`'s
+`_invoke_config`) — no change to `compile_agent_graph` itself needed, since callbacks
+set at the top-level `.invoke()`/`.stream()` call propagate to every nested model/tool
+call inside the graph automatically. One real OTel span per chain/llm/tool run,
+correctly nested via the callback protocol's own `run_id`/`parent_run_id` — confirmed
+by hand, not assumed, against a full compiled graph (not just an isolated model/tool
+call): LangGraph's own node invocations fire `on_chain_start` with a real `name`
+*keyword argument* equal to the node's own name (`serialized.get("name")` is often
+`None` for LangGraph's internal wrapper `Runnable`s, but the `name` kwarg is
+`"agent"`/`"tools"` for this framework's own node names and `"LangGraph"` for the
+top-level graph invocation itself) — confirmed with full, non-truncated UUIDs that
+`run_id`/`parent_run_id` really do form the graph's own call tree, not coincidentally
+similar-looking values.
+
+**Verified live, no mocking at the OTel layer or the model layer**: a real
+`TracerProvider` + `ConsoleSpanExporter`, driving `examples/agents/curated-access-demo`
+(§16 — real local `qwen3.8`/Ollama, a real MCP tool) through the actual CLI — real
+spans printed for `LangGraph` (top-level), `agent`, `tools_condition` (the conditional-
+edge routing function itself gets traced too, an honest side-effect of instrumenting
+the real callback protocol rather than hand-picking which nodes to cover), `tools`,
+`read_file` (the real MCP tool, nested correctly inside `tools`), and `ChatOllama` (the
+real model call) — a genuine, correctly-nested span tree from an actual running
+process, not a unit test. Also confirmed live: `LANGSMITH_TRACING=true` makes
+`build_observability_callbacks()` return `[]`, live, not just in a unit test.
+
+**Also unit/integration-tested** (`tests/test_observability.py`): LangSmith detection
+across both env-var namespaces, the empty-callback-list gate, real span creation/
+nesting through a real compiled graph (a real tool call, asserting the tool span's
+parent really is the `tools` node's own chain span by comparing real OTel span-context
+IDs), and real error recording on a tool that raises.
+
+⚠️ **A real, install-version-specific finding this test caught, not assumed from
+memory:** this repo's pinned `langgraph==1.2.11` `ToolNode`'s default
+`handle_tool_errors` **re-raises** a tool's exception rather than swallowing it into a
+`ToolMessage` — confirmed by hand (`_default_handle_tool_errors` calls `raise e`), so a
+raising tool propagates the exception all the way out of `graph.invoke()` itself.
+`on_tool_error` still fires, and this handler still records the real error onto the
+real span, before that propagation continues — the span's error status doesn't depend
+on whether the caller happens to catch the exception afterward.
 
 ### 10. Corpus structure (skills, guidebooks, plugins) — skills (lazy + inlined) and the guidebook fallback all **built**; plugins still open
 
@@ -1229,7 +1293,7 @@ lets a caller influence tool selection, this section is where that lock belongs.
 | v0.3 ✅ | ~~Supervisor/subgraph composition (multi-agent)~~ ✅ (§2 — verified live: a real two-worker supervisor, real local models, no mocking, correctly routes a math question to one worker and a geography question to the other, both producing correct final answers), ~~checkpointer persistence~~ ✅ (§5, SQLite), ~~dynamic model routing~~ ✅ (§14, `framework/model_router.py` + `ReliabilityTracker` — verified live: the same real config routes a "debug" prompt to Anthropic and a "summarize" prompt to a local ollama model, with no ANTHROPIC_API_KEY set, failing only on the candidate that genuinely needed it) |
 | v0.4 ✅ | Corpus: ~~guidebooks + retriever-node fallback~~ ✅ (`framework/guidebook.py` — self-indexing reader + fallback retriever tool pair, interim always-on shape ahead of the lazy skill tier), ~~`SkillRegistry`/`load_skill` lazy tool~~ ✅ (`framework/skill_registry.py` — verified live against a real local model, which genuinely called `load_skill` and followed the loaded skill's structure), ~~inlined skill tiers~~ ✅ (`framework/inlined_skills.py` — agent-local + repo-root-common, verified live against `research-lookup`'s `citation_style` skill, dormant since v0.1, and precedence-tested against the lazy tier through a real compiled graph; `tools/<tool>/` per-tool tier deliberately not built — no shared named-tool-directory concept exists to hang it off); Memory & RAG (§13): ~~`knowledge_bases:` retriever tool~~ ✅ (`in_memory` backend, real disk persistence, verified through both direct tool invocation and a full compiled graph with `ToolNode` dispatch), ~~opt-in long-term memory via LangGraph `Store`~~ ✅ (`framework/memory.py` — verified live, twice, against a real local model recalling a fact across two independent `compile_agent_graph()` calls sharing one `Store`, no checkpointer involved) |
 | v0.5 ✅ | ~~`serve` + streaming API~~ ✅ (`framework/server.py` — chat + `tokens`/`steps` streaming, pluggable auth, every agent compiled once at startup sharing one `Store`/checkpointer; verified live against a real running `uvicorn` process — chat, real token streaming, and two independent requests round-tripping a remembered fact with no thread shared, after finding and fixing a real bug: missing `thread_id` + an always-attached checkpointer raised on every request until `_invoke_config` was fixed to always supply one), ~~human-in-the-loop approval gates~~ ✅ (`framework/approval.py` — `requires_approval: [...]` wraps a named tool with `interrupt()`; verified live twice against a real local model, both approved and denied, plus a real HTTP pause/resume round trip that also surfaced and fixed a real gap — `ChatResponse` didn't echo back the `thread_id` a caller needs to resume with), ~~A2A client~~ ✅ (`type: a2a` tool binding, `tool_registry.py` — real schema discovery + a real synchronous `httpx` call; found and fixed a real bug along the way where a bare-`**kwargs` tool schema silently dropped every argument) + ~~server-side skill exposure~~ ✅ (`a2a_skills: [...]`, `server.py` — a real HTTP round trip verified both with `TestClient` and, sketched via a new `docker-compose.yml`, two real `serve` processes), ~~`ops-triage` complex example~~ ✅ (Decision 4 — `examples/ops-triage/`, three agents across two `serve` processes; found and fixed one more real bug, `guidebooks[].path` never getting the same relative-path resolution `workers[].config` already had; verified via the real committed configs and, live, two real `serve` processes plus a real `claude-sonnet-4-6` triage session exercising every tool, the guidebook, both skills, and cross-thread memory together — the model caught a real, documented limitation of `find_root_cause_tool`'s own output instead of trusting it blindly) |
-| v0.6 🚧 | ~~Auth plugin interface~~ ✅ (§8 — `OidcAuth`, real JWT/JWKS verification via `PyJWT`, live-verified with real cryptography per §8's own notes), LangSmith/OTel observability, docs + example agents; ~~resource authorization~~ ✅ (§15 — identity-in-config + pluggable `Authorizer` + `authorize` node, live-verified against a real local model and a real `Authorizer` through the actual CLI; A2A-identity-propagation remains a named, deliberately open sub-piece) |
+| v0.6 ✅ | ~~Auth plugin interface~~ ✅ (§8 — `OidcAuth`, real JWT/JWKS verification via `PyJWT`, live-verified with real cryptography per §8's own notes), ~~LangSmith/OTel observability~~ ✅ (§9 — real OTel spans as the fallback when LangSmith tracing isn't configured, live-verified via a real console exporter against a real local model and a real MCP tool), docs + example agents; ~~resource authorization~~ ✅ (§15 — identity-in-config + pluggable `Authorizer` + `authorize` node, live-verified against a real local model and a real `Authorizer` through the actual CLI; A2A-identity-propagation remains a named, deliberately open sub-piece) |
 
 ## Decisions
 

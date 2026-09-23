@@ -54,6 +54,7 @@ from langgraph.types import Command
 from framework.agent_loader import build_tool_registry
 from framework.config_schema import load_agent_config
 from framework.graph_compiler import compile_agent_graph
+from framework.observability import build_observability_callbacks
 from framework.skill_registry import SkillRegistry
 from framework.tool_access import McpPolicy, load_mcp_policy
 
@@ -138,7 +139,19 @@ def run_agent(
         configurable["identity"] = {"subject": identity}
     if workspace:
         configurable["workspace"] = workspace
-    invoke_config = {"configurable": configurable} if configurable else None
+
+    # §9: only attached when LangSmith tracing isn't already active (see
+    # build_observability_callbacks()'s own docstring) — the same
+    # config={"callbacks": [...]} shape callers already use, so this needed
+    # no change to compile_agent_graph itself; callbacks set at the
+    # top-level invoke() propagate to every nested model/tool call.
+    invoke_config: dict[str, Any] = {}
+    if configurable:
+        invoke_config["configurable"] = configurable
+    callbacks = build_observability_callbacks()
+    if callbacks:
+        invoke_config["callbacks"] = callbacks
+    invoke_config = invoke_config or None
     # §6: resuming a paused approval gate uses Command(resume=...) as the
     # invoke input instead of a fresh HumanMessage — this is the invoker
     # telling the graph how to continue a run it already started, not a

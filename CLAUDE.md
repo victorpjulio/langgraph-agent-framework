@@ -665,6 +665,36 @@ General lesson: when confirming a LangGraph node-calling convention by hand befo
 relying on it, match every detail of the real usage — including type hints — not just
 the shape that happens to matter to whatever you're checking in the moment.
 
+## `langsmith.utils.get_env_var` is `@lru_cache`'d — changing its env vars mid-process doesn't take effect until the cache is cleared
+
+Confirmed by hand while building §9's LangSmith-tracing detection
+(`framework.observability.langsmith_tracing_enabled`, a thin wrapper over the real
+`langsmith.utils.tracing_is_enabled()`): setting `os.environ["LANGSMITH_TRACING"] =
+"true"` and immediately calling `tracing_is_enabled()` again still returned the
+*previous* (`False`) result. The function underneath, `get_env_var`, is decorated
+`@functools.lru_cache(maxsize=100)` keyed on its own arguments (name/default/
+namespaces) — not on the environment's actual current state — so a real env-var change
+is invisible until `get_env_var.cache_clear()` runs. Every test in
+`tests/test_observability.py` that touches `LANGSMITH_*`/`LANGCHAIN_*` env vars clears
+this cache both before and after, so a cached value from one test can't leak into
+another regardless of run order. Not an issue in a real deployed process — env vars are
+normally set once at startup, before any tracing check ever runs — but a real trap for
+any test suite that flips these vars mid-run without knowing this cache exists.
+
+## `ToolNode`'s default `handle_tool_errors` re-raises in this installed langgraph version — confirmed by hand, not assumed from general LangGraph docs
+
+Building §9's observability tests, a tool deliberately raising inside a real compiled
+graph was expected to have its exception swallowed into a `ToolMessage` (a commonly-
+described `ToolNode` behavior). Confirmed by hand this repo's pinned `langgraph==
+1.2.11` does not do that by default: `_default_handle_tool_errors` calls `raise e`, so
+the exception propagates all the way out of `graph.invoke()` itself — the test had to
+be rewritten around `pytest.raises(...)` instead of asserting on a returned
+`ToolMessage`. `on_tool_error` still fires correctly before that propagation continues,
+so a callback-based observability handler still records the real error onto its span
+regardless of whether the exception is ultimately caught. Worth reconfirming against
+the actual installed version rather than assuming a specific error-handling default
+from memory or generic docs — this is exactly the kind of detail that varies by
+version and is easy to get backwards.
 
 
 

@@ -35,10 +35,22 @@ dependencies = [
     # Added via `uv add` unpinned, then re-pinned exact per this file's own
     # convention, resolved against live PyPI on 2026-09-22.
     "pyjwt[crypto]==2.14.0",
+    # §9 (v0.6) — OTel span creation for the observability fallback path
+    # (framework/observability.py, used when LangSmith tracing isn't
+    # configured). Only the API surface is a core dependency — this
+    # framework calls get_tracer() and creates spans, but never configures
+    # a TracerProvider/exporter itself; that's the deploying application's
+    # decision, same "never pick a default silently" posture as everywhere
+    # else access/observability related in this repo.
+    "opentelemetry-api==1.44.0",
 ]
 
 [project.optional-dependencies]
 dev = [
+    # opentelemetry-sdk is dev-only: tests need a real TracerProvider +
+    # in-memory exporter to assert spans were actually created; the
+    # framework's own runtime code never imports the SDK, only the API.
+    "opentelemetry-sdk==1.44.0",
     "pytest==9.1.1",
 ]
 # examples/ itself is excluded from the wheel (Decision 1), but its own
