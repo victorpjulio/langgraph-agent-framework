@@ -26,12 +26,14 @@ guidebooks:
     retriever:
       name: ops_triage_guidebook
       backend: pgvector
+      connection_string: postgresql://localhost/ops_triage_test
       embedding:
         provider: openai
         model: text-embedding-3-small
 knowledge_bases:
   - name: ops_kb
     backend: pgvector
+    connection_string: postgresql://localhost/ops_triage_test
     embedding:
       provider: openai
       model: text-embedding-3-small

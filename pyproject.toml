@@ -52,6 +52,10 @@ dependencies = [
     # convention, resolved against live PyPI on 2026-09-23.
     "langgraph-checkpoint-postgres==3.1.2",
     "psycopg[binary]==3.3.6",
+    # §13 (v0.8) — the pgvector VectorStore backend for knowledge_base.py.
+    # Added via `uv add` unpinned, then re-pinned exact per this file's own
+    # convention, resolved against live PyPI on 2026-09-23.
+    "langchain-postgres==0.0.18",
 ]
 
 [project.optional-dependencies]

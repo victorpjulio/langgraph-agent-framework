@@ -464,11 +464,35 @@ it's always exposed to the node that declares it, distinct from the write side
 ```yaml
 knowledge_bases:
   - name: product_docs          # also the tool name the model calls
-    backend: in_memory           # only backend actually wired up (chroma/faiss/
-    embedding:                    # pgvector/milvus validate but raise NotImplementedError)
+    backend: in_memory           # or pgvector (v0.8) — chroma/faiss/milvus
+    embedding:                    # validate but raise NotImplementedError
       provider: ollama            # init_embeddings' provider set, not chat's Provider
       model: nomic-embed-text     # literal — e.g. bedrock_converse isn't an embedding provider
-    persist_path: /tmp/product_docs.json   # optional — real disk persistence
+    persist_path: /tmp/product_docs.json   # in_memory only — real disk persistence
+    top_k: 4
+```
+
+`pgvector` (`langchain_postgres.PGVector`) is the other real backend — no
+`persist_path` (the Postgres database itself is the persistence), a required
+`connection_string` instead:
+
+```yaml
+knowledge_bases:
+  - name: product_docs
+    backend: pgvector
+    connection_string: postgresql://user:pass@host:5432/mydb   # same convention
+                                                                  # --checkpoint-db/
+                                                                  # --store-db use —
+                                                                  # normalized
+                                                                  # internally to
+                                                                  # the psycopg v3
+                                                                  # SQLAlchemy
+                                                                  # dialect this
+                                                                  # project actually
+                                                                  # depends on
+    embedding:
+      provider: ollama
+      model: nomic-embed-text
     top_k: 4
 ```
 

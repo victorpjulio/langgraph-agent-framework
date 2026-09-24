@@ -136,16 +136,30 @@ class EmbeddingConfig(BaseModel):
 
 class KnowledgeBaseConfig(BaseModel):
     """§13: RAG over a config-selectable `VectorStore`. `backend` names every
-    store §13 calls out even though only `in_memory` is wired up in
-    `framework/knowledge_base.py` as of v0.4 — same forward-declare pattern as
-    `ToolBinding.type: a2a` (accepted here, `NotImplementedError` at build
-    time, not at config-load time)."""
+    store §13 calls out even though only `in_memory` (v0.4) and `pgvector`
+    (v0.8) are wired up in `framework/knowledge_base.py` — `chroma`/`faiss`/
+    `milvus` still use the same forward-declare pattern as `ToolBinding.
+    type: a2a` (accepted here, `NotImplementedError` at build time, not at
+    config-load time). `persist_path` is `in_memory`-only (a local JSON
+    file); `connection_string` is `pgvector`-only (a real `postgresql://...`
+    URI — the store's persistence *is* that database, there's nothing to
+    dump/load locally the way `in_memory` has)."""
 
     name: str
     backend: Literal["in_memory", "chroma", "faiss", "pgvector", "milvus"]
     embedding: EmbeddingConfig
     persist_path: str | None = None
+    connection_string: str | None = None
     top_k: int = 4
+
+    @model_validator(mode="after")
+    def _check_pgvector_has_connection_string(self) -> "KnowledgeBaseConfig":
+        if self.backend == "pgvector" and not self.connection_string:
+            raise ValueError(
+                f"knowledge_base {self.name!r}: backend: pgvector requires "
+                "connection_string (a postgresql://... URI)"
+            )
+        return self
 
 
 class GuidebookConfig(BaseModel):

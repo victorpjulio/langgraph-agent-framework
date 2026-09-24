@@ -6,15 +6,29 @@ graph: single          # built-in ReAct topology (§2)
 knowledge_bases:        # §13, generalizes §10's guidebook retriever
   - name: retrieve        # named to match a2a_skills below directly — the
                            # exposed skill name is this tool's own real name
-    backend: in_memory     # only backend framework/knowledge_base.py builds;
-                            # PROJECT.md's original sketch named pgvector,
-                            # not built — see PROJECT.md's Decisions section
+    backend: in_memory     # kept in_memory deliberately, not because pgvector
+                            # is unbuilt anymore (it is, as of v0.8) — this
+                            # example needs to keep running with zero external
+                            # infra, and no real Postgres+pgvector instance is
+                            # reachable from the sandbox that wrote this. The
+                            # real, working alternative (confirmed by hand
+                            # against framework/knowledge_base.py, just not
+                            # live-verified end-to-end for lack of a reachable
+                            # server) is commented below — swap the two blocks
+                            # to use it against a real database:
+    #   backend: pgvector
+    #   connection_string: postgresql://user:pass@host:5432/ops_triage
+    #                        # same postgresql://... convention --checkpoint-db/
+    #                        # --store-db already use — normalized internally
+    #                        # to the psycopg v3 SQLAlchemy dialect this
+    #                        # project actually depends on, not psycopg2
     embedding:
       provider: ollama            # needs a real embedding model pulled —
       model: nomic-embed-text-v2-moe # not chat-capable qwen3.8; not pulled
                                        # by default, same as any real
                                        # knowledge_bases: user needs to
-    persist_path: /tmp/ops_kb.json
+    persist_path: /tmp/ops_kb.json   # in_memory only — drop this line if
+                                       # switching to the pgvector block above
     top_k: 4
 a2a_skills:
   - retrieve

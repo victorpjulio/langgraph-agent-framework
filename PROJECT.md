@@ -686,7 +686,7 @@ This is sufficient for a locally-run library/CLI; it stops being sufficient the 
 interface becomes required, not optional — revisit then, don't build it speculatively
 now.
 
-### 13. Memory & RAG — both halves **built** (v0.4)
+### 13. Memory & RAG — both halves **built** (v0.4); `pgvector` backend **built** (v0.8)
 
 Two distinct capabilities, easy to conflate, both fitting the existing tool registry
 (§3) rather than needing a new subsystem:
@@ -699,19 +699,58 @@ Two distinct capabilities, easy to conflate, both fitting the existing tool regi
   exposed as a plain retriever tool `graph_compiler.py` always appends to a node's
   tools — not opt-in-by-name via `tools:` the way native/MCP tools are, since a
   knowledge base only exists to be retrieved from by the agent that owns it. Real
-  `VectorStore` backend as of v0.4: **`in_memory`**
-  (`langchain_core.vectorstores.InMemoryVectorStore` — already a `langchain-core`
-  dependency, no new package needed), persisted across process runs via its own real
-  `.dump()`/`.load()` to a JSON file at `persist_path`. `backend` accepts `chroma`,
-  `faiss`, `pgvector`, `milvus` too (same forward-declare-then-raise pattern as
-  `type: a2a`) — `build_vector_store()` raises `NotImplementedError` naming the gap for
-  any of those until a later milestone actually wires one up. Embeddings resolve via
-  LangChain's `init_embeddings` (the embeddings analogue of `init_chat_model`) —
+  `VectorStore` backends: **`in_memory`** (v0.4, `langchain_core.vectorstores.
+  InMemoryVectorStore` — already a `langchain-core` dependency, no new package
+  needed), persisted across process runs via its own real `.dump()`/`.load()` to a
+  JSON file at `persist_path`; **`pgvector`** (v0.8, `langchain_postgres.PGVector`,
+  addressed by a new `connection_string` field — required for this backend,
+  validated at config-load time). `backend` accepts `chroma`/`faiss`/`milvus` too
+  (same forward-declare-then-raise pattern as `type: a2a`) — `build_vector_store()`
+  raises `NotImplementedError` naming the gap for any of those until a later
+  milestone actually wires one up. Embeddings resolve via LangChain's
+  `init_embeddings` (the embeddings analogue of `init_chat_model`) —
   confirmed by hand its supported-provider set is a **different, overlapping-but-not-
   identical** list from chat's `Provider` literal (`bedrock_converse` and `google_genai`
   aren't embedding providers at all), which is why `EmbeddingConfig.provider` is a plain
   `str`, not `Provider`. This *generalizes* the guidebook fallback in §10, which is now
   wired as one real caller of it (`framework/guidebook.py`, built — see §10).
+
+  ⚠️ **Two real, hand-caught findings building the `pgvector` backend (v0.8), neither
+  assumed from the checkpointer/`Store`'s own Postgres integrations (§5/§13, v0.7).**
+  First: `PGVector.__post_init__` calls `create_vector_extension()`/
+  `create_tables_if_not_exists()`/`create_collection()` automatically at construction,
+  every time (idempotent) — there is no separate `.setup()` to call, the *opposite* of
+  `PostgresSaver`/`PostgresStore`'s explicit-setup requirement. Second, a real driver
+  mismatch: `PGVector` builds a plain SQLAlchemy engine from `connection`, and
+  SQLAlchemy's bare `postgresql://` scheme defaults to the `psycopg2` DBAPI — confirmed
+  by hand, `ModuleNotFoundError: No module named 'psycopg2'`, a package this project
+  never depends on (only `psycopg` v3, added in v0.7, which the checkpointer/`Store`
+  talk to directly and never go through SQLAlchemy at all). `postgresql+psycopg://` is
+  SQLAlchemy's real scheme for psycopg v3 — confirmed by hand this reaches real
+  connection code and fails with a genuine `psycopg.OperationalError` against an
+  unreachable host, the same honest failure shape §5/§13 already established.
+  `knowledge_base.py`'s `_normalize_pgvector_connection_string()` rewrites a bare
+  `postgresql://`/`postgres://` prefix internally, so `connection_string:` accepts the
+  exact same convention `--checkpoint-db`/`--store-db` already do, not a second,
+  SQLAlchemy-specific one a config author would otherwise have to learn by hand.
+  General lesson, same one v0.7 already drew from `PostgresSaver`/`PostgresStore`
+  themselves differing from `SqliteSaver`: **two Postgres-backed integrations sharing
+  a milestone are not guaranteed to share setup/connection conventions — check each
+  one, don't assume from a sibling.**
+
+  **Verified as far as this sandbox honestly allows** — same constraint §5/§13 (v0.7)
+  already documented: no real Postgres server binary here, only `libpq`'s client
+  tools. Real unit tests confirm correct dispatch (only `PGVector`'s own constructor
+  swapped, same "swap only the real-network step" pattern this repo's other Postgres/
+  OIDC/A2A tests use) and the connection-string normalization; a real, fully unmocked
+  `build_vector_store()` call against a genuinely unreachable host reaches real
+  connection code and fails with a clean `psycopg.OperationalError`. The shipped
+  `ops-triage` example's own `rag-agent` stays on `in_memory` deliberately — switching
+  it to `pgvector` would make a currently zero-infra-runnable example require a real
+  reachable Postgres+pgvector instance this sandbox doesn't have; a real, commented
+  `pgvector:` block sits alongside the live config instead, confirmed correct against
+  the same code path, not run end-to-end for lack of a reachable server.
+
 - **Long-term / cross-thread memory — built.** `framework/memory.py`: uses LangGraph's
   `Store` interface (`InMemoryStore` for local dev, `PostgresStore` for anything
   long-running) — separate from the checkpointer, because a checkpoint is scoped to one
@@ -1441,6 +1480,7 @@ lets a caller influence tool selection, this section is where that lock belongs.
 | v0.5 ✅ | ~~`serve` + streaming API~~ ✅ (`framework/server.py` — chat + `tokens`/`steps` streaming, pluggable auth, every agent compiled once at startup sharing one `Store`/checkpointer; verified live against a real running `uvicorn` process — chat, real token streaming, and two independent requests round-tripping a remembered fact with no thread shared, after finding and fixing a real bug: missing `thread_id` + an always-attached checkpointer raised on every request until `_invoke_config` was fixed to always supply one), ~~human-in-the-loop approval gates~~ ✅ (`framework/approval.py` — `requires_approval: [...]` wraps a named tool with `interrupt()`; verified live twice against a real local model, both approved and denied, plus a real HTTP pause/resume round trip that also surfaced and fixed a real gap — `ChatResponse` didn't echo back the `thread_id` a caller needs to resume with), ~~A2A client~~ ✅ (`type: a2a` tool binding, `tool_registry.py` — real schema discovery + a real synchronous `httpx` call; found and fixed a real bug along the way where a bare-`**kwargs` tool schema silently dropped every argument) + ~~server-side skill exposure~~ ✅ (`a2a_skills: [...]`, `server.py` — a real HTTP round trip verified both with `TestClient` and, sketched via a new `docker-compose.yml`, two real `serve` processes), ~~`ops-triage` complex example~~ ✅ (Decision 4 — `examples/ops-triage/`, three agents across two `serve` processes; found and fixed one more real bug, `guidebooks[].path` never getting the same relative-path resolution `workers[].config` already had; verified via the real committed configs and, live, two real `serve` processes plus a real `claude-sonnet-4-6` triage session exercising every tool, the guidebook, both skills, and cross-thread memory together — the model caught a real, documented limitation of `find_root_cause_tool`'s own output instead of trusting it blindly) |
 | v0.6 ✅ | ~~Auth plugin interface~~ ✅ (§8 — `OidcAuth`, real JWT/JWKS verification via `PyJWT`, live-verified with real cryptography per §8's own notes), ~~LangSmith/OTel observability~~ ✅ (§9 — real OTel spans as the fallback when LangSmith tracing isn't configured, live-verified via a real console exporter against a real local model and a real MCP tool), docs + example agents; ~~resource authorization~~ ✅ (§15 — identity-in-config + pluggable `Authorizer` + `authorize` node, live-verified against a real local model and a real `Authorizer` through the actual CLI; A2A-identity-propagation remains a named, deliberately open sub-piece) |
 | v0.7 ✅ | **Theme: production persistence + closing this cycle's own named follow-ups.** ~~Postgres-backed checkpointer~~ ✅ (§5) and ~~`Store`~~ ✅ (§13): SQLite/`InMemoryStore` persist across CLI invocations on one machine, not across multiple running `serve` instances sharing state, which is exactly what a real multi-process deployment needs — both sections named this gap explicitly when they shipped; closed via `--checkpoint-db`/`--store-db` accepting a `postgresql://` URI, backend inferred from the string's own scheme. ~~Identity into `server.py`'s HTTP surface~~ ✅ (§8/§15): `ChatRequest`/`StreamRequest` gained `identity`/`workspace` fields — the smaller follow-up §15 itself named the moment the CLI-only `--identity`/`--workspace` path shipped, now closed the same way A2A propagation closed the other named identity gap. ~~`ReliabilityTracker` migrated onto `Store`~~ ✅ (§14): in-memory-only before this, explicitly flagged as "a natural fit for `Store` once it exists" — it now does; also found and fixed a bigger gap along the way — `cli.py`/`server.py` never actually constructed one at all before v0.7, so the feature had never run outside a test. ~~The `ops-triage` guidebook fallback gap~~ ✅ (§10/Decision 4): its below-threshold retriever was a local `KnowledgeBaseConfig`, not the remote `knowledge_base` A2A skill the original sketch called for and its own comment claimed — closed via `GuidebookConfig`'s new `remote_retriever:` field, and the real, committed `ops-triage` config now uses it. Deliberately excludes several other named-open items with no forcing function yet: `pipeline` topology (§2), `run -i`/standalone `serve <agent> --port N` (§3/§7), the corpus plugins tier (§10), `strategy: custom` model routing (§14), §15's "filter a result set by access" pattern, and §12 secrets (still gated on real multi-tenant hosting, which persistence alone doesn't constitute) — each stays a named, deliberately-deferred gap, not a forgotten one. |
+| v0.8 🚧 | **Theme: a real `pgvector` backend + standalone single-agent `serve`.** ~~`pgvector` for `knowledge_base.py`~~ ✅ (§13): `build_vector_store()` had raised `NotImplementedError` for it since v0.4 ("same forward-declare-then-raise pattern as `type: a2a` ... until a later milestone actually wires one up") — closed via `langchain_postgres.PGVector`, reusing v0.7's own Postgres/`psycopg` plumbing, plus a new `connection_string` field (normalized to the exact same `postgresql://` convention `--checkpoint-db`/`--store-db` already use, not a second SQLAlchemy-specific one). Found and fixed two real, hand-caught findings along the way (documented in §13/`CLAUDE.md`): `PGVector` self-manages its own setup at construction, the *opposite* of `PostgresSaver`/`PostgresStore`'s explicit-`.setup()` requirement; and a real driver mismatch (SQLAlchemy's bare `postgresql://` wants `psycopg2`, not a dependency here). The `ops-triage` sketch-vs-build gap stays deliberately open — the shipped `rag-agent` example keeps `in_memory` (a real, reachable Postgres+pgvector instance doesn't exist in this sandbox, and switching would break the example's zero-infra-runnable property), with a real, commented `pgvector:` block alongside it instead. Standalone `serve <agent> --port N` (§3/§7/§8): named as open since v0.5, and not just idle — A2A's own URL convention (`binding.url` = a specific remote agent's base path under a multi-agent `--agents-dir` process) is *predicated* on standalone serving not existing yet ("multi-agent hosting is all `serve` builds today ... so this is the URL shape that's actually reachable" — §3). Building it is also a real design question to resolve during implementation, not before: does a standalone-served agent keep the same `/agents/<name>/...` URL shape for wire compatibility with existing A2A configs, or drop the `<name>` segment now that there's only ever one agent to address? Deliberately excludes, still with no forcing function: `pipeline` topology (§2), `run -i` interactive mode (§7), the corpus plugins tier (§10), `strategy: custom` model routing (§14), §15's "filter a result set by access" pattern, §12 secrets, and `chroma`/`faiss`/`milvus` (only `pgvector` had a named sketch-vs-build discrepancy motivating it; the other three stay forward-declared). |
 
 ## Decisions
 

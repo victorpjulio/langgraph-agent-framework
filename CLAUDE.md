@@ -811,6 +811,47 @@ in a shared-state mechanism might be the actual design, not a gap — check the
 component's own stated intent before "completing" it into something it was never
 meant to be.
 
+## `PGVector` self-manages its own setup at construction — the opposite of `PostgresSaver`/`PostgresStore`'s explicit-`.setup()` requirement, confirmed by hand rather than assumed from the sibling integrations
+
+Building v0.8's `pgvector` `knowledge_base.py` backend, the natural assumption after
+v0.7's `PostgresSaver`/`PostgresStore` work was "another Postgres integration, so it
+probably also needs an explicit `.setup()` call before first use." Checked instead of
+assuming: `langchain_postgres.PGVector.__post_init__` calls `create_vector_extension()`/
+`create_tables_if_not_exists()`/`create_collection()` automatically, every time
+construction happens (all three idempotent `CREATE ... IF NOT EXISTS`-shaped
+operations) — there is no separate setup method at all, the literal opposite of what
+v0.7 found for the checkpointer/`Store`. General lesson, now with three data points
+(`SqliteSaver` self-manages, `PostgresSaver`/`PostgresStore` require explicit setup,
+`PGVector` self-manages again): **integrations sharing a backend (here, "talks to
+Postgres") are not guaranteed to share a setup convention — the pattern doesn't even
+hold consistently within "the Postgres-backed things in this one repo."** Check each
+one by reading its own source/docstring, never infer from a sibling that happens to
+share a database engine.
+
+## `langchain_postgres.PGVector` needs `postgresql+psycopg://`, not the bare `postgresql://` this project's other Postgres integrations accept — a real SQLAlchemy driver-resolution mismatch, not a typo
+
+Testing the new `pgvector` backend with the exact same `postgresql://...` connection
+string shape `--checkpoint-db`/`--store-db` (§5/§13, v0.7) already accept produced
+`ModuleNotFoundError: No module named 'psycopg2'` — not a connection failure, a
+missing-package error, from code that never got far enough to attempt a real
+connection. Root cause: `PGVector` builds a plain SQLAlchemy engine via
+`create_engine(url=connection)`, and SQLAlchemy's own bare `postgresql://` scheme
+defaults to the `psycopg2` DBAPI — a package this project has never depended on. The
+checkpointer/`Store` backends never hit this because they use `psycopg` (v3) directly,
+with no SQLAlchemy layer in between at all. Confirmed by hand that
+`postgresql+psycopg://` (SQLAlchemy's explicit dialect string for psycopg v3) gets
+past driver resolution and reaches real connection code, failing with a genuine
+`psycopg.OperationalError` against an unreachable host — the same honest failure
+shape every other Postgres-backed piece of this project already produces. Fixed by
+normalizing the bare scheme internally (`_normalize_pgvector_connection_string`)
+rather than making every `connection_string:` author learn a SQLAlchemy-specific
+detail just to reuse the same URI they already write elsewhere in this same config.
+General lesson: when one library in a stack adds a new abstraction layer (here,
+SQLAlchemy, introduced only by this one integration) over a connection mechanism
+other parts of the same codebase already use directly, don't assume the *same
+connection string* works identically through both — the new layer can have its own
+resolution rules the direct path never exercised.
+
 
 
 
