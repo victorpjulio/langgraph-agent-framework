@@ -515,6 +515,8 @@ def _compile_supervisor_graph(
     for worker in config.workers:
         worker_graph = load_and_compile_agent(
             Path(worker.config),
+            checkpointer=checkpointer,
+            reliability_tracker=reliability_tracker,
             skill_registry=skill_registry,
             memory_store=memory_store,
             mcp_policy=mcp_policy,

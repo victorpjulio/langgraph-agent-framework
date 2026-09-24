@@ -1,0 +1,8 @@
+name: mid-supervisor
+model:
+  provider: anthropic
+  model: mid-fake
+graph: supervisor
+workers:
+  - name: leaf
+    config: leaf/config.yaml

@@ -1132,6 +1132,75 @@ def test_supervisor_routes_to_worker_then_finishes(monkeypatch):
     assert "Look up information about widgets" in contents
 
 
+NESTED_SUPERVISOR_FIXTURE = Path(__file__).parent / "fixtures" / "nested_supervisor" / "top.yaml"
+
+
+def test_checkpointer_and_reliability_tracker_thread_through_nested_supervisors(monkeypatch):
+    """§2: a worker can itself be `graph: supervisor` (a cluster of leaf
+    workers) — `_compile_supervisor_graph`'s recursive `load_and_compile_agent`
+    call previously passed neither `checkpointer` nor `reliability_tracker`
+    down to nested workers. Harmless for a plain worker, but a real compile-time
+    failure for one with `requires_approval`: `resolve_agent_tools` raises
+    "needs a checkpointer to resume from" whenever it sees `checkpointer=None`,
+    regardless of whether an ancestor supervisor was compiled with a real one —
+    so any leaf nested inside a supervisor (one level or two) could never use
+    `requires_approval` at all. Real `InMemorySaver`, real interrupt()/resume,
+    real two levels of nesting (`top` -> `mid` -> `leaf`) — no mocking beyond
+    the three fake models."""
+    top_fake = FakeStructuredOutputChatModel(
+        messages=iter(
+            [
+                AIMessage(content='{"next": "mid", "task": "run the check"}'),
+                AIMessage(content='{"next": "FINISH", "task": "done"}'),
+            ]
+        )
+    )
+    mid_fake = FakeStructuredOutputChatModel(
+        messages=iter(
+            [
+                AIMessage(content='{"next": "leaf", "task": "invoke the gated tool"}'),
+                AIMessage(content='{"next": "FINISH", "task": "gated tool ran"}'),
+            ]
+        )
+    )
+    leaf_fake = FakeToolCallingChatModel(
+        messages=iter(
+            [
+                AIMessage(
+                    content="",
+                    tool_calls=[{"name": "gated_tool", "args": {"value": "x"}, "id": "1"}],
+                ),
+                AIMessage(content="gated tool result relayed"),
+            ]
+        )
+    )
+
+    def fake_resolve_model(model_config):
+        return {"top-fake": top_fake, "mid-fake": mid_fake, "leaf-fake": leaf_fake}[
+            model_config.model
+        ]
+
+    monkeypatch.setattr("framework.model_provider.resolve_model", fake_resolve_model)
+    monkeypatch.setattr("framework.graph_compiler.resolve_model", fake_resolve_model)
+
+    config = load_agent_config(NESTED_SUPERVISOR_FIXTURE)
+    checkpointer = InMemorySaver()
+    # Compiling at all used to raise here — resolve_agent_tools() saw the leaf
+    # worker get checkpointer=None despite a real one existing on this call.
+    graph = compile_agent_graph(config, ToolRegistry(), checkpointer=checkpointer)
+
+    invoke_config = {"configurable": {"thread_id": "nested-approval-thread"}}
+    result = graph.invoke(
+        {"messages": [HumanMessage("please run the check")], "scratch": {}}, config=invoke_config
+    )
+    assert result["__interrupt__"][0].value == {"tool": "gated_tool", "args": {"value": "x"}}
+
+    resumed = graph.invoke(Command(resume={"approved": True}), config=invoke_config)
+    contents = [m.content for m in resumed["messages"]]
+    assert "executed with x" in contents  # the gated tool actually ran post-resume
+    assert resumed["scratch"]["next"] == "FINISH"
+
+
 def test_supervisor_raises_on_unknown_worker_name(monkeypatch):
     bad_decision = AIMessage(content='{"next": "nonexistent", "task": "x"}')
     supervisor_fake = FakeStructuredOutputChatModel(messages=iter([bad_decision]))

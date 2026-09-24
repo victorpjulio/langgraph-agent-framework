@@ -1,0 +1,8 @@
+name: top-supervisor
+model:
+  provider: anthropic
+  model: top-fake
+graph: supervisor
+workers:
+  - name: mid
+    config: mid/mid.yaml
