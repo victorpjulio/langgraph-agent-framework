@@ -1,5 +1,6 @@
-"""CLI (§7): `list`, `run`, and `serve` (§8, v0.5). Interactive `-i` mode and
-`serve <agent> --port N` (standalone, one-agent) remain open.
+"""CLI (§7): `list`, `run`, and `serve` (§8, v0.5) — `serve <agent>` (v0.8)
+serves just that one agent standalone, same `/agents/<name>/...` shape as
+multi-agent `serve`. Interactive `run -i` mode remains open.
 
 Agents live under `<agents-dir>/<name>/config.yaml` (default `./agents`, matching
 how a standalone/embedded user of this library would lay out their own agents —
@@ -318,7 +319,14 @@ def main(argv: list[str] | None = None) -> None:
     )
 
     serve_parser = subparsers.add_parser(
-        "serve", help="serve every agent under --agents-dir over HTTP (§8)"
+        "serve", help="serve every agent under --agents-dir over HTTP (§8), or one agent standalone"
+    )
+    serve_parser.add_argument(
+        "agent",
+        nargs="?",
+        default=None,
+        help="serve only this one agent (standalone mode) instead of every "
+        "agent under --agents-dir — same /agents/<name>/... URL shape either way",
     )
     serve_parser.add_argument("--host", default="127.0.0.1")
     serve_parser.add_argument("--port", type=int, default=8000)
@@ -449,12 +457,17 @@ def main(argv: list[str] | None = None) -> None:
             _checkpointer_context(args.checkpoint_db) as checkpointer,
             _store_context(args.store_db) as store,
         ):
-            app = build_app(
-                args.agents_dir,
-                skills_dir=args.skills_dir,
-                auth=auth,
-                checkpointer=checkpointer or InMemorySaver(),
-                memory_store=store,
-                mcp_policy=load_mcp_policy(args.mcp_policy_file),
-            )
+            try:
+                app = build_app(
+                    args.agents_dir,
+                    skills_dir=args.skills_dir,
+                    auth=auth,
+                    checkpointer=checkpointer or InMemorySaver(),
+                    memory_store=store,
+                    mcp_policy=load_mcp_policy(args.mcp_policy_file),
+                    only=args.agent,
+                )
+            except FileNotFoundError as exc:
+                print(str(exc), file=sys.stderr)
+                raise SystemExit(1) from exc
             uvicorn.run(app, host=args.host, port=args.port)

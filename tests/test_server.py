@@ -93,6 +93,30 @@ def test_chat_against_unknown_agent_returns_404():
     assert response.status_code == 404
 
 
+def test_only_restricts_serving_to_one_agent_same_url_shape():
+    """§7/§8 (v0.8): standalone `serve <agent> --port N` is `build_app(only=...)`
+    — same `/agents/{name}/...` shape, just fewer agents compiled/mounted.
+    Real compiled graphs for both agents exist in the fixture dir; `only`
+    restricts which of them this app actually serves."""
+    fake_model = GenericFakeChatModel(messages=iter([AIMessage(content="hello from echo-agent")]))
+    app = _app(models={"echo-agent": fake_model}, only="echo-agent")
+    client = TestClient(app)
+
+    assert client.get("/agents").json() == {"agents": ["echo-agent"]}
+
+    served = client.post("/agents/echo-agent/chat", json={"prompt": "hi"})
+    assert served.status_code == 200
+    assert served.json()["response"] == "hello from echo-agent"
+
+    not_served = client.post("/agents/memory-agent/chat", json={"prompt": "hi"})
+    assert not_served.status_code == 404
+
+
+def test_only_naming_an_unknown_agent_raises_at_build_time():
+    with pytest.raises(FileNotFoundError, match="no-such-agent"):
+        _app(only="no-such-agent")
+
+
 def test_no_auth_allows_requests_with_no_header():
     app = _app(auth=NoAuth())
     client = TestClient(app)

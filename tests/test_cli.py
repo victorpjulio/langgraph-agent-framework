@@ -258,6 +258,55 @@ def test_main_serve_auth_token_requires_auth_api_key(agents_dir: Path, capsys):
     assert "--auth api-key" in capsys.readouterr().err
 
 
+def test_main_serve_with_agent_positional_passes_only_to_build_app(agents_dir: Path, monkeypatch):
+    """§7/§8 (v0.8): `serve <agent> --port N` standalone mode — the CLI's own
+    contribution is just threading the positional `agent` argument through
+    as `build_app(only=...)`; server.py's own test suite covers what `only`
+    actually does. `uvicorn.run` is stubbed — no real listening socket bind
+    in this sandbox (confirmed elsewhere in this repo)."""
+    captured: dict = {}
+
+    def fake_build_app(agents_dir_arg, **kwargs):
+        captured["agents_dir"] = agents_dir_arg
+        captured["only"] = kwargs.get("only")
+        return "fake-app"
+
+    def fake_uvicorn_run(app, **kwargs):
+        captured["app"] = app
+
+    monkeypatch.setattr("framework.server.build_app", fake_build_app)
+    monkeypatch.setattr("uvicorn.run", fake_uvicorn_run)
+
+    main(["--agents-dir", str(agents_dir), "serve", "greeter"])
+
+    assert captured["only"] == "greeter"
+    assert captured["agents_dir"] == agents_dir
+    assert captured["app"] == "fake-app"
+
+
+def test_main_serve_with_no_agent_positional_passes_only_none(agents_dir: Path, monkeypatch):
+    captured: dict = {}
+
+    def fake_build_app(agents_dir_arg, **kwargs):
+        captured["only"] = kwargs.get("only")
+        return "fake-app"
+
+    monkeypatch.setattr("framework.server.build_app", fake_build_app)
+    monkeypatch.setattr("uvicorn.run", lambda app, **kwargs: None)
+
+    main(["--agents-dir", str(agents_dir), "serve"])
+
+    assert captured["only"] is None
+
+
+def test_main_serve_with_unknown_agent_positional_exits_cleanly(agents_dir: Path, capsys):
+    with pytest.raises(SystemExit) as exc_info:
+        main(["--agents-dir", str(agents_dir), "serve", "no-such-agent"])
+    assert exc_info.value.code == 1
+    assert "no-such-agent" in capsys.readouterr().err
+
+
+
 def test_is_postgres_uri_recognizes_both_real_schemes():
     assert cli._is_postgres_uri("postgresql://user@host:5432/db") is True
     assert cli._is_postgres_uri("postgres://user@host:5432/db") is True

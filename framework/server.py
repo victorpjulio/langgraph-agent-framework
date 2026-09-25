@@ -1,7 +1,9 @@
 """HTTP server (§7/§8): one FastAPI app exposing every agent under
-`agents_dir` as chat + streaming endpoints. `serve <agent> --port N` (CLI,
-still open) would just be this same app pointed at a directory containing
-one agent — no separate code path needed.
+`agents_dir` as chat + streaming endpoints. `serve <agent> --port N`
+(standalone, one-agent — v0.8) is this same app pointed at a directory
+containing one agent — confirmed no separate code path was needed:
+`build_app`'s `only=` param just narrows which agents get compiled/mounted,
+same `/agents/{name}/...` URL shape either way.
 
 Every agent is compiled **once**, at app-build time, not per-request — the
 same "resolve once, not per turn" pattern `tool_registry`/`skill_registry`/
@@ -199,14 +201,33 @@ def build_app(
     memory_store: BaseStore | None = None,
     models: dict[str, object] | None = None,
     mcp_policy: McpPolicy | None = None,
+    only: str | None = None,
 ) -> FastAPI:
     """`models` is a test-injection seam, keyed by agent name (mirrors
     `compile_agent_graph`'s own `model=` — the real CLI path never passes
     it, so `serve` always resolves real models). `mcp_policy` (§16) is the
-    global curated-access policy, applied to every agent served here."""
+    global curated-access policy, applied to every agent served here.
+
+    `only` (§7/§8, standalone `serve <agent> --port N`): restricts
+    compilation/mounting to that one agent instead of every agent under
+    `agents_dir` — confirmed by hand this needed no new routes or URL shape
+    at all, just fewer agents in the loop below. `/agents/{name}/...` stays
+    the address for the one agent served, same as multi-agent hosting, so an
+    A2A config pointed at a standalone-served agent looks identical to one
+    pointed at a multi-agent-hosted one; `binding.url` is already an opaque
+    per-agent base in either case (`tool_registry.py`'s own docs). Raises
+    loudly if `only` names an agent `discover_agents` doesn't find — the
+    same "misconfigured -> fail at startup, not per-request" posture
+    `a2a_skills` validation below already uses, rather than silently serving
+    zero agents and letting every request 404."""
     auth = auth or NoAuth()
     skill_registry = SkillRegistry(skills_dir)
     models = models or {}
+    agent_names = discover_agents(agents_dir)
+    if only is not None:
+        if only not in agent_names:
+            raise FileNotFoundError(f"no agent named {only!r} under {agents_dir}")
+        agent_names = [only]
     # §14 (v0.7): one shared tracker across every served agent, backed by the
     # same Store `memory: true` already uses (a different namespace) — real
     # cross-restart/cross-replica circuit-breaker state if --store-db points
@@ -226,7 +247,7 @@ def build_app(
     # called directly (tool.ainvoke()), bypassing this agent's own model
     # entirely — a plain passthrough, per §13.
     a2a_skills: dict[str, dict[str, BaseTool]] = {}
-    for name in discover_agents(agents_dir):
+    for name in agent_names:
         agent_dir = agents_dir / name
         config = load_agent_config(agent_dir / "config.yaml")
         tool_registry = build_tool_registry(agent_dir, mcp_policy=mcp_policy)

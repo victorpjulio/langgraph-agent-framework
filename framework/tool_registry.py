@@ -148,9 +148,11 @@ def _resolve_a2a_binding(binding: ToolBinding) -> list[BaseTool]:
     """§3/§8: `type: a2a` calls one named skill on another `serve`d agent.
     `binding.url` is that specific agent's own base URL — the same path
     `server.py`'s `/chat`/`/stream` endpoints live under, e.g.
-    `http://localhost:8000/agents/memory-demo` (multi-agent hosting is all
-    `serve` builds today; standalone single-agent `serve <agent> --port N`
-    is still open, so this is the URL shape that's actually reachable).
+    `http://localhost:8000/agents/memory-demo`. That base is identical
+    whether the remote is multi-agent-hosted (`serve`, no positional agent)
+    or standalone-served (`serve <agent> --port N`, v0.8) — `binding.url` is
+    an opaque per-agent base either way, so an A2A config never needs to
+    know or care which mode the remote actually runs in.
     `binding.skill` names which of that agent's own `a2a_skills` to call —
     `server.py`'s `/skills/{skill}` endpoint invokes that tool directly,
     bypassing the remote agent's own model/graph entirely: a plain
