@@ -1,22 +1,21 @@
-# docker-upstream.apple.com, not python:3.14-slim directly — confirmed by
-# hand that this network's vessel-compat path times out reaching public
-# Docker Hub (registry-1.docker.io) directly, while both `vessel pull` and
-# a bare `docker pull` reach Apple's third-party-image mirror fine. If
-# you're building this outside an Apple network, swap back to the bare
-# `python:3.14-slim` — this line is an environment accommodation, not a
-# framework requirement.
-FROM docker-upstream.apple.com/python:3.14-slim
+# docker.apple.com/base-images/..., not python:3.14-slim (even via the
+# upstream mirror) — confirmed by hand across a long debugging session that
+# a generic Debian-slim image has no working DNS resolution *inside* any
+# vessel container on this network, regardless of vessel-level config
+# (dns_nameserver override, builder VM recreation, service restarts — none
+# of it changed anything). Apple's own SDP base images bake in whatever
+# network/proxy/cert config is actually needed to work on this network — the
+# same pattern already proven working in a real, separate repo
+# (sre-gpt-tool-kafka's own Dockerfile). If you're building this outside an
+# Apple network, swap back to a plain `python:3.11-slim`-class image and
+# drop the `--index-url`/`USER root` lines below — this file is an
+# environment accommodation, not a framework requirement.
+FROM docker.apple.com/base-images/ubi10-minimal/python3.11-runtime
+USER root
 WORKDIR /app
 
 COPY pyproject.toml ./
 COPY framework/ framework/
-# --index-url pypi.apple.com, not public PyPI directly — same class of
-# network issue as the FROM line above: this repo's own pyproject.toml
-# already routes `uv` through pypi.apple.com for local dev, but a plain
-# `pip install .` has no config file to inherit that from, and got stuck
-# ~150s on "Installing build dependencies" before failing outright when
-# pointed at public PyPI. Environment accommodation, not a framework
-# requirement — drop --index-url outside an Apple network.
 RUN pip install --no-cache-dir --index-url https://pypi.apple.com/simple .
 
 COPY examples/ examples/
