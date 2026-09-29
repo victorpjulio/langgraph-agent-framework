@@ -15,7 +15,20 @@
 # Apple's network needs re-resolving dependencies against public PyPI from
 # scratch, not just an index-URL swap — a real, separate piece of work, not
 # done here.
-FROM docker.apple.com/base-images/ubi10-minimal/python3.11-runtime
+#
+# Pinned to a specific digest, not the bare `:latest` tag — confirmed by
+# hand this matters: BuildKit's own cache-key check for a bare-tag FROM
+# still needs to verify the tag's *current* digest via a remote manifest
+# HEAD request, which goes through the same broken in-VM DNS path as any
+# other in-container network call. A digest pin is content-addressed and
+# immutable, so once it's cached locally (`vessel pull
+# docker.apple.com/base-images/ubi10-minimal/python3.11-runtime` — resolves
+# via the host's working DNS, not the broken in-VM path), BuildKit never
+# needs to re-check it. Re-run that `vessel pull` and update this digest by
+# hand if Apple ever republishes this image and you want the newer one —
+# don't drop back to a bare tag to "simplify" this, it reintroduces the
+# exact failure this pin exists to avoid.
+FROM docker.apple.com/base-images/ubi10-minimal/python3.11-runtime@sha256:7e8329ad7356081d589a9cd2bf8f750b78f673bcea1a784fdf79033cfc9c3f05
 USER root
 WORKDIR /app
 
