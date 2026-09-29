@@ -46,8 +46,6 @@ import uuid
 from pathlib import Path
 from typing import Literal, Protocol
 
-import jwt
-
 from fastapi import Depends, FastAPI, Header, HTTPException
 from langgraph.checkpoint.base import BaseCheckpointSaver
 from langgraph.graph.state import CompiledStateGraph
@@ -101,14 +99,30 @@ class OidcAuth:
     signature, wrong audience/issuer, expired token) is a real `PyJWTError`
     subclass from `jwt.decode`/`get_signing_key_from_jwt` — none of them are
     hand-checked here, so a provider-side behavior this class doesn't
-    special-case still fails safely (401), not silently."""
+    special-case still fails safely (401), not silently.
+
+    `import jwt` is deliberately local to this class's own methods, not at
+    module level — confirmed by hand: `pyjwt[crypto]`'s own import chain
+    reaches into `cryptography`'s compiled OpenSSL backend
+    (`default_backend()`, to register which algorithms are available), and
+    that crashes with a real `Illegal instruction` (SIGILL) under at least
+    one real virtualized-ARM64 deployment target (a `vessel`-managed
+    container). `NoAuth`/`ApiKeyAuth` never need `jwt` at all, and neither
+    does anything else `framework/server.py` builds unless someone actually
+    requests `--auth oidc` — a module-level import made every `serve`
+    invocation pay that cost and that crash risk regardless, even ones using
+    the default `--auth none`."""
 
     def __init__(self, issuer: str, audience: str, jwks_url: str) -> None:
+        import jwt
+
         self._issuer = issuer
         self._audience = audience
         self._jwks_client = jwt.PyJWKClient(jwks_url)
 
     def verify(self, authorization: str | None) -> None:
+        import jwt
+
         if not authorization or not authorization.startswith("Bearer "):
             raise HTTPException(status_code=401, detail="missing bearer token")
         token = authorization.removeprefix("Bearer ")

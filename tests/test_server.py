@@ -1,4 +1,6 @@
 import json
+import subprocess
+import sys
 
 import jwt
 import pytest
@@ -13,6 +15,27 @@ from langgraph.store.memory import InMemoryStore
 from framework.server import ApiKeyAuth, NoAuth, OidcAuth, build_app
 
 FIXTURES_AGENTS_DIR = __import__("pathlib").Path(__file__).parent / "fixtures" / "server_agents"
+
+
+def test_importing_framework_server_does_not_eagerly_import_jwt():
+    """Confirmed by hand, live, against a real deployment target (a
+    `vessel`-managed container): `pyjwt[crypto]`'s own import chain reaches
+    into `cryptography`'s compiled OpenSSL backend, which crashed with a
+    real `Illegal instruction` (SIGILL) under that specific virtualized-
+    ARM64 environment. `OidcAuth` is the only thing that needs `jwt` at
+    all; a module-level `import jwt` in `framework/server.py` made every
+    `serve` invocation pay that cost and that crash risk, even ones using
+    the default `--auth none`/`ApiKeyAuth`, which never touch it. This test
+    runs in a fresh subprocess, not the current process — `test_server.py`
+    itself already imports `jwt` at its own module level for building test
+    JWTs, so checking `sys.modules` in-process would trivially pass
+    regardless of whether `framework.server` behaves correctly."""
+    result = subprocess.run(
+        [sys.executable, "-c", "import sys, framework.server; assert 'jwt' not in sys.modules"],
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode == 0, result.stderr
 
 
 def _app(models=None, **kwargs):
