@@ -852,6 +852,34 @@ other parts of the same codebase already use directly, don't assume the *same
 connection string* works identically through both — the new layer can have its own
 resolution rules the direct path never exercised.
 
+## `pypi.apple.com` is not a pure pass-through mirror of public PyPI — some of this project's exact pins don't exist on public PyPI at all
+
+Sanity-checking the built wheel installs cleanly, `python3 -m pip install
+--index-url https://pypi.apple.com/simple dist/langgraph_agent_framework-*.whl`
+initially failed to resolve `langchain-google-vertexai==3.2.4` — looked at first like
+a real gap in what `pypi.apple.com` serves. It wasn't: the system `pip` in use was
+version 21.2.4 (Xcode's bundled Python 3.9, ~2021-era), and upgrading it to 26.0.1
+resolved that pin immediately, against the identical index, with no other change —
+confirming this was a legacy-client incompatibility, not a missing package. But a
+*separate* check, run with no `--index-url` at all (straight to real, public PyPI),
+turned up something that held up: public PyPI's own version history for
+`langchain-core` tops out around `0.4.0.dev0` — nothing resembling `1.6.3`, the exact
+pin this project has resolved successfully against `pypi.apple.com` for its entire
+duration. So `pypi.apple.com` genuinely does serve at least one package (very likely
+more of the fast-moving LangChain/LangGraph ecosystem this framework depends on)
+under a version number the real open-source project has never released — an
+Apple-internal build/fork sharing the public name, not a cache of it. Confirmed by
+direct evidence (a live query against real `pypi.org`), not inferred. Practical
+consequence: **this project's exact pins are not resolvable outside an Apple
+network at all** — building it there needs re-resolving dependencies against public
+PyPI from scratch (real version differences, potentially real API differences, not
+just an index-URL swap), a genuinely separate piece of work this repo hasn't done.
+Don't write "swap the index URL to build outside Apple's network" into a comment or
+doc again without confirming the exact pins actually exist on the target index first
+— the assumption that an internal PyPI proxy is always a strict superset/mirror of
+the public one is exactly the kind of thing to check, not assume, same as every
+other "confirmed by hand" entry in this file.
+
 
 
 

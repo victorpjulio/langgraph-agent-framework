@@ -6,8 +6,15 @@
 # of it changed anything). Apple's own SDP base images bake in whatever
 # network/proxy/cert config is actually needed to work on this network — the
 # same pattern already proven working in a real, separate repo
-# (sre-gpt-tool-kafka's own Dockerfile). If you're building this outside an
-# Apple network, swap back to a plain `python:3.11-slim`-class image.
+# (sre-gpt-tool-kafka's own Dockerfile). This is an environment
+# accommodation, not swappable for a plain `python:3.11-slim` outside an
+# Apple network — see the note below the RUN block: this project's exact
+# dependency pins (langchain-core==1.6.3 confirmed by hand, likely more of
+# the LangChain/LangGraph ecosystem) don't exist on public PyPI at all, only
+# on pypi.apple.com's own build/mirror. Building this for real outside
+# Apple's network needs re-resolving dependencies against public PyPI from
+# scratch, not just an index-URL swap — a real, separate piece of work, not
+# done here.
 FROM docker.apple.com/base-images/ubi10-minimal/python3.11-runtime
 USER root
 WORKDIR /app
@@ -38,9 +45,9 @@ WORKDIR /app
 # a *separate* venv and tries to fetch build deps (hatchling) from a real
 # index even with --no-index on the outer install — pre-installing hatchling
 # into the main env first and skipping isolation avoids that entirely.
-# If you're building this outside an Apple network with working in-container
-# DNS, delete docker-wheels/ and use a plain `pip install --index-url ... .`
-# instead — this whole approach is an environment accommodation.
+# Building this outside an Apple network needs both a different base image
+# AND re-resolved dependency versions against public PyPI (see the FROM
+# line's own note above) — deleting docker-wheels/ alone isn't enough.
 COPY docker-wheels/ /tmp/wheels/
 COPY pyproject.toml ./
 COPY framework/ framework/
