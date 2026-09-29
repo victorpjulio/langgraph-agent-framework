@@ -21,9 +21,19 @@ WORKDIR /app
 # So: install from a pre-fetched wheelhouse instead of hitting any index at
 # all. docker-wheels/ is built on the host (real, working DNS there) via:
 #   pip download --index-url https://pypi.apple.com/simple \
-#     --platform manylinux2014_aarch64 --python-version 311 \
-#     --implementation cp --abi cp311 --only-binary=:all: \
-#     -d docker-wheels hatchling <every core dependency, exact-pinned>
+#     --platform manylinux2014_aarch64 --platform manylinux_2_17_aarch64 \
+#     --platform manylinux_2_27_aarch64 --platform manylinux_2_28_aarch64 \
+#     --platform manylinux_2_31_aarch64 --platform manylinux_2_34_aarch64 \
+#     --python-version 311 --implementation cp --abi cp311 \
+#     --only-binary=:all: -d docker-wheels hatchling <every core dependency, exact-pinned>
+# Multiple --platform flags matter: a first attempt using only
+# manylinux2014_aarch64 wrongly concluded psycopg-binary==3.3.6 (the exact
+# pin this project already uses) had no Linux/aarch64 wheel at all — it
+# does, just published under a newer glibc baseline
+# (manylinux_2_27/manylinux_2_28), which the narrower probe never checked.
+# Confirmed by hand before trusting a "no wheel available" result: always
+# probe every relevant manylinux baseline, not just the oldest one, before
+# concluding a package needs a different version.
 # --no-build-isolation is required: pip's own build-isolation step spins up
 # a *separate* venv and tries to fetch build deps (hatchling) from a real
 # index even with --no-index on the outer install — pre-installing hatchling
