@@ -9,6 +9,8 @@ compiler decides what it actually wires up per milestone, not this module.
 
 from __future__ import annotations
 
+import os
+import re
 from pathlib import Path
 from typing import Any, Literal, Union
 
@@ -307,6 +309,48 @@ def _read_yaml(path: Path) -> dict[str, Any]:
         return yaml.safe_load(f) or {}
 
 
+_ENV_VAR_PATTERN = re.compile(r"\$\{(\w+)(?::-([^}]*))?\}")
+
+
+def _interpolate_env_vars(value: Any) -> Any:
+    """Substitutes `${VAR_NAME}` (or `${VAR_NAME:-default}`) in any string
+    value (recursively, through dicts/lists) with `os.environ[VAR_NAME]` —
+    a real deployment need, found live rather than speculated: the same
+    committed `config.yaml` has to point a model's `base_url` at
+    `localhost` for host-native dev and at `host.docker.internal` for a
+    containerized deployment, and there's no way to express that with one
+    static string. `${VAR_NAME}` with no default raises immediately, at
+    load time, if the var isn't set — same "misconfigured must not
+    silently degrade" posture as everything else safety/correctness
+    relevant in this codebase (`requires_approval`, `a2a_skills` vs
+    `authorization:`), rather than passing a literal unresolved `${VAR}`
+    string through to whatever eventually tries to use it as real data.
+    `${VAR_NAME:-default}` (shell-style fallback syntax) is the escape
+    hatch for exactly the base_url case above — host-native dev sets
+    nothing and gets the default; a container's real entrypoint sets the
+    var and overrides it — without this, adding the var to any existing
+    config would have been a breaking change for every already-working
+    host-native invocation of it."""
+    if isinstance(value, str):
+        def _replace(match: re.Match) -> str:
+            name, default = match.group(1), match.group(2)
+            if name in os.environ:
+                return os.environ[name]
+            if default is not None:
+                return default
+            raise ValueError(
+                f"config references ${{{name}}}, but no such environment "
+                "variable is set"
+            )
+
+        return _ENV_VAR_PATTERN.sub(_replace, value)
+    if isinstance(value, dict):
+        return {k: _interpolate_env_vars(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_interpolate_env_vars(v) for v in value]
+    return value
+
+
 def _merge(base: dict[str, Any], override: dict[str, Any]) -> dict[str, Any]:
     """Merge `override` onto `base`; nested dicts merge recursively, everything
     else (including lists) is replaced wholesale — most-specific-wins, same rule
@@ -345,6 +389,12 @@ def _load_merged_raw(path: Path) -> dict[str, Any]:
 
 
 def load_agent_config(path: str | Path) -> AgentConfig:
-    """Load an agent config, resolving `extends` inheritance relative to `path`."""
+    """Load an agent config, resolving `extends` inheritance relative to `path`.
+
+    `${VAR_NAME}` interpolation (`_interpolate_env_vars`) applies once, here,
+    on the fully `extends`-merged raw dict — not inside `_load_merged_raw`
+    itself, which recurses once per `extends` level and would otherwise
+    re-run substitution redundantly at every level of the chain."""
     raw = _load_merged_raw(Path(path))
+    raw = _interpolate_env_vars(raw)
     return AgentConfig.model_validate(raw)

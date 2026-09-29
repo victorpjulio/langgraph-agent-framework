@@ -168,3 +168,103 @@ def test_supervisor_worker_config_paths_resolve_to_absolute():
         assert Path(worker.config).exists()
     assert config.workers[0].name == "research"
     assert config.workers[0].config.endswith("workers/worker_research.yaml")
+
+
+def test_env_var_interpolation_substitutes_a_set_variable(tmp_path, monkeypatch):
+    monkeypatch.setenv("TEST_BASE_URL", "http://host.docker.internal:11434")
+    config_path = tmp_path / "config.yaml"
+    config_path.write_text(
+        "name: agent\n"
+        "model:\n"
+        "  provider: ollama\n"
+        "  model: qwen3.8\n"
+        "  kwargs:\n"
+        "    base_url: ${TEST_BASE_URL}\n"
+    )
+
+    config = load_agent_config(config_path)
+
+    assert config.model.kwargs["base_url"] == "http://host.docker.internal:11434"
+
+
+def test_env_var_interpolation_substitutes_inside_a_larger_string(tmp_path, monkeypatch):
+    monkeypatch.setenv("TEST_HOST", "host.docker.internal")
+    config_path = tmp_path / "config.yaml"
+    config_path.write_text(
+        "name: agent\n"
+        "model:\n"
+        "  provider: ollama\n"
+        "  model: qwen3.8\n"
+        "  kwargs:\n"
+        "    base_url: http://${TEST_HOST}:11434\n"
+    )
+
+    config = load_agent_config(config_path)
+
+    assert config.model.kwargs["base_url"] == "http://host.docker.internal:11434"
+
+
+def test_env_var_interpolation_raises_when_the_variable_is_unset(tmp_path, monkeypatch):
+    monkeypatch.delenv("TEST_UNSET_VAR", raising=False)
+    config_path = tmp_path / "config.yaml"
+    config_path.write_text(
+        "name: agent\n"
+        "model:\n"
+        "  provider: ollama\n"
+        "  model: qwen3.8\n"
+        "  kwargs:\n"
+        "    base_url: ${TEST_UNSET_VAR}\n"
+    )
+
+    with pytest.raises(ValueError, match=r"\$\{TEST_UNSET_VAR\}.*no such environment variable"):
+        load_agent_config(config_path)
+
+
+def test_env_var_interpolation_is_a_no_op_without_the_syntax(tmp_path):
+    config_path = tmp_path / "config.yaml"
+    config_path.write_text(
+        "name: agent\n"
+        "model:\n"
+        "  provider: ollama\n"
+        "  model: qwen3.8\n"
+        "  kwargs:\n"
+        "    base_url: http://localhost:11434\n"
+    )
+
+    config = load_agent_config(config_path)
+
+    assert config.model.kwargs["base_url"] == "http://localhost:11434"
+
+
+def test_env_var_interpolation_default_syntax_applies_when_unset(tmp_path, monkeypatch):
+    monkeypatch.delenv("TEST_MODEL_BASE_URL", raising=False)
+    config_path = tmp_path / "config.yaml"
+    config_path.write_text(
+        "name: agent\n"
+        "model:\n"
+        "  provider: ollama\n"
+        "  model: qwen3.8\n"
+        "  kwargs:\n"
+        "    base_url: ${TEST_MODEL_BASE_URL:-http://localhost:11434}\n"
+    )
+
+    config = load_agent_config(config_path)
+
+    assert config.model.kwargs["base_url"] == "http://localhost:11434"
+
+
+def test_env_var_interpolation_default_syntax_is_overridden_when_set(tmp_path, monkeypatch):
+    monkeypatch.setenv("TEST_MODEL_BASE_URL", "http://host.docker.internal:11434")
+    config_path = tmp_path / "config.yaml"
+    config_path.write_text(
+        "name: agent\n"
+        "model:\n"
+        "  provider: ollama\n"
+        "  model: qwen3.8\n"
+        "  kwargs:\n"
+        "    base_url: ${TEST_MODEL_BASE_URL:-http://localhost:11434}\n"
+    )
+
+    config = load_agent_config(config_path)
+
+    assert config.model.kwargs["base_url"] == "http://host.docker.internal:11434"
