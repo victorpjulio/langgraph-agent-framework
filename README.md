@@ -316,6 +316,46 @@ four-state resource-verification check), the `Authorizer` protocol, and a real b
 live check caught: a LangGraph node's second parameter has to be type-hinted
 `RunnableConfig`, not a plain `dict`, or `configurable` is never delivered to it at all.
 
+### Chat UI (`framework/static/index.html`)
+
+`serve` (below) also hosts a minimal single-page chat UI, no build step, no separate
+frontend deployment — just open the running server's root URL in a browser:
+
+```bash
+uv run python -m framework --agents-dir examples/agents serve --port 8000
+# open http://localhost:8000/ in a browser
+```
+
+Picks any served agent from a dropdown (`GET /agents`), streams responses token-by-
+token over `/stream` (below), and keeps one conversation per agent via a client-
+generated `thread_id` — no server-side session state beyond the checkpointer each
+agent already has. `GET /` itself needs no auth (the page carries no secret); if
+`serve` was started with `--auth api-key`/`--auth oidc`, paste the bearer token into
+the page's own token field before sending a message, or every actual API call the
+page makes will 401 the same as any other unauthenticated client.
+
+```mermaid
+flowchart LR
+    Browser["browser: GET /"] --> Page["static/index.html"]
+    Page -->|"GET /agents"| List["agent dropdown"]
+    Page -->|"POST /agents/{name}/stream<br/>(fetch + hand-parsed SSE)"| Stream["token-by-token reply"]
+```
+
+⚠️ **Not the browser's native `EventSource`** — `/stream` is a `POST` carrying a JSON
+body, and `EventSource` can only issue `GET`. The page reads `/stream`'s response via
+`fetch()`'s own `ReadableStream` and parses `sse_starlette`'s wire format by hand;
+notably, that library separates SSE blocks with `\r\n`, not a bare `\n` — normalize to
+`\n` before splitting on blank lines, or nothing ever appears despite a genuinely
+successful 200 response (confirmed the hard way, see `CLAUDE.md`). Approval-gate
+resume (`interrupt()`/`resume`, above) isn't wired into this page — `/stream` has no
+`resume` field the way `/chat` does, so an agent that pauses mid-stream for approval
+will just stop producing tokens with no interrupt UI; use `/chat` directly (or the CLI)
+for that case today.
+
+Live-verified in a real browser against a real local model — real per-token
+streaming, a multi-turn conversation, and the agent-selection dropdown switching
+between two independently served agents.
+
 ### A2A — calling another agent as a tool (`framework/tool_registry.py`, `framework/server.py`)
 
 `a2a_skills:` (server side) exposes named, already-resolved tools directly over

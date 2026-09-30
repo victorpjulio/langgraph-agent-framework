@@ -1003,6 +1003,34 @@ implementation sends — a terminal's own rendering of "looks like a blank line"
 evidence of which byte sequence produced it, and a silently-wrong separator produces
 no error at any layer, just a client that receives everything and displays nothing.
 
+## A multimodal image block survives structurally in a `ToolMessage` but never reaches the model once serialized into the OpenAI-compatible wire format — confirmed on a real vision model, not assumed from the API docs
+
+Investigating whether a native tool could return a sampled image for a vision-capable
+local model to describe (a real design question for a consuming project's own
+ingestion pipeline), two genuinely separate things needed checking by hand rather than
+assuming either way: does `ChatOpenAI` accept real multimodal message content at all,
+and does a *tool's own return value* survive as one. Confirmed the first works
+cleanly: a plain `HumanMessage` with a `{"type": "image_url", ...}` content block,
+sent to a real local VLM (`Qwen3.5-9B-MLX-4bit` via oMLX, this framework's `provider:
+openai`), correctly answered "red" for a real, generated solid-red test image — a
+verifiable ground truth, not a lucky guess. The second is where it breaks: a real
+tool returning `[{"type": "image_url", ...}]`, wrapped in a real `ToolMessage`,
+*does* preserve that content block correctly on the Python side (matches this
+project's own documented allowed-`type` list for `ToolNode`'s content pass-through) —
+but the model's *next* call, given that exact message history, doesn't see an image
+at all. Confirmed by inspecting the model's own reasoning text directly rather than
+just the final answer's shape (same "don't trust output shape alone" discipline this
+file already documents elsewhere): it explicitly described the tool's response as
+empty. This mirrors a real, documented limitation of the actual OpenAI Chat
+Completions API — tool/function-role message content is specified as text/JSON, not
+multimodal — which an OpenAI-*compatible* server can reasonably inherit without
+advertising it anywhere. General lesson: "the object survives correctly in the
+Python message class" and "the model actually receives it" are two different claims
+for any content type that isn't plain text, and the gap between them is exactly the
+serialization step from a LangChain message object to that specific API's real wire
+format — check both ends by hand, especially for a `ToolMessage` specifically, not
+just whichever message role happened to be convenient to test first.
+
 
 
 
