@@ -472,15 +472,27 @@ def _compile_supervisor_graph(
     # semantically wrong for this task — a full sentence, or the actual
     # computed answer, in the `next` field instead of a worker name. The
     # Pydantic field names alone (`next`, `task`) aren't enough guidance.
+    #
+    # A second, weaker failure mode confirmed by hand against a different
+    # local model (Qwen3.5-9B-MLX-4bit, via oMLX): even with every valid
+    # value named above, it still returned an abbreviation ('dns' for a
+    # worker actually named 'dnswatch') — a shorter, plausible-sounding
+    # guess instead of the exact required string. The quoted repetition
+    # below and the explicit "no abbreviating" line are the fix for that
+    # specific failure; they cost nothing for a model that was already
+    # compliant, so this isn't a regression risk for qwen3.8.
+    quoted_names = ", ".join(f'"{name}"' for name in [*worker_names, "FINISH"])
     system_prompt = SystemMessage(
         content=(
             f"You are a supervisor managing these workers: {', '.join(worker_names)}. "
             "Given the conversation so far, decide which worker should act next to "
             'make progress, or set next="FINISH" if the task is already answered. '
-            f'`next` must be exactly one of: {", ".join([*worker_names, "FINISH"])} '
-            "— nothing else, not a sentence, not an answer. `task` is the specific "
-            "instruction for that worker, or, only when next is FINISH, the final "
-            "answer to give the user."
+            f'`next` must be exactly one of these strings, character-for-character: '
+            f"{quoted_names}. Copy one of them verbatim — do not abbreviate, "
+            "shorten, or paraphrase a worker's name, and nothing else, not a "
+            "sentence, not an answer. `task` is the specific instruction for that "
+            "worker, or, only when next is FINISH, the final answer to give the "
+            "user."
         )
     )
 

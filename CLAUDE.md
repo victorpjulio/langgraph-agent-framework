@@ -880,6 +880,97 @@ doc again without confirming the exact pins actually exist on the target index f
 the public one is exactly the kind of thing to check, not assume, same as every
 other "confirmed by hand" entry in this file.
 
+## A container runtime's own DNS relay can be dead while outbound DNS itself works fine — and the fix has to live in the entrypoint, not the Dockerfile
+
+Deploying this framework's own image (plus Libby's/Opie's, `platform-agent-infra`)
+under `vessel`, every hostname resolution *inside a running container* failed with
+`[Errno -3] Temporary failure in name resolution` — including `apple.com`, a
+hostname that definitely resolves, ruling out "the target doesn't exist" as the
+explanation. Confirmed by hand: `/etc/resolv.conf` inside the container pointed at
+vessel's own DNS relay address for that network (`192.168.64.5` here), and nothing
+was listening there — but pointing `/etc/resolv.conf` at a real public resolver
+(`1.1.1.1`) directly, from inside the same container, resolved real hostnames
+correctly (both A and AAAA records) in milliseconds. So outbound UDP/53 itself was
+never blocked; only the runtime's own relay was dead. The fix could not go in the
+`Dockerfile` as a `RUN echo 'nameserver 1.1.1.1' > /etc/resolv.conf` — container
+runtimes bind-mount that file fresh at container *start*, so a build-time edit gets
+silently overwritten the instant a real container actually runs, which would have
+looked like the fix "not working" for a completely different reason than the actual
+bug. `docker-entrypoint.sh` (repo root) patches `/etc/resolv.conf` and then
+`exec "$@"`s the real command — every downstream image's own `ENTRYPOINT` needs to
+invoke this script first, not `langgraph-agent` directly, or that specific
+container silently reinherits the broken relay even with a fixed base image
+underneath it. General lesson: when a container's network calls fail, check whether
+the *relay/proxy the runtime injects* is reachable before concluding the network
+itself is unreachable — those are different failures with different fixes, and the
+wrong diagnosis (assuming it's a build-time or registry problem) can burn a long
+session before the actual layer (a bind-mounted runtime file) comes into view.
+
+## `host.docker.internal` being documented as real doesn't mean it resolves on every install — confirmed false here, the hard way
+
+A container's own vendor docs (`vessel-desktop-doc`'s `networking.md`) stated
+`host.docker.internal` forwards to the host's loopback interface, in both native and
+compat mode — reasonable to treat as settled. Live-testing Libby's real `/chat`
+endpoint against a host-native Ollama surfaced `httpx.ConnectError: [Errno -3]
+Temporary failure in name resolution` trying to reach that exact hostname. Root
+cause: `host.docker.internal` is not a separate mechanism from ordinary DNS — it's
+just a special record the same broken relay above is supposed to answer, so on an
+install where that relay never starts, the record never resolves either, regardless
+of what the docs say about the *feature* existing. The general DNS fix (a real
+public resolver in `/etc/resolv.conf`) does not fix this specific case — a public
+resolver has never heard of `host.docker.internal`, only the vendor's own relay
+would ever know it. The real, working fix for reaching a host-native service from
+inside a container on an install like this: dial the bridge network's gateway IP
+directly (confirmed reachable — a real connection-level response, not a timeout),
+bypassing DNS entirely. General lesson: a hostname being *documented* to resolve in
+a given environment is not the same claim as it *resolving on this particular
+install* — verify the specific claim live before relying on it, the same "confirmed
+by hand, not assumed" standard this file already holds every other environment
+claim to.
+
+## A local model's structured-output reliability fix for one model doesn't transfer to a different model, even for the exact same task and the exact same fix
+
+The supervisor's `next`-field system prompt (naming every valid worker exactly, see
+the earlier `qwen3.8` entry in this file) was built and confirmed against `qwen3.8`.
+Swapping the backing model to a different one (`Qwen3.5-9B-MLX-4bit`, via oMLX) hit
+the *same class* of failure again with that exact fix already in place: it returned
+`'dns'` instead of the required `'dnswatch'` — a plausible abbreviation, not a
+hallucinated field, and a different failure shape than what motivated the original
+fix (a full sentence or a computed answer in the field). Confirmed the existing
+safeguard was insufficient, not absent, before changing anything. Fixed by
+strengthening the same prompt: quoting every valid value and explicitly instructing
+"copy one of them verbatim — do not abbreviate, shorten, or paraphrase" — confirmed
+live afterward that the exact same previously-failing request now routes and
+resolves correctly. **A second, different failure shape on the same model was left
+deliberately unfixed**: final-answer synthesis (no fixed vocabulary involved) was
+malformed in roughly a third of live repeated identical requests — once a literal
+unfilled template placeholder (`"[list of available files here]"`), once leaked
+internal reasoning text in the answer field itself. Decided not to chase this with
+further prompt engineering, since there's no small fixed set of correct values to
+enumerate and enforce the way `next` has — documented as an accepted reliability
+ceiling for this model on this task shape instead (`platform-agent-infra/PROJECT.md`
+§6). General lesson, extending this file's existing "reliability isn't one number"
+entry: it isn't one number *per model* either — a fix proven against one model, for
+one task shape, is a hypothesis to reconfirm, not a guarantee, the moment either the
+model or the task shape changes.
+
+## `OpenAIEmbeddings` tries to pre-count/truncate via `tiktoken` keyed on the model name — breaks immediately against any server serving a model `tiktoken` has never heard of
+
+Pointing `langchain_openai.OpenAIEmbeddings` at oMLX's `/v1/embeddings` (a real,
+working OpenAI-compatible endpoint, confirmed via raw `curl` first) with
+`model="all-MiniLM-L6-v2-4bit"` raised before the request ever left the process —
+`tiktoken` has no encoding for that name, since it's a real HuggingFace/MLX model id,
+not an OpenAI one. `check_embedding_ctx_length=False` (a real field — confirmed via
+`OpenAIEmbeddings.model_fields`, not `inspect.signature(__init__)`, which
+under-reports fields on a pydantic-generated `__init__`) skips this pre-count
+entirely and goes straight to the real HTTP call, which worked immediately once this
+was set — same result as the raw `curl` bytewise. General lesson, same shape as this
+file's other "any OpenAI-compatible server" entries: the *endpoint* being
+OpenAI-compatible doesn't mean every client-side convenience feature built on
+`tiktoken`'s specific knowledge of *OpenAI's own* model names transfers cleanly —
+check for a way to disable that feature rather than assuming the model name needs to
+be an exact tiktoken-known string.
+
 
 
 

@@ -71,5 +71,14 @@ RUN pip install --no-cache-dir --no-index --find-links=/tmp/wheels hatchling && 
 COPY examples/ examples/
 COPY skills/ skills/
 
-ENTRYPOINT ["langgraph-agent"]
+# docker-entrypoint.sh patches /etc/resolv.conf at container start (vessel's
+# own DNS relay is dead on this network — see the script's own comment) then
+# execs the real command. Every downstream image's own ENTRYPOINT must
+# invoke this script rather than langgraph-agent directly, or its own
+# container will hit the exact same broken-DNS failure the framework image
+# fixes for itself here.
+COPY docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
+RUN chmod +x /usr/local/bin/docker-entrypoint.sh
+
+ENTRYPOINT ["/usr/local/bin/docker-entrypoint.sh", "langgraph-agent"]
 CMD ["list"]
