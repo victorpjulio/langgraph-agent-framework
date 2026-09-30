@@ -5,8 +5,8 @@
 > decisions and open questions live in [`../PROJECT.md`](../PROJECT.md); how to use each feature is in
 > [`../README.md`](../README.md); hand-confirmed gotchas are in [`../CLAUDE.md`](../CLAUDE.md).
 > Sections are a record of the design as it evolved, so some narrative lags the code — where this file and
-> the code or `PROJECT.md` disagree, those win. (Known example: §14 describes `strategy: custom` as not built;
-> it is implemented, see `PROJECT.md`.)
+> the code or `PROJECT.md` disagree, those win. (Known example: §14 describes `strategy: custom` as a future
+> escape hatch; it is implemented in code, see `PROJECT.md`.)
 
 ## Why
 
