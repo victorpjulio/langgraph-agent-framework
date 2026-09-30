@@ -3,7 +3,7 @@
 Two topologies now: `single` (v0.1) — a one-node ReAct loop (agent -> tools ->
 agent, routed by the prebuilt `tools_condition`, never `Command`, per Decision
 2) — and `supervisor` (v0.3) — see `_compile_supervisor_graph`. `pipeline` and
-custom graph-builder references are still open (PROJECT.md §2) — requesting
+custom graph-builder references are still open (docs/design.md §2) — requesting
 them raises NotImplementedError naming the gap rather than silently falling
 back to `single`.
 
@@ -98,7 +98,7 @@ def compile_agent_graph(
     if config.graph not in _SUPPORTED_GRAPHS:
         raise NotImplementedError(
             f"graph={config.graph!r} is not wired up yet — only 'single' and "
-            "'supervisor' are (PROJECT.md §2: 'pipeline' and custom "
+            "'supervisor' are (docs/design.md §2: 'pipeline' and custom "
             "graph-builder references are still open)"
         )
 
@@ -452,7 +452,7 @@ def _compile_supervisor_graph(
     memory_store: BaseStore | None = None,
     mcp_policy: McpPolicy | None = None,
 ) -> CompiledStateGraph:
-    """Reconciled with Decision 2 (PROJECT.md §2): the idiomatic LangGraph
+    """Reconciled with Decision 2 (docs/design.md §2): the idiomatic LangGraph
     supervisor pattern routes via `Command(goto=...)`, excluded from built-ins.
     The conditional-edge equivalent used here instead: the supervisor node
     writes a structured `{next, task}` decision into `scratch`, and one

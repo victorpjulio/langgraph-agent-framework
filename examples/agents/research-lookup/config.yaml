@@ -6,7 +6,7 @@ fallback_model:
   provider: ollama    # a real, key-free fallback — falls through to a local
   model: qwen3.8      # model if Anthropic is unreachable or unauthenticated.
                        # Not llama3.2:1b (tried first): reliable at tool calls
-                       # and at relaying results correctly — see PROJECT.md.
+                       # and at relaying results correctly — see docs/design.md.
 graph: single          # built-in ReAct topology, conditional-edge router (§2)
 tools:
   - web_fetch           # examples/agents/research-lookup/tools.py

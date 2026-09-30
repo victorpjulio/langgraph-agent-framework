@@ -48,7 +48,7 @@ def test_parses_a2a_tool_binding_and_forward_looking_fields():
 def test_type_native_is_the_default_for_a_tool_binding_dict():
     """§15: a config author attaching authorization: to a native tool never
     has to write type: native explicitly — matches the config shape in
-    PROJECT.md §15's own example, which omits type entirely."""
+    docs/design.md §15's own example, which omits type entirely."""
     binding = ToolBinding(name="read_notebook")
     assert binding.type == "native"
 

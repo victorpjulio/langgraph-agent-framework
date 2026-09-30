@@ -257,7 +257,7 @@ class ToolRegistry:
                 return [self._resolve_native(ref.name)]
             raise NotImplementedError(
                 f"tool binding type={ref.type!r} (name={ref.name!r}) is not wired "
-                f"up until {_BINDING_MILESTONE[ref.type]} — see PROJECT.md §3"
+                f"up until {_BINDING_MILESTONE[ref.type]} — see docs/design.md §3"
             )
         return [self._resolve_native(ref)]
 

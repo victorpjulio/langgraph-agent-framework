@@ -1,4 +1,12 @@
-# langgraph-agent-framework
+# langgraph-agent-framework — design reference
+
+> **This is the design reference, not the status document.** It records how each component was designed
+> and built up across v0.1–v0.9, and is what code comments mean by "§N". Current status, milestones,
+> decisions and open questions live in [`../PROJECT.md`](../PROJECT.md); how to use each feature is in
+> [`../README.md`](../README.md); hand-confirmed gotchas are in [`../CLAUDE.md`](../CLAUDE.md).
+> Sections are a record of the design as it evolved, so some narrative lags the code — where this file and
+> the code or `PROJECT.md` disagree, those win. (Known example: §14 describes `strategy: custom` as not built;
+> it is implemented, see `PROJECT.md`.)
 
 ## Why
 
@@ -1591,81 +1599,10 @@ text is enough to prove the transport works), a "steps" (`mode=steps`) view togg
 wanted), and any persistence of conversation history across a page reload beyond
 the auth token itself.
 
-## Engineering conventions
+## Milestones, decisions and conventions
 
-- **Pin exact versions for `langgraph` and `langchain-core`** (`==`, not `>=`) rather
-  than floating on a range. The project already had to make an API-shape decision
-  (Decision 2) *because* of LangGraph API churn — floating dependency versions would
-  make that kind of breakage silent instead of a deliberate, reviewed bump.
-
-## Suggested milestones
-
-| Phase | Deliverable |
-|---|---|
-| v0.1 ✅ | Config schema + single-agent ReAct graph + CLI `run`, one model provider (Anthropic, since that's the known-good baseline), config/graph-compiler unit tests (§11) using a fake chat model — done, including `research-lookup` running end to end |
-| v0.2 ✅ | Multi-provider model layer, tool registry (MCP + native tools), fallback models — all seven providers (§4), real `.with_fallbacks()` chaining, and MCP over stdio + streamable-http + SSE (§3) done, **including a live HTTP round trip** (a real server started outside this sandbox, then a real tool discovery + invocation through `ToolRegistry` and a full compiled graph) — v0.2's last loose end is closed. |
-| v0.3 ✅ | ~~Supervisor/subgraph composition (multi-agent)~~ ✅ (§2 — verified live: a real two-worker supervisor, real local models, no mocking, correctly routes a math question to one worker and a geography question to the other, both producing correct final answers), ~~checkpointer persistence~~ ✅ (§5, SQLite), ~~dynamic model routing~~ ✅ (§14, `framework/model_router.py` + `ReliabilityTracker` — verified live: the same real config routes a "debug" prompt to Anthropic and a "summarize" prompt to a local ollama model, with no ANTHROPIC_API_KEY set, failing only on the candidate that genuinely needed it) |
-| v0.4 ✅ | Corpus: ~~guidebooks + retriever-node fallback~~ ✅ (`framework/guidebook.py` — self-indexing reader + fallback retriever tool pair, interim always-on shape ahead of the lazy skill tier), ~~`SkillRegistry`/`load_skill` lazy tool~~ ✅ (`framework/skill_registry.py` — verified live against a real local model, which genuinely called `load_skill` and followed the loaded skill's structure), ~~inlined skill tiers~~ ✅ (`framework/inlined_skills.py` — agent-local + repo-root-common, verified live against `research-lookup`'s `citation_style` skill, dormant since v0.1, and precedence-tested against the lazy tier through a real compiled graph; `tools/<tool>/` per-tool tier deliberately not built — no shared named-tool-directory concept exists to hang it off); Memory & RAG (§13): ~~`knowledge_bases:` retriever tool~~ ✅ (`in_memory` backend, real disk persistence, verified through both direct tool invocation and a full compiled graph with `ToolNode` dispatch), ~~opt-in long-term memory via LangGraph `Store`~~ ✅ (`framework/memory.py` — verified live, twice, against a real local model recalling a fact across two independent `compile_agent_graph()` calls sharing one `Store`, no checkpointer involved) |
-| v0.5 ✅ | ~~`serve` + streaming API~~ ✅ (`framework/server.py` — chat + `tokens`/`steps` streaming, pluggable auth, every agent compiled once at startup sharing one `Store`/checkpointer; verified live against a real running `uvicorn` process — chat, real token streaming, and two independent requests round-tripping a remembered fact with no thread shared, after finding and fixing a real bug: missing `thread_id` + an always-attached checkpointer raised on every request until `_invoke_config` was fixed to always supply one), ~~human-in-the-loop approval gates~~ ✅ (`framework/approval.py` — `requires_approval: [...]` wraps a named tool with `interrupt()`; verified live twice against a real local model, both approved and denied, plus a real HTTP pause/resume round trip that also surfaced and fixed a real gap — `ChatResponse` didn't echo back the `thread_id` a caller needs to resume with), ~~A2A client~~ ✅ (`type: a2a` tool binding, `tool_registry.py` — real schema discovery + a real synchronous `httpx` call; found and fixed a real bug along the way where a bare-`**kwargs` tool schema silently dropped every argument) + ~~server-side skill exposure~~ ✅ (`a2a_skills: [...]`, `server.py` — a real HTTP round trip verified both with `TestClient` and, sketched via a new `docker-compose.yml`, two real `serve` processes), ~~`ops-triage` complex example~~ ✅ (Decision 4 — `examples/ops-triage/`, three agents across two `serve` processes; found and fixed one more real bug, `guidebooks[].path` never getting the same relative-path resolution `workers[].config` already had; verified via the real committed configs and, live, two real `serve` processes plus a real `claude-sonnet-4-6` triage session exercising every tool, the guidebook, both skills, and cross-thread memory together — the model caught a real, documented limitation of `find_root_cause_tool`'s own output instead of trusting it blindly) |
-| v0.6 ✅ | ~~Auth plugin interface~~ ✅ (§8 — `OidcAuth`, real JWT/JWKS verification via `PyJWT`, live-verified with real cryptography per §8's own notes), ~~LangSmith/OTel observability~~ ✅ (§9 — real OTel spans as the fallback when LangSmith tracing isn't configured, live-verified via a real console exporter against a real local model and a real MCP tool), docs + example agents; ~~resource authorization~~ ✅ (§15 — identity-in-config + pluggable `Authorizer` + `authorize` node, live-verified against a real local model and a real `Authorizer` through the actual CLI; A2A-identity-propagation remains a named, deliberately open sub-piece) |
-| v0.7 ✅ | **Theme: production persistence + closing this cycle's own named follow-ups.** ~~Postgres-backed checkpointer~~ ✅ (§5) and ~~`Store`~~ ✅ (§13): SQLite/`InMemoryStore` persist across CLI invocations on one machine, not across multiple running `serve` instances sharing state, which is exactly what a real multi-process deployment needs — both sections named this gap explicitly when they shipped; closed via `--checkpoint-db`/`--store-db` accepting a `postgresql://` URI, backend inferred from the string's own scheme. ~~Identity into `server.py`'s HTTP surface~~ ✅ (§8/§15): `ChatRequest`/`StreamRequest` gained `identity`/`workspace` fields — the smaller follow-up §15 itself named the moment the CLI-only `--identity`/`--workspace` path shipped, now closed the same way A2A propagation closed the other named identity gap. ~~`ReliabilityTracker` migrated onto `Store`~~ ✅ (§14): in-memory-only before this, explicitly flagged as "a natural fit for `Store` once it exists" — it now does; also found and fixed a bigger gap along the way — `cli.py`/`server.py` never actually constructed one at all before v0.7, so the feature had never run outside a test. ~~The `ops-triage` guidebook fallback gap~~ ✅ (§10/Decision 4): its below-threshold retriever was a local `KnowledgeBaseConfig`, not the remote `knowledge_base` A2A skill the original sketch called for and its own comment claimed — closed via `GuidebookConfig`'s new `remote_retriever:` field, and the real, committed `ops-triage` config now uses it. Deliberately excludes several other named-open items with no forcing function yet: `pipeline` topology (§2), `run -i`/standalone `serve <agent> --port N` (§3/§7), the corpus plugins tier (§10), `strategy: custom` model routing (§14), §15's "filter a result set by access" pattern, and §12 secrets (still gated on real multi-tenant hosting, which persistence alone doesn't constitute) — each stays a named, deliberately-deferred gap, not a forgotten one. |
-| v0.8 ✅ | **Theme: a real `pgvector` backend + standalone single-agent `serve`.** ~~`pgvector` for `knowledge_base.py`~~ ✅ (§13): `build_vector_store()` had raised `NotImplementedError` for it since v0.4 ("same forward-declare-then-raise pattern as `type: a2a` ... until a later milestone actually wires one up") — closed via `langchain_postgres.PGVector`, reusing v0.7's own Postgres/`psycopg` plumbing, plus a new `connection_string` field (normalized to the exact same `postgresql://` convention `--checkpoint-db`/`--store-db` already use, not a second SQLAlchemy-specific one). Found and fixed two real, hand-caught findings along the way (documented in §13/`CLAUDE.md`): `PGVector` self-manages its own setup at construction, the *opposite* of `PostgresSaver`/`PostgresStore`'s explicit-`.setup()` requirement; and a real driver mismatch (SQLAlchemy's bare `postgresql://` wants `psycopg2`, not a dependency here). The `ops-triage` sketch-vs-build gap stays deliberately open — the shipped `rag-agent` example keeps `in_memory` (a real, reachable Postgres+pgvector instance doesn't exist in this sandbox, and switching would break the example's zero-infra-runnable property), with a real, commented `pgvector:` block alongside it instead. Standalone `serve <agent> --port N` (§3/§7/§8): named as open since v0.5, and not just idle — A2A's own URL convention (`binding.url` = a specific remote agent's base path under a multi-agent `--agents-dir` process) is *predicated* on standalone serving not existing yet ("multi-agent hosting is all `serve` builds today ... so this is the URL shape that's actually reachable" — §3). ~~Building it is also a real design question to resolve during implementation, not before: does a standalone-served agent keep the same `/agents/<name>/...` URL shape for wire compatibility with existing A2A configs, or drop the `<name>` segment now that there's only ever one agent to address?~~ ✅ Resolved: kept the same shape — confirmed no new routes or server code path were needed at all, only `build_app(only=<name>)` restricting which agent(s) get compiled/mounted (server.py's own docstring had already predicted this outcome since v0.5). `serve`'s new optional positional `agent` argument threads straight through; an unknown name raises `FileNotFoundError` at startup (caught, clean `SystemExit(1)`), not a silent zero-agent server. Live-verified against a real example agent (`local-echo`) and a real local Ollama model (`llama3.2:1b`) through a real compiled graph: standalone-served at `/agents/local-echo/chat`, a sibling agent (`research-lookup`) correctly not compiled/served (404), same URL shape a multi-agent-hosted A2A config would already expect. Deliberately excludes, still with no forcing function: `pipeline` topology (§2), `run -i` interactive mode (§7), the corpus plugins tier (§10), `strategy: custom` model routing (§14), §15's "filter a result set by access" pattern, §12 secrets, and `chroma`/`faiss`/`milvus` (only `pgvector` had a named sketch-vs-build discrepancy motivating it; the other three stay forward-declared). Found and fixed one more real bug while scoping a sibling consumer's own two-level nested-supervisor design (§2): `_compile_supervisor_graph`'s recursive `load_and_compile_agent` call never threaded `checkpointer`/`reliability_tracker` down to nested workers — harmless for a plain worker, but a real compile-time failure (`resolve_agent_tools` raises "needs a checkpointer to resume from") for any worker using `requires_approval` (§6) anywhere inside a supervisor's worker tree, one level deep or two. Confirmed by hand with a real `InMemorySaver`, a real two-level nested supervisor, and a real interrupt()/resume round trip before and after the fix — closed by threading both params through, live-verified again after. |
-| v0.9 ✅ | **Theme: a minimal static chat UI (§17).** Built: `framework/static/index.html` (single file, no build step) + one new unauthenticated `GET /` route in `server.py`. Reuses the existing SSE `/stream` endpoint rather than adding a WebSocket route (Decision 5). Live-verified in a real browser against a real oMLX-backed model (`local-echo`, `examples/agents/local-echo`) — real per-token streaming, multi-turn conversation via a client-minted `thread_id`, agent-list dropdown, all working. Found and fixed one real bug along the way, live: the browser-side SSE parser searched for `"\n\n"` as the block separator, but `sse_starlette.EventSourceResponse`'s actual `DEFAULT_SEPARATOR` is `"\r\n"` (confirmed by reading `sse_starlette/sse.py` directly) — `"\r\n\r\n"` never contains the literal substring `"\n\n"`, so the parser silently never found a single block boundary; nothing crashed, no console error, the request just completed with the button re-enabling and zero visible tokens, since everything was buffered until the connection closed and the loop exited having parsed nothing. Chrome DevTools' own dedicated EventStream inspector (which parses the wire format itself, independent of page JS) showing the real events arriving correctly, while the page showed nothing, was the key diagnostic that isolated this to client-side parsing rather than the server or the model. Fixed by normalizing `\r\n` → `\n` immediately after decoding each chunk. Deliberately excludes approval-gate resume (no `/stream` equivalent to `/chat`'s `resume` field exists yet, and whether an interrupt even surfaces through the token/step chunk stream is unverified) — named as a real, deliberate gap, not silently missing. |
-| v0.10 | **Theme: `graph_skill` — expose a whole agent's own compiled graph as one A2A skill, not just its individual tools (§3).** Planned, not yet built — surfaced by a real need: a router agent that decides per-turn whether to hand a question to `langgraph-agent-libby` or `langgraph-agent-opie` (separate repos, separate `serve` processes, deliberately not merged into one `--agents-dir`), the same way today's supervisor topology (§2) picks a worker, but across a process boundary A2A's *tool*-level exposure can't cross. No forcing function yet — no router agent has actually been built to need this. |
-
-## Decisions
-
-1. **Packaging: one repo, `framework/` is the importable package.** No split into a
-   separate examples repo yet — `examples/agents/*` lives alongside `framework/` in
-   this repo but is excluded from the built wheel (`pyproject.toml` `packages`/
-   `include`). Revisit only once external users exist to benefit from a split.
-2. **Graph routing: conditional edges for every built-in topology.** `Command`-based
-   `goto` routing stays out of the declarative path entirely — it's an escape hatch
-   inside custom graph-builder functions only. Reasoning: a `Command` return value
-   embeds the routing decision in node code, which can't be expressed in YAML;
-   conditional edges keep the routing function separate from the node, so the built-in
-   topologies (`single`, `supervisor`, `pipeline`) can be generated wholesale from
-   config — which is the actual point of not writing orchestration code.
-3. **First example agent: a minimal research/lookup agent, not an SRE agent.** One
-   model provider, one bound tool (web search), one lazy skill (a "how to cite
-   sources" note) — enough to exercise the model layer, tool registry, and skill
-   loader in a single config with no domain framing that could leak SRE assumptions
-   back into the core. See `examples/agents/research-lookup/` sketch below.
-4. **Second example agent: a `businessconnect`-shaped complex example, deliberately
-   with a multi-agent twist the original doesn't have.** Investigated the two most
-   complex agents in `claude-agent-framework` (`businessconnect`, `data-places`) as a
-   reference point — neither uses sub-agent orchestration at all; both get complexity
-   from a wide flat tool set (13–14 MCP tools), a layered skill stack, a structured
-   guidebook with a RAG fallback, and hook-based approval gates on a single agent. The
-   `ops-triage` example below reproduces that same wide-single-agent shape, but with
-   memory and RAG deliberately pulled out as two **remote** agents (`memory-agent`,
-   `rag-agent`) reached via the `type: a2a` binding (§3/§8) instead of local tools —
-   both to exercise the A2A client/server pair end-to-end, and because a fleet of
-   domain agents sharing one memory/RAG service is a real reason to go remote (§13).
-5. **The static chat UI (§17) reuses the existing SSE `/stream` endpoint; it does
-   not add a WebSocket route to match `claude-agent-framework`'s own chat UI.**
-   That sibling repo's `/ws/chat` is real and works, but this framework already has
-   a working, tested streaming transport (§8) — adding a second one to imitate a
-   different repo's implementation choice would be duplication with no capability
-   gain, just a different wire format for the same real-time-token requirement.
-6. **`type: a2a`/`a2a_skills:` (§3) borrows the name and general idea from Google's
-   real Agent2Agent protocol; it deliberately does not implement that protocol, and
-   staying that way is a decision, not an oversight.** The real spec is JSON-RPC 2.0
-   over HTTP, discovery via a published Agent Card (`/.well-known/agent.json`-style),
-   a stateful `Task` lifecycle addressed by `taskId`/`contextId`, and structured
-   `Message`/`Part`/`Artifact` envelopes. This framework's version is plain REST (a
-   schema `GET`, a body-in/body-out `POST`) with no task concept at all — every
-   caller and callee today is a sibling repo under this project's own control
-   (`langgraph-agent-libby`/`langgraph-agent-opie`, and eventually a router agent),
-   never an agent built by a different team or vendor. Real protocol conformance
-   only pays for itself the moment that stops being true — interoperating with an
-   agent this framework didn't build — and building it now, speculatively, would
-   mean absorbing a still-evolving external spec's churn for a capability nothing
-   here needs yet. `graph_skill` (v0.10, §3) doesn't require resolving this either:
-   exposing a whole compiled graph as one callable skill is a question of *what*
-   gets exposed, orthogonal to *which wire protocol* carries the call — it can be
-   built on the current custom REST scheme exactly as it could on real A2A. Revisit
-   only when a genuine external-interop need actually shows up, not before.
+Moved to [`../PROJECT.md`](../PROJECT.md): the milestone table, numbered decisions (code comments that say
+"PROJECT.md Decision N" mean those), engineering conventions, and open questions.
 
 ### Repo layout (reflects decision 1)
 
@@ -2044,9 +1981,3 @@ RAG fallback (§10/§13) — routed through a local retriever, not a remote agen
 real deviation noted above — and the A2A client/server pair (§3/§8) end-to-end via
 `memory-agent` and `rag-agent`.
 
-## Open questions
-
-- How much of the config schema can be shared/ported verbatim from
-  `claude-agent-framework` vs. needs redesign for graph topology (the `extends`
-  inheritance model likely ports; the `model:` field and anything graph-shaped does
-  not) — still open, revisit once `graph_compiler.py` exists to test it against.

@@ -4,7 +4,7 @@ read by the router as a circuit-breaker-style filter.
 Only two mechanically-detectable signals feed this, deliberately: API/transport
 errors and tool-call schema validation failures. It cannot and does not try to
 catch a well-formed-but-wrong answer (the actual `llama3.2:1b` failure mode this
-session hit) — that needs a grader call, explicitly out of scope. See PROJECT.md
+session hit) — that needs a grader call, explicitly out of scope. See docs/design.md
 §14 for why "confidence" folds into this rather than being a separate mechanism.
 
 §14 (v0.7): optionally backed by a `Store` (the same one `memory: true` already

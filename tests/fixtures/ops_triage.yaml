@@ -17,7 +17,7 @@ skills:
     - local_guidebook
     - execution_planning
 guidebooks:
-  # NOTE: PROJECT.md's real ops-triage sketch (Decision 4) routes this
+  # NOTE: docs/design.md's real ops-triage sketch (Decision 4) routes this
   # guidebook's below-threshold fallback to the remote knowledge_base A2A
   # tool above, not a local retriever — this fixture only exercises the
   # local-retriever GuidebookConfig shape v0.4 actually builds; schema

@@ -2,7 +2,7 @@ name: local-echo
 model:
   provider: openai
   model: Qwen3.5-9B-MLX-4bit   # served by oMLX (`omlx serve --host 0.0.0.0 --port 8000`)
-                                # — see langgraph-agent-libby/PROJECT.md §7 for how this
+                                # — see langgraph-agent-libby/README.md (Prerequisites) for how this
                                 # local runtime is set up; not Ollama, despite this
                                 # example's original name.
   kwargs:

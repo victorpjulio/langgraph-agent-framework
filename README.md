@@ -7,8 +7,9 @@ target Claude, GPT, Gemini, Bedrock, or a local model by editing YAML, not code.
 Each agent is a directory: `config.yaml`, an optional colocated `tools.py` exposing a
 `TOOLS` list of native LangChain tools, and an optional `skills/` directory. This
 framework ships no agents of its own — bring your own under an `agents/` (or
-`examples/agents/`) directory. Architecture, design decisions, and the roadmap live in
-[`PROJECT.md`](PROJECT.md); this file covers configuring and running what's built.
+`examples/agents/`) directory. Status, milestones and decisions live in
+[`PROJECT.md`](PROJECT.md); the architecture and per-component design are in
+[`docs/design.md`](docs/design.md); this file covers configuring and running what's built.
 
 **Not a hosted product.** The built artifact is a plain Python package —
 `pyproject.toml`'s `packages = ["framework"]` — usable standalone (the `langgraph-agent`
@@ -266,7 +267,7 @@ policies:
 
 Keying the global policy on the real command/url rather than a locally-chosen alias
 means two bindings pointing at the same real MCP server are always covered by the same
-rule — see PROJECT.md §16 for why this differs from `claude-agent-framework`'s own
+rule — see docs/design.md §16 for why this differs from `claude-agent-framework`'s own
 alias-keyed policy (and the alias-bypass problem that comes with it), and for a real
 bug this live check found and fixed: agent-level `allowed_tools` overriding a *global*
 deny needed the agent's own allow list threaded into MCP resolution itself, not just
@@ -311,7 +312,7 @@ function is never invoked for a denied call, confirmed by a call-counter in the 
 suite. Omitting `--identity`/`--workspace` entirely while a gated tool is bound raises
 loudly, live, through the real CLI — a missing identity is never treated as anonymous.
 
-See PROJECT.md §15 for the full allow/deny composition rule (role check + a separate
+See docs/design.md §15 for the full allow/deny composition rule (role check + a separate
 four-state resource-verification check), the `Authorizer` protocol, and a real bug this
 live check caught: a LangGraph node's second parameter has to be type-hinted
 `RunnableConfig`, not a plain `dict`, or `configurable` is never delivered to it at all.
@@ -897,7 +898,7 @@ ranks them by how many other active entities depend on them, and labels the resu
 LLM-free logic — `tests/test_find_root_cause.py` covers all four labels plus
 depth-limiting and tie-breaking.
 
-Three real, honest deviations from `PROJECT.md`'s original design sketch, each because
+Three real, honest deviations from `docs/design.md`'s original design sketch, each because
 the sketch described something this milestone doesn't build: the guidebook's
 below-threshold fallback is a *local* retriever, not the remote `knowledge_base` A2A
 tool (`framework/guidebook.py` doesn't support routing to a remote skill yet);

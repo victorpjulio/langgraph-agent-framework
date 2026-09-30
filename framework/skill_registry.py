@@ -81,7 +81,7 @@ def build_skill_listing(skills: list[SkillMeta]) -> str:
 
 
 def build_load_skill_tool(registry: SkillRegistry, skills: list[SkillMeta]) -> StructuredTool:
-    """One generic tool per node, not one per skill — PROJECT.md §10: "one
+    """One generic tool per node, not one per skill — docs/design.md §10: "one
     generic load_skill(name: str) tool bound to it." Deliberately scoped to
     only the names this node actually declared, not every name in the
     registry — an agent shouldn't be able to pull in a skill it never asked

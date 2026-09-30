@@ -5,7 +5,7 @@ production access-control system: notebook "nb-1" is owned by "alice".
 Lives here, outside the agent's own directory, because config.authorizer is
 a dotted-ref *Python import* (unlike a colocated tools.py, which is loaded
 by file path) — "authorization-demo" has a hyphen, so no dotted path can
-ever reach anything inside it. See PROJECT.md §15 for the same note in
+ever reach anything inside it. See docs/design.md §15 for the same note in
 context.
 """
 

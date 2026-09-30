@@ -25,7 +25,7 @@ def find_root_cause(
     `tigergraph_query` or any other topology-shaped tool.
 
     Algorithm (this project's own, deliberately-designed interpretation of
-    the informal description in PROJECT.md — not a literal port, since the
+    the informal description in docs/design.md — not a literal port, since the
     original English spec underdetermines exact tie-breaking/labeling
     rules; documented here rather than left implicit):
 

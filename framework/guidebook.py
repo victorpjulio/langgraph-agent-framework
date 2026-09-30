@@ -5,7 +5,7 @@ falling through to a retriever tool over that same file's sections otherwise.
 
 The fallback is one of two shapes (`GuidebookConfig`, `config_schema.py`):
 `retriever:` (local — reuses §13's exact `VectorStore` plumbing, confirmed in
-PROJECT.md §10: "that retriever fallback is a special case of the general
+docs/design.md §10: "that retriever fallback is a special case of the general
 `knowledge_bases:` tool") or `remote_retriever:` (v0.7 — the name of an
 already-resolved tool from this same agent's own `tools:`, typically a
 `type: a2a` binding pointing at another agent's `knowledge_base` skill). The

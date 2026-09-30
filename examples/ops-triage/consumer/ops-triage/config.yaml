@@ -4,7 +4,7 @@ model:
   model: claude-sonnet-4-6
 fallback_model:        # a real, key-free fallback, same convention as
   provider: ollama       # research-lookup/mcp-demo/triage-supervisor —
-  model: qwen3.8          # not openai (PROJECT.md's original sketch), so
+  model: qwen3.8          # not openai (docs/design.md's original sketch), so
                            # this runs live with no credentials at all
 graph: single
 tools:
@@ -16,7 +16,7 @@ tools:
   - github_lookup
   - find_root_cause_tool     # examples/ops-triage/consumer/ops-triage/tools.py
   - type: a2a                 # providers server must already be listening —
-    name: memory_recall         # see PROJECT.md §3's schema-fetch-at-compile-
+    name: memory_recall         # see docs/design.md §3's schema-fetch-at-compile-
     url: http://127.0.0.1:8100/agents/memory-agent  # time note
     skill: recall
   - type: a2a
@@ -31,7 +31,7 @@ skills:
   agent:
     - execution_planning   # skills/execution_planning/SKILL.md — lazy tier
     - audit_trail            # skills/audit_trail/SKILL.md — lazy tier
-    # local_guidebook is NOT listed here, unlike PROJECT.md's original
+    # local_guidebook is NOT listed here, unlike docs/design.md's original
     # sketch: this framework's actual guidebook mechanism (below) isn't
     # routed through the lazy skill tier — guidebooks: wires it directly.
 guidebooks:

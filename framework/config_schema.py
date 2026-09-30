@@ -1,6 +1,6 @@
 """Agent config schema and YAML loader.
 
-Implements PROJECT.md §1: YAML agent configs with `extends`-based inheritance,
+Implements docs/design.md §1: YAML agent configs with `extends`-based inheritance,
 validated into a typed `AgentConfig`. Fields for later milestones (tool bindings
 beyond a plain name, `knowledge_bases`, `memory`, `a2a_skills`) are accepted here
 so config files can be written against the full §3/§13 shape now — the graph
@@ -290,7 +290,7 @@ class AgentConfig(BaseModel):
     @model_validator(mode="after")
     def _check_model_selection(self) -> "AgentConfig":
         # model_router (§14) and model/fallback_model (§4) are mutually exclusive
-        # — one agent, one model-selection strategy, per PROJECT.md §14.
+        # — one agent, one model-selection strategy, per docs/design.md §14.
         if self.model is not None and self.model_router is not None:
             raise ValueError("model and model_router are mutually exclusive")
         if self.model is None and self.model_router is None:

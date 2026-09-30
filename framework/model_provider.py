@@ -37,7 +37,7 @@ def resolve_model(config: ModelConfig) -> BaseChatModel:
     if config.provider not in _SUPPORTED_PROVIDERS:
         raise NotImplementedError(
             f"provider {config.provider!r} is not wired up until the v0.2 "
-            "multi-provider model layer lands (PROJECT.md §4)"
+            "multi-provider model layer lands (docs/design.md §4)"
         )
     return init_chat_model(
         config.model, model_provider=config.provider, **config.kwargs

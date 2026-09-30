@@ -104,7 +104,7 @@ def test_chat_returns_the_fake_models_response():
 
 
 def test_chat_with_no_thread_id_still_works_when_a_checkpointer_is_attached():
-    """Regression guard for a real, live-caught bug (PROJECT.md §8): every
+    """Regression guard for a real, live-caught bug (docs/design.md §8): every
     served agent always has a checkpointer attached, but a request is free
     to omit thread_id (it only matters if the caller wants to continue a
     conversation). The old _invoke_config passed config=None when thread_id

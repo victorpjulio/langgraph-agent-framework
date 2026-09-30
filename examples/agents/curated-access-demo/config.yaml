@@ -1,6 +1,6 @@
 name: curated-access-demo
 model:
-  provider: ollama         # entirely local, no credential needed — see PROJECT.md §16
+  provider: ollama         # entirely local, no credential needed — see docs/design.md §16
   model: qwen3.8
 graph: single
 tools:

@@ -1,7 +1,7 @@
 """Dynamic model routing (§14): pick a provider per model-call based on task
 criteria, instead of one fixed `model`. Distinct from fallback (§4, reactive to
 failure) and the supervisor topology (§2/v0.3, routes between agents, not
-providers for one agent's own call) — see PROJECT.md §14 for the full
+providers for one agent's own call) — see docs/design.md §14 for the full
 reasoning on why these stay separate mechanisms sharing a milestone only for
 scheduling.
 
@@ -29,7 +29,7 @@ _SPEED_RANK = {"fast": 0, "medium": 1, "slow": 2}
 
 def _estimate_input_size(messages: Sequence[BaseMessage]) -> int:
     """Rough token proxy: char count / 4. Not exact tokenization — that's
-    provider-specific and explicitly out of scope for v0 (PROJECT.md §14)."""
+    provider-specific and explicitly out of scope for v0 (docs/design.md §14)."""
     total_chars = sum(len(str(m.content)) for m in messages)
     return total_chars // 4
 
@@ -53,7 +53,7 @@ def select_candidate(
     has_tools: bool,
     tracker: ReliabilityTracker | None = None,
 ) -> ModelCandidate:
-    """The `strategy: criteria` pipeline — PROJECT.md §14's numbered algorithm:
+    """The `strategy: criteria` pipeline — docs/design.md §14's numbered algorithm:
     1. hard-filter on context window + tool support
     2. hard-filter (softened if it would eliminate everyone) on reliability
     3. rank survivors by capability-tag match
@@ -105,7 +105,7 @@ def resolve_router_model(
     """Resolves (and binds tools to) whichever model this turn's routing
     decision picks. Tools are bound here, per call, rather than once at
     compile time — cheap and pure, but a real behavioral difference from the
-    non-router path (PROJECT.md §14)."""
+    non-router path (docs/design.md §14)."""
     if router.strategy == "custom":
         custom_router = _load_ref(router.custom_router)
         model_config = custom_router(messages)

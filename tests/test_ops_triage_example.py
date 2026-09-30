@@ -1,7 +1,7 @@
 """End-to-end test for the real, committed `examples/ops-triage/` configs —
 not synthetic fixtures. Simulates the two-server deployment (providers
 first, then the consumer, exactly the real ordering constraint documented
-in PROJECT.md §3) entirely in-process: `httpx.Client` is monkeypatched to
+in docs/design.md §3) entirely in-process: `httpx.Client` is monkeypatched to
 dispatch into the providers' own `TestClient` instead of a real socket, so
 `ops-triage`'s A2A tool resolution (a real HTTP GET+POST at compile time)
 exercises the genuine client code against the genuine server code, just

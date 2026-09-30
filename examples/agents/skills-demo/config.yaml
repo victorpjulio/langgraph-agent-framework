@@ -1,6 +1,6 @@
 name: skills-demo
 model:
-  provider: ollama    # entirely local, no credential needed — see PROJECT.md
+  provider: ollama    # entirely local, no credential needed — see docs/design.md
   model: qwen3.8       # for why this model, not llama3.2:1b, is used across examples
 graph: single          # built-in ReAct topology (§2)
 skills:

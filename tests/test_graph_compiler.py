@@ -524,7 +524,7 @@ def test_memory_tools_cross_thread_through_two_separate_compiled_graphs():
 
 
 def test_memory_true_injects_a_system_message_nudging_recall():
-    """Regression guard for a real, live finding (PROJECT.md §13): a real
+    """Regression guard for a real, live finding (docs/design.md §13): a real
     local model (qwen3.8), asked a question in a brand-new conversation that
     depended on a fact remembered in a *different* one, answered "I don't
     have memory of past conversations" and never even tried calling recall
@@ -1244,7 +1244,7 @@ def test_supervisor_uses_fallback_model_for_its_own_decision(monkeypatch):
 
 
 def test_flatten_for_supervisor_recasts_ai_messages_as_human():
-    """Regression guard for a real, live finding (PROJECT.md §2): even one
+    """Regression guard for a real, live finding (docs/design.md §2): even one
     prior AIMessage in history reliably breaks a real local model's
     tool-calling-based structured output — confirmed fully isolated from any
     graph. Don't let this get "simplified away" without re-reading why it's

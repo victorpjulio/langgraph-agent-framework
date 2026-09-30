@@ -1,8 +1,9 @@
 # langgraph-agent-framework — Claude Guide
 
 A no-code, config-driven framework for building and running agents. Orientation and
-how to run things are in [`README.md`](README.md); architecture, decisions, and the
-roadmap are in [`PROJECT.md`](PROJECT.md). This file is the rules for acting, so
+how to run things are in [`README.md`](README.md); status, milestones and decisions are
+in [`PROJECT.md`](PROJECT.md); the per-component design (the "§N" code comments cite) is
+in [`docs/design.md`](docs/design.md). This file is the rules for acting, so
 there's one place to change when they change — the same split this framework's own
 design reference (`claude-agent-framework`) and its parent repo use.
 
@@ -186,13 +187,16 @@ wheel]`); `examples/` is excluded. A dependency used only by example code (`http
 even though it may already be present transitively via another package, which is
 fragile to rely on. Declare it explicitly where it's actually used.
 
-## Keep `PROJECT.md` in sync with what's actually built
+## Keep the docs in sync with what's actually built
 
-Sketches in `PROJECT.md` are design targets, not documentation of finished work. When
-an implementation detail changes while building something it sketched (the
-`research-lookup` example's `fallback_model` field had to be dropped; `web_search`
-became `web_fetch`), update the doc in the same pass — it's the thing future work reads
-to know what's real.
+`PROJECT.md` is the status record (milestones, decisions, what is and isn't built) and
+`docs/design.md` holds the per-component design. Sketches in the design doc are targets, not
+documentation of finished work. When an implementation detail changes while building something
+it sketched (the `research-lookup` example's `fallback_model` field had to be dropped;
+`web_search` became `web_fetch`), update the doc in the same pass — and when a component's
+status changes, update `PROJECT.md`'s component table too. Stale status has already cost
+something once: `strategy: custom` model routing was listed as not built long after it was
+implemented.
 
 ## A tool's `list[dict]` return value only survives as `ToolMessage` content blocks if each dict has a recognized `type`
 

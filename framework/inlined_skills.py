@@ -3,7 +3,7 @@ string-concatenated into a node's system prompt at graph-build time, no tool
 call involved. Distinct from `framework/skill_registry.py`'s *lazy* tier
 (`SKILL.md` under `<skills_dir>/<name>/`, fetched on demand via `load_skill`)
 — and checked *after* it, never before: a name found in the lazy registry is
-tool-callable only, never also inlined (confirmed in PROJECT.md §10).
+tool-callable only, never also inlined (confirmed in docs/design.md §10).
 
 Two of the three locations §10 names are wired up here:
 - `<agent_dir>/skills/*.md|.py` (agent-local)

@@ -89,7 +89,7 @@ def build_vector_store(config: KnowledgeBaseConfig) -> VectorStore:
     if config.backend not in _BUILT_BACKENDS:
         raise NotImplementedError(
             f"knowledge_base backend={config.backend!r} is not wired up yet — "
-            f"only {sorted(_BUILT_BACKENDS)} is (v0.4/v0.8); PROJECT.md §13 "
+            f"only {sorted(_BUILT_BACKENDS)} is (v0.4/v0.8); docs/design.md §13 "
             "names Chroma/Milvus/FAISS as later config-selectable options"
         )
     embedding = _resolve_embedding(config)
