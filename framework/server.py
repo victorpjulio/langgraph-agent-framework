@@ -47,6 +47,7 @@ from pathlib import Path
 from typing import Literal, Protocol
 
 from fastapi import Depends, FastAPI, Header, HTTPException
+from fastapi.responses import FileResponse
 from langgraph.checkpoint.base import BaseCheckpointSaver
 from langgraph.graph.state import CompiledStateGraph
 from langgraph.store.base import BaseStore
@@ -157,6 +158,9 @@ class ChatRequest(BaseModel):
         if self.resume is not None and not self.thread_id:
             raise ValueError("resume requires thread_id (there's nothing else to resume)")
         return self
+
+
+_STATIC_DIR = Path(__file__).resolve().parent / "static"
 
 
 class ChatResponse(BaseModel):
@@ -330,6 +334,16 @@ def build_app(
             ) from None
 
     app = FastAPI(title="langgraph-agent-framework")
+
+    # §17: deliberately outside _require_auth — the static page carries no
+    # secret of its own, only the API calls its own JS makes (/agents,
+    # /agents/{name}/stream) need a token, and those already go through the
+    # same dependency every other route does. FileResponse rather than
+    # reading the file into a string here: lets Starlette handle range
+    # requests/caching headers correctly, not something worth hand-rolling.
+    @app.get("/", responses={200: {"content": {"text/html": {}}, "description": "The static chat UI page."}})
+    def index() -> FileResponse:
+        return FileResponse(_STATIC_DIR / "index.html")
 
     @app.get("/agents", dependencies=[Depends(_require_auth)])
     def list_agents() -> dict[str, list[str]]:

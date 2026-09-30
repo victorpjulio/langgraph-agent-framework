@@ -971,6 +971,38 @@ OpenAI-compatible doesn't mean every client-side convenience feature built on
 check for a way to disable that feature rather than assuming the model name needs to
 be an exact tiktoken-known string.
 
+## `sse_starlette.EventSourceResponse` separates SSE blocks with `\r\n`, not a bare `\n` — a naive `"\n\n"` search on the client silently finds nothing, ever
+
+Building §17's static chat UI, the browser-side SSE parser searched
+`buffer.indexOf("\n\n")` to find block boundaries — reasonable-looking, since every
+terminal dump of the raw stream (`curl -N` against both oMLX directly and this
+framework's own `/stream` endpoint) *visually* looked like plain blank lines between
+events. It wasn't: confirmed by reading `sse_starlette/sse.py` directly rather than
+trusting the terminal rendering, `EventSourceResponse.DEFAULT_SEPARATOR = "\r\n"`, so
+real blocks are joined by `"\r\n\r\n"` — a string that never contains the literal
+substring `"\n\n"` (its four characters are `\r`, `\n`, `\r`, `\n`; the only adjacent
+pairs are `\r\n` and `\n\r`, never `\n\n`). Most terminals render a trailing `\r`
+invisibly, so `curl`'s output looked identical either way — the bug was invisible at
+the exact point it would have been easiest to catch by eye. The failure mode this
+produced was worse than a crash: the buffer just grew silently, no block boundary
+ever matched, so zero `token`/`done` events ever fired — no console error, no server
+error (the request completed normally, 200 OK, real bytes transferred), the "Send"
+button correctly re-enabled once the connection closed (the outer read loop's `done:
+true` still fires independent of whether any inner block was ever parsed), and the
+assistant's message bubble just stayed empty forever. Confirmed by hand this was
+client-side, not server- or model-side: Chrome DevTools' own dedicated **EventStream**
+tab (a separate parser DevTools runs against the raw network traffic, independent of
+the page's own JS) showed the real `token`/`done` events arriving correctly on the
+wire, at the same time the page's own rendering showed nothing — proof the bytes were
+fine and the bug was specifically in how the page consumed them. Fixed by normalizing
+`buffer += decoder.decode(value, { stream: true }).replace(/\r\n/g, "\n")` immediately
+after each chunk, before any block-splitting logic runs. General lesson: when hand-
+parsing a wire protocol that allows multiple valid line-ending conventions (SSE's spec
+allows `\r\n`, `\r`, or `\n`), verify the *actual bytes* a specific server
+implementation sends — a terminal's own rendering of "looks like a blank line" is not
+evidence of which byte sequence produced it, and a silently-wrong separator produces
+no error at any layer, just a client that receives everything and displays nothing.
+
 
 
 

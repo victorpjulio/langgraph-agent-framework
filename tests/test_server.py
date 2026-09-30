@@ -70,6 +70,25 @@ def test_list_agents_returns_discovered_names():
     }
 
 
+def test_index_serves_the_static_chat_ui_with_no_auth_required():
+    """§17: the page itself carries no secret — confirmed here by using an
+    auth strategy that would 401 every other route (ApiKeyAuth), and
+    checking GET / succeeds anyway, not just that it succeeds under
+    NoAuth (which would pass even if _require_auth had accidentally been
+    left off every route, a weaker test than this one)."""
+    app = _app(auth=ApiKeyAuth("secret-token"))
+    client = TestClient(app)
+
+    response = client.get("/")
+
+    assert response.status_code == 200
+    assert response.headers["content-type"].startswith("text/html")
+    assert "langgraph-agent-framework" in response.text
+    # the actual API calls the page's own JS makes still require the token —
+    # this isn't a blanket auth bypass, only the static HTML is exempt.
+    assert client.get("/agents").status_code == 401
+
+
 def test_chat_returns_the_fake_models_response():
     fake_model = GenericFakeChatModel(messages=iter([AIMessage(content="hello from the agent")]))
     app = _app(models={"echo-agent": fake_model})

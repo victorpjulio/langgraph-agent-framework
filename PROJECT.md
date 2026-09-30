@@ -232,6 +232,27 @@ namespace (`network_mode: "service:memory-provider"`) so the consumer's config c
 keep pointing at a plain `127.0.0.1` URL. ⚠️ Unverified — sketched, not run: no Docker
 in the environment that wrote this, same caveat as README's earlier container section.
 
+**Named gap, not yet built: `a2a_skills:` exposes a resolved *tool*, never a whole
+agent's own compiled graph.** Surfaced by a real downstream need (`platform-agent-
+infra`'s two independent agent repos, `langgraph-agent-libby`/`langgraph-agent-opie`
+— see that repo's own `PROJECT.md`): a genuine router agent that decides, per-turn,
+whether to hand a user's question to Libby or to Opie, *without* merging their
+separate repos into one `--agents-dir` (a real, deliberate decision in both those
+repos' own Decision 1, not being reopened here). A2A today can only expose one of
+Libby's *leaf* tools (`search_media_library`, say) remotely — calling it bypasses
+Libby's own top-level supervisor entirely (`call_skill()`'s own docstring: "bypasses
+this agent's own graph entirely ... a plain passthrough"). What a router agent
+actually needs is the equivalent of `/chat`'s own `graph.ainvoke({"messages": [...]})`
+call exposed as *one* callable A2A skill per agent — "ask Libby a question, get back
+whatever her own supervisor-mediated answer is," not "call one of Libby's internal
+tools directly." No forcing function yet (no router agent has actually been built),
+so this stays a named, deliberately-deferred gap — the same posture this file already
+uses for `pipeline` topology (§2) and the other still-open items below, not a
+forgotten one. Building it for real would mean a new config field (something like
+`a2a_skills: [self]` or a dedicated `expose_as_skill: true`, still genuinely
+undecided) that wraps the agent's own compiled graph in a `BaseTool`-shaped callable,
+alongside its existing per-tool `a2a_skills:` mechanism rather than replacing it.
+
 ### 4. Model provider layer — **built: every `Provider` literal value resolves to something real**
 
 Thin adapter over LangChain's `init_chat_model` so config only ever needs `provider` +
@@ -1464,6 +1485,104 @@ override lock analogous to `input_guard.py` — moot today since `ChatRequest`/
 nothing for a caller to override in the first place; if a future request field ever
 lets a caller influence tool selection, this section is where that lock belongs.
 
+### 17. Static chat UI — **built and live-verified** (v0.9)
+
+No frontend exists anywhere in this repo today — every real interaction so far has
+been the CLI (`langgraph-agent run`) or the HTTP API directly (`curl` against
+`/agents/{name}/chat`/`stream`, used throughout `platform-agent-infra`'s live
+verification). This section plans a minimal browser UI against the server's
+existing routes — no new backend capability beyond one new unauthenticated route to
+serve the page itself.
+
+**Reference point, not a template to copy wholesale:** `claude-agent-framework`
+(a sibling, unrelated repo) has a real, working static chat UI —
+`static/index.html`, a single self-contained HTML/CSS/JS file with no build step,
+served directly by its own FastAPI app, talking to a `/ws/chat` **WebSocket** route.
+That proves the *shape* (one static file, no separate frontend deployment) but not
+the *transport*: this framework already has a working, tested SSE streaming
+endpoint (§8's `/agents/{name}/stream`), so building a second, redundant WebSocket
+route to match `claude-agent-framework` exactly would be unnecessary duplication —
+Decision 5 below.
+
+**Where the file lives, and why — confirmed by hand, not assumed:**
+`framework/static/index.html`, *inside* the `framework/` package, not a repo-root
+`static/` sibling directory (`claude-agent-framework`'s own convention). Checked
+directly rather than assumed: `pyproject.toml`'s `[tool.hatch.build.targets.wheel]`
+only lists `packages = ["framework"]` (Decision 1) — a sibling top-level `static/`
+would never make it into the built wheel at all, and the Docker image's `ENTRYPOINT`
+runs the *installed* package from site-packages, not the repo checkout, so it would
+silently 404 in exactly the deployment this framework actually ships to. Verified
+directly: built a real wheel with a test file at `framework/static/index.html` and
+confirmed via `zipfile` that hatchling's default `packages` mode bundles non-`.py`
+files inside the package directory automatically — no extra `pyproject.toml`
+config, no separate `Dockerfile` `COPY` step needed (`pip install .` already picks
+it up). `_STATIC_DIR = Path(__file__).resolve().parent / "static"` inside
+`server.py` resolves correctly whether running from an editable dev checkout or the
+real installed wheel — same robustness property `_STATIC_DIR` needs in
+`claude-agent-framework`, confirmed here rather than copied on faith.
+
+**New route: `GET /`, deliberately outside `_require_auth`.** The HTML page itself
+carries no secrets — only the API calls the page's own JS makes need
+authentication, the same split `claude-agent-framework` already uses (its page
+loads freely; its WebSocket takes a token). Returns the static file's contents as
+`text/html`.
+
+**Transport: the existing `/stream` SSE endpoint, not a new WebSocket route, and
+not the plain `/chat` endpoint either.** `/chat` would be simpler (one request, one
+response, no client-side parsing) but gives up real per-token streaming, which
+`/stream` already does correctly (§8). The real complication, resolved here rather
+than left for implementation to discover: **the browser's native `EventSource` API
+cannot send a POST body at all**, and `/stream` is a `POST` carrying a JSON
+`StreamRequest` — so the page cannot use `new EventSource(url)` the way a GET-only
+SSE endpoint would allow. The plan is a small hand-written SSE parser over
+`fetch()`'s own `response.body` `ReadableStream` (`event: <name>\ndata:
+<payload>\n\n` blocks, exactly what `sse-starlette`'s `EventSourceResponse` already
+emits) — more client code than a bare `EventSource`, but the only way to reach a
+POST endpoint with a streaming response from a browser without adding a second
+server-side transport.
+
+**`thread_id`: minted client-side, not learned from the server.** `/stream`'s SSE
+events (`token`/`step`/`done`) never carry a `thread_id` back — unlike `/chat`'s
+`ChatResponse.thread_id`, which exists specifically because a caller that didn't
+supply one has no other way to learn what `_resolve_thread_id` picked (§8's own
+`ChatResponse` docstring). Rather than adding a `thread_id` field to every SSE event
+(a real backend change, and unnecessary complexity for what a browser can already
+do), the page generates its own UUID via `crypto.randomUUID()` the moment a
+conversation starts and sends it explicitly on every `/stream` call from then on —
+the checkpointer only needs a stable opaque string, it was never required to be
+server-minted, and `_resolve_thread_id`'s fallback path exists for exactly the
+callers (`curl`, this UI otherwise) that don't supply one.
+
+**Deliberately out of scope for the first version — approval-gate resume
+(§6).** `/chat`'s `ChatRequest.resume` field has no `/stream` equivalent, and
+whether a paused-graph interrupt even surfaces through `.astream()`'s token/step
+chunk stream the way it does through `.ainvoke()`'s final result dict is genuinely
+unverified — confirming that would mean either a real change to `/stream` or a
+second, `/chat`-based code path in the page just for this one case. Rather than
+build a partial or silently-broken resume flow, v1 explicitly does not support it:
+an agent that hits `requires_approval` (§6) mid-stream will simply stop producing
+tokens with no interrupt UI. This is a named, deliberate gap — not a bug to
+discover later — revisit only if a real deployment needs an approval-gated tool
+reachable from this page specifically.
+
+**Auth: one token input, sent as a plain `Authorization: Bearer` header** — no new
+server code, since every `AuthStrategy` (§8: `NoAuth`/`ApiKeyAuth`/`OidcAuth`)
+already just checks that header. Left blank, requests carry no header at all
+(correct for the `NoAuth` default). Stored in `localStorage` so a real deployment's
+user doesn't have to re-paste a long-lived token on every page reload — the page
+carries no secret of its own, only whatever the user chooses to type into it.
+
+**Multi-agent aware**: fetches `/agents` on load and offers every agent `build_app`
+compiled as a dropdown — this framework already serves multiple agents from one
+process (§8), so a single-agent-only page would be a real regression from what the
+API already supports.
+
+**Explicitly not built in v1**: markdown rendering of assistant responses (plain
+text is enough to prove the transport works), a "steps" (`mode=steps`) view toggle
+(tokens-only for v1; `/stream`'s `mode` field already supports this if it's ever
+wanted), and any persistence of conversation history across a page reload beyond
+the auth token itself.
+
 ## Engineering conventions
 
 - **Pin exact versions for `langgraph` and `langchain-core`** (`==`, not `>=`) rather
@@ -1483,6 +1602,8 @@ lets a caller influence tool selection, this section is where that lock belongs.
 | v0.6 ✅ | ~~Auth plugin interface~~ ✅ (§8 — `OidcAuth`, real JWT/JWKS verification via `PyJWT`, live-verified with real cryptography per §8's own notes), ~~LangSmith/OTel observability~~ ✅ (§9 — real OTel spans as the fallback when LangSmith tracing isn't configured, live-verified via a real console exporter against a real local model and a real MCP tool), docs + example agents; ~~resource authorization~~ ✅ (§15 — identity-in-config + pluggable `Authorizer` + `authorize` node, live-verified against a real local model and a real `Authorizer` through the actual CLI; A2A-identity-propagation remains a named, deliberately open sub-piece) |
 | v0.7 ✅ | **Theme: production persistence + closing this cycle's own named follow-ups.** ~~Postgres-backed checkpointer~~ ✅ (§5) and ~~`Store`~~ ✅ (§13): SQLite/`InMemoryStore` persist across CLI invocations on one machine, not across multiple running `serve` instances sharing state, which is exactly what a real multi-process deployment needs — both sections named this gap explicitly when they shipped; closed via `--checkpoint-db`/`--store-db` accepting a `postgresql://` URI, backend inferred from the string's own scheme. ~~Identity into `server.py`'s HTTP surface~~ ✅ (§8/§15): `ChatRequest`/`StreamRequest` gained `identity`/`workspace` fields — the smaller follow-up §15 itself named the moment the CLI-only `--identity`/`--workspace` path shipped, now closed the same way A2A propagation closed the other named identity gap. ~~`ReliabilityTracker` migrated onto `Store`~~ ✅ (§14): in-memory-only before this, explicitly flagged as "a natural fit for `Store` once it exists" — it now does; also found and fixed a bigger gap along the way — `cli.py`/`server.py` never actually constructed one at all before v0.7, so the feature had never run outside a test. ~~The `ops-triage` guidebook fallback gap~~ ✅ (§10/Decision 4): its below-threshold retriever was a local `KnowledgeBaseConfig`, not the remote `knowledge_base` A2A skill the original sketch called for and its own comment claimed — closed via `GuidebookConfig`'s new `remote_retriever:` field, and the real, committed `ops-triage` config now uses it. Deliberately excludes several other named-open items with no forcing function yet: `pipeline` topology (§2), `run -i`/standalone `serve <agent> --port N` (§3/§7), the corpus plugins tier (§10), `strategy: custom` model routing (§14), §15's "filter a result set by access" pattern, and §12 secrets (still gated on real multi-tenant hosting, which persistence alone doesn't constitute) — each stays a named, deliberately-deferred gap, not a forgotten one. |
 | v0.8 ✅ | **Theme: a real `pgvector` backend + standalone single-agent `serve`.** ~~`pgvector` for `knowledge_base.py`~~ ✅ (§13): `build_vector_store()` had raised `NotImplementedError` for it since v0.4 ("same forward-declare-then-raise pattern as `type: a2a` ... until a later milestone actually wires one up") — closed via `langchain_postgres.PGVector`, reusing v0.7's own Postgres/`psycopg` plumbing, plus a new `connection_string` field (normalized to the exact same `postgresql://` convention `--checkpoint-db`/`--store-db` already use, not a second SQLAlchemy-specific one). Found and fixed two real, hand-caught findings along the way (documented in §13/`CLAUDE.md`): `PGVector` self-manages its own setup at construction, the *opposite* of `PostgresSaver`/`PostgresStore`'s explicit-`.setup()` requirement; and a real driver mismatch (SQLAlchemy's bare `postgresql://` wants `psycopg2`, not a dependency here). The `ops-triage` sketch-vs-build gap stays deliberately open — the shipped `rag-agent` example keeps `in_memory` (a real, reachable Postgres+pgvector instance doesn't exist in this sandbox, and switching would break the example's zero-infra-runnable property), with a real, commented `pgvector:` block alongside it instead. Standalone `serve <agent> --port N` (§3/§7/§8): named as open since v0.5, and not just idle — A2A's own URL convention (`binding.url` = a specific remote agent's base path under a multi-agent `--agents-dir` process) is *predicated* on standalone serving not existing yet ("multi-agent hosting is all `serve` builds today ... so this is the URL shape that's actually reachable" — §3). ~~Building it is also a real design question to resolve during implementation, not before: does a standalone-served agent keep the same `/agents/<name>/...` URL shape for wire compatibility with existing A2A configs, or drop the `<name>` segment now that there's only ever one agent to address?~~ ✅ Resolved: kept the same shape — confirmed no new routes or server code path were needed at all, only `build_app(only=<name>)` restricting which agent(s) get compiled/mounted (server.py's own docstring had already predicted this outcome since v0.5). `serve`'s new optional positional `agent` argument threads straight through; an unknown name raises `FileNotFoundError` at startup (caught, clean `SystemExit(1)`), not a silent zero-agent server. Live-verified against a real example agent (`local-echo`) and a real local Ollama model (`llama3.2:1b`) through a real compiled graph: standalone-served at `/agents/local-echo/chat`, a sibling agent (`research-lookup`) correctly not compiled/served (404), same URL shape a multi-agent-hosted A2A config would already expect. Deliberately excludes, still with no forcing function: `pipeline` topology (§2), `run -i` interactive mode (§7), the corpus plugins tier (§10), `strategy: custom` model routing (§14), §15's "filter a result set by access" pattern, §12 secrets, and `chroma`/`faiss`/`milvus` (only `pgvector` had a named sketch-vs-build discrepancy motivating it; the other three stay forward-declared). Found and fixed one more real bug while scoping a sibling consumer's own two-level nested-supervisor design (§2): `_compile_supervisor_graph`'s recursive `load_and_compile_agent` call never threaded `checkpointer`/`reliability_tracker` down to nested workers — harmless for a plain worker, but a real compile-time failure (`resolve_agent_tools` raises "needs a checkpointer to resume from") for any worker using `requires_approval` (§6) anywhere inside a supervisor's worker tree, one level deep or two. Confirmed by hand with a real `InMemorySaver`, a real two-level nested supervisor, and a real interrupt()/resume round trip before and after the fix — closed by threading both params through, live-verified again after. |
+| v0.9 ✅ | **Theme: a minimal static chat UI (§17).** Built: `framework/static/index.html` (single file, no build step) + one new unauthenticated `GET /` route in `server.py`. Reuses the existing SSE `/stream` endpoint rather than adding a WebSocket route (Decision 5). Live-verified in a real browser against a real oMLX-backed model (`local-echo`, `examples/agents/local-echo`) — real per-token streaming, multi-turn conversation via a client-minted `thread_id`, agent-list dropdown, all working. Found and fixed one real bug along the way, live: the browser-side SSE parser searched for `"\n\n"` as the block separator, but `sse_starlette.EventSourceResponse`'s actual `DEFAULT_SEPARATOR` is `"\r\n"` (confirmed by reading `sse_starlette/sse.py` directly) — `"\r\n\r\n"` never contains the literal substring `"\n\n"`, so the parser silently never found a single block boundary; nothing crashed, no console error, the request just completed with the button re-enabling and zero visible tokens, since everything was buffered until the connection closed and the loop exited having parsed nothing. Chrome DevTools' own dedicated EventStream inspector (which parses the wire format itself, independent of page JS) showing the real events arriving correctly, while the page showed nothing, was the key diagnostic that isolated this to client-side parsing rather than the server or the model. Fixed by normalizing `\r\n` → `\n` immediately after decoding each chunk. Deliberately excludes approval-gate resume (no `/stream` equivalent to `/chat`'s `resume` field exists yet, and whether an interrupt even surfaces through the token/step chunk stream is unverified) — named as a real, deliberate gap, not silently missing. |
+| v0.10 | **Theme: expose a whole agent's own compiled graph as one A2A skill, not just its individual tools (§3).** Planned, not yet built — surfaced by a real need: a router agent that decides per-turn whether to hand a question to `langgraph-agent-libby` or `langgraph-agent-opie` (separate repos, separate `serve` processes, deliberately not merged into one `--agents-dir`), the same way today's supervisor topology (§2) picks a worker, but across a process boundary A2A's *tool*-level exposure can't cross. No forcing function yet — no router agent has actually been built to need this. |
 
 ## Decisions
 
@@ -1513,6 +1634,12 @@ lets a caller influence tool selection, this section is where that lock belongs.
    `rag-agent`) reached via the `type: a2a` binding (§3/§8) instead of local tools —
    both to exercise the A2A client/server pair end-to-end, and because a fleet of
    domain agents sharing one memory/RAG service is a real reason to go remote (§13).
+5. **The static chat UI (§17) reuses the existing SSE `/stream` endpoint; it does
+   not add a WebSocket route to match `claude-agent-framework`'s own chat UI.**
+   That sibling repo's `/ws/chat` is real and works, but this framework already has
+   a working, tested streaming transport (§8) — adding a second one to imitate a
+   different repo's implementation choice would be duplication with no capability
+   gain, just a different wire format for the same real-time-token requirement.
 
 ### Repo layout (reflects decision 1)
 
