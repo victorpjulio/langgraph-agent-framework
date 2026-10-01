@@ -110,6 +110,16 @@ first fix alone wasn't sufficient.** Confirmed by hand against `qwen3.8`:
    and a geography question to `research` correctly, both producing correct final
    answers, with no `ANTHROPIC_API_KEY` anywhere, across 8 consecutive live runs
    with zero failures.
+3. **FINISH's `task` field is both the instruction slot and the final-answer slot, and a small model fills it
+   with an instruction.** Found later, against `Qwen3.5-9B-MLX-4bit`, by tracing every step of real runs
+   (`stream_mode="updates"`, `subgraphs=True`) rather than only reading the final answer. On FINISH the
+   supervisor's `task` becomes the answer verbatim, so the model's habit of writing a worker instruction there
+   ("List all files currently accessible...") or echoing the question returned that instead of a worker's correct
+   answer already in the history; in some runs it finished at step one without asking any worker. A rule in the
+   prompt for what FINISH's `task` must be, plus a rule not to finish before a worker has answered, took runs with
+   either defect from 11 of 44 to 0 of 44. Strictly correct answers went from 23 of 44 to 36 of 44. The structural
+   alternative (a separate plain-text final-answer step so the answer does not travel in `task`) is not built; see
+   `PROJECT.md`'s open questions.
 
 This is the same class of finding as `llama3.2:1b`'s tool-calling unreliability
 (§14) — reliability isn't one global property of a model, it's task-shape- *and*

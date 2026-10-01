@@ -1264,3 +1264,45 @@ def test_flatten_for_supervisor_recasts_ai_messages_as_human():
     assert isinstance(flattened[2], HumanMessage)
     assert flattened[2].content == "Progress so far: 15% of 40 is 6."
 
+
+
+def test_supervisor_prompt_names_the_workers_exactly_and_states_the_finish_rules(monkeypatch):
+    """Regression guard for findings from tracing real runs of a local model, none of which a fake model can
+    reproduce but all of which live only in this prompt. (1) It abbreviated a worker name ('dns' for
+    'dnswatch'), so every valid value is quoted and abbreviating is forbidden. (2) On FINISH it wrote an
+    instruction or an echo of the question into `task` (the field that becomes the final answer), discarding a
+    correct worker answer, or finished at step one without asking any worker; runs with either defect went from
+    11 of 44 to 0 of 44 once the prompt said what FINISH's `task` must be. This checks the real prompt text the
+    supervisor sends, since the failure is the model's reading of it."""
+    seen: list = []
+
+    class RecordingSupervisor(FakeStructuredOutputChatModel):
+        def invoke(self, input, *args, **kwargs):
+            seen.append(input)
+            return super().invoke(input, *args, **kwargs)
+
+    supervisor_fake = RecordingSupervisor(
+        messages=iter([AIMessage(content='{"next": "FINISH", "task": "done"}')])
+    )
+    never_called = GenericFakeChatModel(messages=iter([]))
+
+    def fake_resolve_model(model_config):
+        return {
+            "supervisor-fake": supervisor_fake,
+            "worker-research-fake": never_called,
+            "worker-billing-fake": never_called,
+        }[model_config.model]
+
+    monkeypatch.setattr("framework.model_provider.resolve_model", fake_resolve_model)
+    monkeypatch.setattr("framework.graph_compiler.resolve_model", fake_resolve_model)
+
+    graph = compile_agent_graph(load_agent_config(SUPERVISOR_FIXTURE), ToolRegistry())
+    graph.invoke({"messages": [HumanMessage("hello")], "scratch": {}})
+
+    prompt = seen[0][0].content
+    assert '"research"' in prompt and '"billing"' in prompt and '"FINISH"' in prompt
+    assert "do not abbreviate" in prompt
+    assert "reply the user will read" in prompt
+    assert "never be an instruction" in prompt
+    assert "never a repeat of the question" in prompt
+    assert "Do not choose FINISH before a worker has answered" in prompt

@@ -1035,8 +1035,28 @@ serialization step from a LangChain message object to that specific API's real w
 format — check both ends by hand, especially for a `ToolMessage` specifically, not
 just whichever message role happened to be convenient to test first.
 
+## A supervisor's FINISH step that writes the answer into the instruction field returns instructions — found only by tracing steps, and the exact prompt wording mattered
 
+`SupervisorDecision.task` is the instruction for a worker when routing, and the final answer when `next` is FINISH,
+and `supervisor_node` returns it verbatim as the last message. Against a local 9B model, repeated runs of "What
+files do you have access to right now?" gave final answers like "List all files currently accessible to the user,
+including their names, paths, and sizes", "Provide the final answer listing the accessible files", and "Explain that
+the content of 'notes.txt' cannot be read..." — instructions, the kind the supervisor writes *to a worker*. In one run
+the worker had already returned a correct listing; the FINISH step overwrote it. In others the supervisor finished at
+step one without asking any worker, and invented an answer ("a variety of files including documents, spreadsheets,
+presentations, and code repositories") or gave a false one ("I currently do not have access to any files"). The
+first measurement only counted exact echoes of the question and saw almost nothing; the failure was a family, and it
+only showed up by reading every step of the run (`graph.stream(..., stream_mode="updates", subgraphs=True)`, noting
+for each supervisor step the `next` and `task`). Across 44 runs of three prompts, 11 had a finish defect (an
+instruction as the answer, or finishing with no worker consulted) and 23 were strictly correct.
 
-
-
-
+Fixed by stating in the supervisor's prompt what FINISH's `task` must be (the reply the user will read, in the
+supervisor's own voice, never an instruction or a repeat of the question) and that it must not finish before a worker
+has answered unless none is needed. Verified against the real code: 0 of 44 defect runs, 36 of 44 strictly correct
+(p = 0.0005 and 0.006 against the baseline). Two cautions worth keeping. First, a fix tested as a scratch patch is not
+the same as the integrated edit: rewording the same rules more cleanly, instead of using the text that was measured,
+gave 3 of 44 defects and 29 of 44 correct, so the prompt must be byte-for-byte what was validated, and the regression
+test pins its key phrases. Second, this is a prompt mitigation: the answer still travels in `task`, so a model that
+ignores the rule reproduces the problem; a dedicated final-answer step would fix it structurally. In the same runs a
+worker's bad tool argument (an invented path, `/`) raised and, because `ToolNode` re-raises by default, ended the whole
+conversation — a separate defect, recorded in `PROJECT.md`.

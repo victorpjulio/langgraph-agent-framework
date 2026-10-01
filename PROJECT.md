@@ -54,7 +54,7 @@ graphs are not Python objects — the job is compiling a declarative config into
 | v0.6 | `OidcAuth`, OTel observability fallback, resource authorization with A2A identity propagation | ✅ |
 | v0.7 | Postgres checkpointer and `Store`, identity on the HTTP surface, `ReliabilityTracker` on `Store`, guidebook `remote_retriever:` | ✅ |
 | v0.8 | `pgvector` backend, standalone `serve <agent>`, fix for checkpointer/tracker threading into nested supervisors | ✅ |
-| Hardening | Driven by real container deployment: `${VAR}` interpolation in configs; `OidcAuth` imports `jwt` lazily (a module-level import crashed with `SIGILL` in a virtualized ARM64 container); Dockerfile on an internal base image, digest-pinned, installing from an offline wheelhouse; `docker-entrypoint.sh` to repair in-container DNS; supervisor prompt hardened against abbreviated worker names | ✅ |
+| Hardening | Driven by real container deployment: `${VAR}` interpolation in configs; `OidcAuth` imports `jwt` lazily (a module-level import crashed with `SIGILL` in a virtualized ARM64 container); Dockerfile on an internal base image, digest-pinned, installing from an offline wheelhouse; `docker-entrypoint.sh` to repair in-container DNS; supervisor prompt hardened against abbreviated worker names and, later, against writing an instruction or an echo as the final answer | ✅ |
 | v0.9 | Static chat UI, live-verified in Chrome: real per-token streaming, multi-turn, agent dropdown. Safari showed the pre-fix failure and has not been re-tested | ✅ |
 | v0.10 | `graph_skill`: expose a whole agent's compiled graph as one A2A skill (design in `docs/design.md` §3) | planned |
 
@@ -115,6 +115,9 @@ Each has no forcing function yet; none is a forgotten gap.
   until the framework and agent images are rebuilt.
 - `docs/design.md` narrates the design as it evolved and lags the code in places (§14 describes `strategy: custom` as a
   future escape hatch, though it is implemented). Where it disagrees with the code or this file, those win.
+- **The supervisor's answer still travels in `task`.** The FINISH rules in its prompt took defect runs from 11/44 to
+  0/44 on a local 9B model, but that is a prompt, not a structural guarantee: a model that ignores it reproduces the
+  problem, and rewording the same rules (instead of using the validated text) gave 3/44 defects.
 
 ## Decisions
 
@@ -149,3 +152,6 @@ Each has no forcing function yet; none is a forgotten gap.
 - **Whether to re-resolve dependencies against public PyPI,** so the images can be built off the internal network.
 - Resolved: whether the config schema could be shared with `claude-agent-framework` — `extends` inheritance carried over;
   the `model:` field and anything graph-shaped were redesigned.
+- **Should the supervisor's final answer stop travelling in `task`?** A separate plain-text final-answer step would
+  remove the overloaded field, at the cost of one extra model call per turn and changes to every test that scripts
+  supervisor decisions. Revisit if the prompt fix proves fragile on other models.

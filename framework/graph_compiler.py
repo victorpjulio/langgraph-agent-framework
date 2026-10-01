@@ -481,6 +481,15 @@ def _compile_supervisor_graph(
     # below and the explicit "no abbreviating" line are the fix for that
     # specific failure; they cost nothing for a model that was already
     # compliant, so this isn't a regression risk for qwen3.8.
+    #
+    # A third failure, found by tracing real runs of a local model (Qwen3.5-9B): on FINISH
+    # the answer is written into `task`, the same field used to instruct workers, and the
+    # model often put an instruction there ("List all files currently accessible...") or
+    # echoed the question, discarding a correct worker answer already in the history; in
+    # some runs it finished at step one without asking any worker. The FINISH rules in
+    # the prompt below mostly fixed both (CLAUDE.md). The exact wording matters: this text,
+    # appended to the original sentence, had 0 defect runs in 44; a reworded version of the
+    # same rules had 3 in 44. A prompt fix, not a structural one: the answer still travels in `task`.
     quoted_names = ", ".join(f'"{name}"' for name in [*worker_names, "FINISH"])
     system_prompt = SystemMessage(
         content=(
@@ -492,7 +501,12 @@ def _compile_supervisor_graph(
             "shorten, or paraphrase a worker's name, and nothing else, not a "
             "sentence, not an answer. `task` is the specific instruction for that "
             "worker, or, only when next is FINISH, the final answer to give the "
-            "user."
+            "user. "
+            'When you set next="FINISH", `task` is the reply the user will read: '
+            "write it as your own direct answer to the user, based on what the "
+            "workers reported above. It must never be an instruction and never a "
+            "repeat of the question. Do not choose FINISH before a worker has "
+            "answered, unless the question needs no worker at all."
         )
     )
 
