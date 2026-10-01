@@ -26,7 +26,7 @@ graphs are not Python objects — the job is compiling a declarative config into
 |---|---|---|---|
 | 1 | Config schema and loader (`extends`, `${VAR}` / `${VAR:-default}` interpolation) | built | `config_schema.py` |
 | 2 | Graph compiler | `single` and `supervisor` built, nested to any depth. **`pipeline` and custom graph-builder refs not built** (raise `NotImplementedError`) | `graph_compiler.py` |
-| 3 | Tool registry: native, MCP (stdio, streamable-http, SSE), `type: a2a` client, `a2a_skills` server side | built. `graph_skill` not built (v0.10) | `tool_registry.py` |
+| 3 | Tool registry: native, MCP (stdio, streamable-http, SSE), `type: a2a` client, `a2a_skills` server side; `ToolInputError` for recoverable argument errors | built. `graph_skill` not built (v0.10) | `tool_registry.py` |
 | 4 | Model providers: anthropic, openai, ollama, google_genai, google_vertexai, bedrock, bedrock_converse, plus fallback | built | `model_provider.py` |
 | 5 | Persistence: SQLite and Postgres checkpointers | built | `cli.py` |
 | 6 | Human-in-the-loop approval gates (`requires_approval`) | built over `/chat` and the CLI; **not over `/stream` or the chat UI** | `approval.py` |
@@ -54,7 +54,7 @@ graphs are not Python objects — the job is compiling a declarative config into
 | v0.6 | `OidcAuth`, OTel observability fallback, resource authorization with A2A identity propagation | ✅ |
 | v0.7 | Postgres checkpointer and `Store`, identity on the HTTP surface, `ReliabilityTracker` on `Store`, guidebook `remote_retriever:` | ✅ |
 | v0.8 | `pgvector` backend, standalone `serve <agent>`, fix for checkpointer/tracker threading into nested supervisors | ✅ |
-| Hardening | Driven by real container deployment: `${VAR}` interpolation in configs; `OidcAuth` imports `jwt` lazily (a module-level import crashed with `SIGILL` in a virtualized ARM64 container); Dockerfile on an internal base image, digest-pinned, installing from an offline wheelhouse; `docker-entrypoint.sh` to repair in-container DNS; supervisor prompt hardened against abbreviated worker names and, later, against writing an instruction or an echo as the final answer | ✅ |
+| Hardening | Driven by real container deployment: `${VAR}` interpolation in configs; `OidcAuth` imports `jwt` lazily (a module-level import crashed with `SIGILL` in a virtualized ARM64 container); Dockerfile on an internal base image, digest-pinned, installing from an offline wheelhouse; `docker-entrypoint.sh` to repair in-container DNS; supervisor prompt hardened against abbreviated worker names and, later, against writing an instruction or an echo as the final answer; `ToolInputError` so a model's bad tool argument is recoverable instead of fatal | ✅ |
 | v0.9 | Static chat UI, live-verified in Chrome: real per-token streaming, multi-turn, agent dropdown. Safari showed the pre-fix failure and has not been re-tested | ✅ |
 | v0.10 | `graph_skill`: expose a whole agent's compiled graph as one A2A skill (design in `docs/design.md` §3) | planned |
 
@@ -141,6 +141,8 @@ Each has no forcing function yet; none is a forgotten gap.
 - Pin exact versions for `langgraph` and `langchain-core`, to make API-shape breakage a deliberate bump rather than silent.
 - Never write a version you have not seen `uv` resolve in this environment: add unpinned, `uv sync`, read back, then pin.
 - A feature with no execution path raises `NotImplementedError` naming its milestone; it never silently no-ops.
+- A tool raises `ToolInputError` only for arguments the model can fix next turn, with a message saying what would be valid.
+  Every other exception ends the run, so a real bug is never reported to the model as its own mistake.
 
 ## Open questions
 

@@ -1306,3 +1306,55 @@ def test_supervisor_prompt_names_the_workers_exactly_and_states_the_finish_rules
     assert "never be an instruction" in prompt
     assert "never a repeat of the question" in prompt
     assert "Do not choose FINISH before a worker has answered" in prompt
+
+
+def _lookup_tool(raised: Exception):
+    @tool
+    def lookup(path: str) -> str:
+        """Looks up a path."""
+        raise raised
+
+    return lookup
+
+
+def test_a_tool_input_error_becomes_the_tool_result_and_the_model_gets_another_turn():
+    """A model that passes a bad argument should be told what was wrong and allowed to try again, not have the
+    whole run end. The message is the tool's result, verbatim, so the model can act on it."""
+    from framework.tool_errors import ToolInputError
+
+    registry = ToolRegistry()
+    registry.register(_lookup_tool(ToolInputError("'Artists' is not a folder. Valid entries: Documents, Photos.")))
+    call = AIMessage(content="", tool_calls=[{"name": "lookup", "args": {"path": "Artists"}, "id": "1"}])
+    seen_by_model: list = []
+
+    class Recording(FakeToolCallingChatModel):
+        def _generate(self, messages, *args, **kwargs):
+            seen_by_model.append(list(messages))
+            return super()._generate(messages, *args, **kwargs)
+
+    model = Recording(messages=iter([call, AIMessage(content="There is no Artists folder; try Documents.")]))
+    graph = compile_agent_graph(_config(tools=["lookup"]), registry, model=model)
+
+    result = graph.invoke({"messages": [HumanMessage("show Artists")], "scratch": {}})
+
+    tool_messages = [m for m in result["messages"] if isinstance(m, ToolMessage)]
+    assert len(tool_messages) == 1
+    assert tool_messages[0].content == "'Artists' is not a folder. Valid entries: Documents, Photos."
+    assert tool_messages[0].status == "error"
+    assert result["messages"][-1].content == "There is no Artists folder; try Documents."
+    # the second model call really did see the error text, which is what lets it correct itself
+    assert any(isinstance(m, ToolMessage) and "Valid entries" in m.content for m in seen_by_model[1])
+
+
+def test_any_other_tool_exception_still_ends_the_run():
+    """Only ToolInputError is recoverable. A plain ValueError (or any bug in a tool) must stay loud, or real
+    defects would be reported to the model as if its arguments had been wrong."""
+    registry = ToolRegistry()
+    registry.register(_lookup_tool(ValueError("kaboom")))
+    call = AIMessage(content="", tool_calls=[{"name": "lookup", "args": {"path": "x"}, "id": "1"}])
+    graph = compile_agent_graph(
+        _config(tools=["lookup"]), registry, model=FakeToolCallingChatModel(messages=iter([call]))
+    )
+
+    with pytest.raises(ValueError, match="kaboom"):
+        graph.invoke({"messages": [HumanMessage("go")], "scratch": {}})

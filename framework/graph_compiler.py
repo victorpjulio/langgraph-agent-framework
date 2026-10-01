@@ -38,6 +38,7 @@ from framework.inlined_skills import build_inlined_skill_message
 from framework.knowledge_base import build_knowledge_base_tools
 from framework.memory import build_memory_tools
 from framework.model_provider import resolve_agent_model, resolve_model, wrap_with_tracked_fallback
+from framework.tool_errors import tool_input_error_message
 from framework.model_router import resolve_router_model
 from framework.reliability import ReliabilityTracker
 from framework.skill_registry import SkillRegistry, build_load_skill_tool, build_skill_listing
@@ -348,12 +349,12 @@ def _compile_single_graph(
     # already returns for "no tool calls", so this path_map is exhaustive).
     if tool_authorizations:
         builder.add_node("authorize", build_authorize_node(authorizer, tool_authorizations))
-        builder.add_node("tools", ToolNode(tools))
+        builder.add_node("tools", ToolNode(tools, handle_tool_errors=tool_input_error_message))
         builder.add_conditional_edges("agent", tools_condition, {"tools": "authorize", "__end__": END})
         builder.add_edge("authorize", "tools")
         builder.add_edge("tools", "agent")
     elif tools:
-        builder.add_node("tools", ToolNode(tools))
+        builder.add_node("tools", ToolNode(tools, handle_tool_errors=tool_input_error_message))
         builder.add_conditional_edges("agent", tools_condition)
         builder.add_edge("tools", "agent")
     else:

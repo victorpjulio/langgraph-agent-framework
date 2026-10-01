@@ -1060,3 +1060,20 @@ test pins its key phrases. Second, this is a prompt mitigation: the answer still
 ignores the rule reproduces the problem; a dedicated final-answer step would fix it structurally. In the same runs a
 worker's bad tool argument (an invented path, `/`) raised and, because `ToolNode` re-raises by default, ended the whole
 conversation — a separate defect, recorded in `PROJECT.md`.
+
+## A model's bad tool argument should be a tool result, not a crash — but only for an exception type you name
+
+`ToolNode` re-raises a tool's exception by default (an earlier entry in this file confirms it), so when a worker passed
+a path it had invented (`'Artists'`, `/`, a file that was only in a stale index) the tool raised `ValueError` and the
+whole conversation died; in `serve` that is an HTTP 500. It was sporadic enough to miss: 1 crash in the first handful of
+runs, 0 in many, 4 in 44 in one batch, and it got more likely once a better supervisor prompt made the model consult
+workers (and so call tools) more often. Catching every exception (`handle_tool_errors=True`) would fix the crash and be
+wrong, because a real bug in a tool would then be shown to the model as if its arguments had been bad, and it would
+retry in a loop. Instead `framework/tool_errors.py` adds `ToolInputError` (a `ValueError` subclass, so existing
+`except ValueError` still works), and both `ToolNode`s are built with `handle_tool_errors=tool_input_error_message`.
+LangGraph reads the exception type from that handler's first-parameter annotation and catches only that type, which is
+what makes this safe; plain exceptions still propagate (a test pins both). On a prompt that invites a bad path ("Show me
+what's inside the Artists folder."), 6 of 6 runs crashed before and 0 of 6 after, and every answer said the folder did
+not exist and named the real ones. The message is the whole mechanism, so make it say what is valid: Libby's tools
+list the entries of the nearest folder that does exist, cap the list, skip hidden files, and only ever list inside the
+media root, so a traversal attempt like `../sibling` reveals nothing above it.

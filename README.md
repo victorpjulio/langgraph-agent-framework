@@ -228,6 +228,24 @@ every tool that server exposes.
 uv run python -m framework --agents-dir examples/agents run mcp-demo "reverse: hello"
 ```
 
+**Telling the model it passed a bad argument.** A tool that raises ends the whole run, which is right for a bug but
+wrong when the model simply guessed a path that does not exist. Raise `framework.tool_errors.ToolInputError` for
+that case: the message becomes the tool's result and the model gets another turn to correct itself. Any other
+exception still propagates. Make the message actionable (what was wrong, and what would be valid):
+
+```python
+from langchain_core.tools import tool
+from framework.tool_errors import ToolInputError
+
+NOTES = {"todo": "buy milk"}
+
+@tool
+def read_notes(name: str) -> str:
+    if name not in NOTES:
+        raise ToolInputError(f"{name!r} does not exist. Available notes: {', '.join(sorted(NOTES))}.")
+    return NOTES[name]
+```
+
 `type: a2a` calls one named skill on another `serve`d agent — its own section below,
 since it needs both sides (server-exposed skills + the client binding) to make sense.
 

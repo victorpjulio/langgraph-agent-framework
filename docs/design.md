@@ -250,6 +250,14 @@ namespace (`network_mode: "service:memory-provider"`) so the consumer's config c
 keep pointing at a plain `127.0.0.1` URL. ⚠️ Unverified — sketched, not run: no Docker
 in the environment that wrote this, same caveat as README's earlier container section.
 
+**Recoverable tool errors (`framework/tool_errors.py`).** `ToolNode` re-raises a tool's exception by default (confirmed
+earlier, see `CLAUDE.md`), so a model that passed a bad argument, such as an invented path, ended the whole conversation:
+an HTTP 500 from `serve`. Catching every exception would be wrong, since it would present real bugs to the model as its
+own mistakes. So recoverability is opt-in by exception type: a tool raises `ToolInputError` (a `ValueError` subclass) for
+arguments the model can fix, and both `ToolNode`s in `graph_compiler.py` are built with a handler annotated for exactly
+that type, which turns the message into the tool's result (status `error`). On an adversarial prompt that invited a bad
+path, 6 of 6 runs crashed before and 0 of 6 after, and every answer correctly said the folder did not exist.
+
 **Named gap, not yet built: a `graph_skill` — `a2a_skills:` exposes a resolved
 *tool*, never a whole agent's own compiled graph.** Surfaced by a real downstream
 need (`platform-agent-infra`'s two independent agent repos, `langgraph-agent-libby`/
