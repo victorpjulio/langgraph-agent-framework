@@ -241,6 +241,7 @@ NOTES = {"todo": "buy milk"}
 
 @tool
 def read_notes(name: str) -> str:
+    """Returns the note with this name."""
     if name not in NOTES:
         raise ToolInputError(f"{name!r} does not exist. Available notes: {', '.join(sorted(NOTES))}.")
     return NOTES[name]
