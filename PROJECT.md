@@ -111,8 +111,6 @@ Each has no forcing function yet; none is a forgotten gap.
   skipping. Understood, not fixed.
 - **`strategy: custom` routing has no test** beyond validating that `custom_router` is required. The code path exists
   (`model_router.py`) but has never been exercised.
-- **The chat UI is absent from containers built before v0.9.** The two running agent containers return 404 at `/`
-  until the framework and agent images are rebuilt.
 - `docs/design.md` narrates the design as it evolved and lags the code in places (§14 describes `strategy: custom` as a
   future escape hatch, though it is implemented). Where it disagrees with the code or this file, those win.
 - **The supervisor's answer still travels in `task`.** The FINISH rules in its prompt took defect runs from 11/44 to
