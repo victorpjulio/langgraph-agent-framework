@@ -357,8 +357,8 @@ uv run python -m framework --agents-dir examples/agents serve --port 8000
 # open http://localhost:8000/ in a browser
 ```
 
-Picks any served agent from a dropdown (`GET /agents`), streams responses token-by-
-token over `/stream` (below), and keeps one conversation per agent via a client-
+Picks any served agent from a dropdown (`GET /agents`), streams the run over `/stream`
+in `events` mode (below), and keeps one conversation per agent via a client-
 generated `thread_id` — no server-side session state beyond the checkpointer each
 agent already has. `GET /` itself needs no auth (the page carries no secret); if
 `serve` was started with `--auth api-key`/`--auth oidc`, paste the bearer token into
@@ -369,8 +369,16 @@ page makes will 401 the same as any other unauthenticated client.
 flowchart LR
     Browser["browser: GET /"] --> Page["static/index.html"]
     Page -->|"GET /agents"| List["agent dropdown"]
-    Page -->|"POST /agents/{name}/stream<br/>(fetch + hand-parsed SSE)"| Stream["token-by-token reply"]
+    Page -->|"POST /agents/{name}/stream<br/>(fetch + hand-parsed SSE)"| Stream["route, tool calls, answer"]
+    Page -->|"GET /agents every 8s"| Conn["connection indicator"]
 ```
+
+The page shows what the agent is doing, not raw model output: a **Tool activity** panel on the right lists every tool
+call with its arguments, result, status and duration (click a pill in the chat to open its card), the supervisor's
+hand-offs appear as `→ worker` notes, a worker's closing text is a collapsed "reported" line, and the answer is one
+clean message. The header shows **Connected** (the server answered `GET /agents` within the last 8 seconds, which says
+nothing about the model), **Working**, or **Disconnected**. The answer arrives whole, not word by word: a supervisor's
+answer only exists inside its final structured decision, so there are no tokens to stream.
 
 ⚠️ **Not the browser's native `EventSource`** — `/stream` is a `POST` carrying a JSON
 body, and `EventSource` can only issue `GET`. The page reads `/stream`'s response via
@@ -764,10 +772,15 @@ uv run python -m framework --agents-dir examples/agents serve --port 8000
 ```bash
 curl -s -X POST localhost:8000/agents/local-echo/chat -d '{"prompt": "hello"}'
 
-# streaming — mode: tokens (real per-token deltas) or steps (one event per graph step)
+# streaming — mode: tokens (real per-token deltas), steps (one event per graph step), or events
 curl -s -N -X POST localhost:8000/agents/local-echo/stream \
   -d '{"prompt": "hello", "mode": "tokens"}'
 ```
+
+`mode: events` is what the chat UI uses. It sends `route` (`{worker, task}`), `tool_start` (`{id, name, args, worker}`),
+`tool_end` (`{id, name, ok, content, worker}`; `content` is clipped at 4,000 characters), `worker_note`, `answer`
+(`{content}`), `interrupt` and `error` events, then `done`. Use it instead of `tokens` for any supervisor agent:
+`tokens` forwards every node's model output, including the supervisor's `{"next": ..., "task": ...}` decisions.
 
 Every agent is compiled **once**, at startup — not per request — sharing one
 `SkillRegistry`, one checkpointer, and one memory `Store` across every request for the

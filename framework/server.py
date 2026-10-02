@@ -63,6 +63,7 @@ from framework.config_schema import load_agent_config
 from framework.graph_compiler import resolve_agent_tools
 from framework.observability import build_observability_callbacks
 from framework.reliability import ReliabilityTracker
+from framework.stream_events import EventTranslator, sse
 from framework.skill_registry import SkillRegistry
 from framework.tool_access import McpPolicy
 from framework.tool_registry import A2A_IDENTITY_HEADER, A2A_WORKSPACE_HEADER
@@ -172,7 +173,7 @@ class ChatResponse(BaseModel):
 class StreamRequest(BaseModel):
     prompt: str
     thread_id: str | None = None
-    mode: Literal["tokens", "steps"] = "tokens"
+    mode: Literal["tokens", "steps", "events"] = "tokens"
     identity: str | None = None
     workspace: str | None = None
 
@@ -413,6 +414,30 @@ def build_app(
     async def stream(name: str, body: StreamRequest) -> EventSourceResponse:
         graph = _graph_for(name)
         stream_mode = "messages" if body.mode == "tokens" else "updates"
+
+        async def events_generator():
+            # The chat UI's mode: structured events (route, tool_start, tool_end, answer) instead of model tokens,
+            # which for a supervisor are JSON decisions, not text a person should read (framework/stream_events.py).
+            translator = EventTranslator()
+            try:
+                async for namespace, chunk in graph.astream(
+                    {"messages": [HumanMessage(body.prompt)]},
+                    config=_invoke_config(
+                        _resolve_thread_id(body.thread_id), identity=body.identity, workspace=body.workspace
+                    ),
+                    stream_mode="updates",
+                    subgraphs=True,
+                ):
+                    for event, payload in translator.translate(namespace, chunk):
+                        yield sse(event, payload)
+                if not translator.answered and not translator.interrupted:
+                    yield sse("error", {"message": "The agent finished without producing an answer."})
+            except Exception as exc:  # the page must learn the run failed, not sit on a cursor
+                yield sse("error", {"message": f"{type(exc).__name__}: {exc}"})
+            yield {"event": "done", "data": ""}
+
+        if body.mode == "events":
+            return EventSourceResponse(events_generator())
 
         async def event_generator():
             async for chunk in graph.astream(

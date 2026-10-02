@@ -1097,3 +1097,25 @@ after any wording change, not only the routing accuracy. (2) A description that 
 
 How it was measured: `graph.stream(..., stream_mode="updates")` and read `scratch.next` from the first `supervisor`
 update, so a routing trial costs one model call instead of a full run.
+
+## Streaming model tokens to a page shows a supervisor's JSON — and never shows its answer
+
+The chat UI used `stream_mode="messages"`, which forwards every model token from every node. A supervisor's model
+produces structured output, so the page filled with `{"next": "libby-media", "task": "..."}` and then
+`{"next": "FINISH", "task": "<the answer>"}` as text. The second block is the worse one: on FINISH the answer exists
+*only* inside that decision's `task`, so there is no clean text to show and filtering supervisor tokens would have
+removed the answer with the noise. The fix is not in the page. `/stream` has an `events` mode that reads
+`stream_mode="updates"` with `subgraphs=True` and translates (`framework/stream_events.py`): a supervisor update with
+`scratch.next` set is a `route`, with `FINISH` it is the `answer`; `AIMessage.tool_calls` are `tool_start`, a
+`ToolMessage` is `tool_end` (`ok` from its `status`), and a worker's closing text is a `worker_note`. Two details that
+would have shipped wrong: a worker subgraph reports its messages to the parent *again* under its own name, so the
+translator remembers which workers it saw and skips the repeat; and a step with no `messages` key (an `authorize`
+node, an `__interrupt__`) must be skipped or handled, not indexed.
+
+Tested three ways because each catches something the others cannot: unit tests on hand-built messages; a real compiled
+supervisor streamed through the translator (and mutation-checked: removing the repeat-skip or the FINISH rule fails
+tests); and a real agent with real tools, whose events showed a worker retrying `list_directory` six times
+against a path its tool kept rejecting (the cause was a symlinked test root, not the model), a loop the old page would
+have hidden entirely. The page's script was run under Node against a
+recorded event stream with a hand-written DOM stub, which checks what is drawn and in what order but not how it looks:
+nobody has yet opened this page in a browser.

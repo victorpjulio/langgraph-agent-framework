@@ -56,6 +56,7 @@ graphs are not Python objects — the job is compiling a declarative config into
 | v0.8 | `pgvector` backend, standalone `serve <agent>`, fix for checkpointer/tracker threading into nested supervisors | ✅ |
 | Hardening | Driven by real container deployment: `${VAR}` interpolation in configs; `OidcAuth` imports `jwt` lazily (a module-level import crashed with `SIGILL` in a virtualized ARM64 container); Dockerfile on an internal base image, digest-pinned, installing from an offline wheelhouse; `docker-entrypoint.sh` to repair in-container DNS; supervisor prompt hardened against abbreviated worker names and, later, against writing an instruction or an echo as the final answer; `ToolInputError` so a model's bad tool argument is recoverable instead of fatal | ✅ |
 | v0.9 | Static chat UI, live-verified in Chrome: real per-token streaming, multi-turn, agent dropdown. Safari showed the pre-fix failure and has not been re-tested | ✅ |
+| v0.9.1 | Chat UI rebuilt on a structured `events` stream: tool activity panel, inline tool pills, connection indicator, no raw supervisor JSON. Logic verified by running the page script in Node against recorded event streams and against a real agent's events; **the layout has not been looked at in a browser** | ✅ (untested visually) |
 | v0.10 | `graph_skill`: expose a whole agent's compiled graph as one A2A skill (design in `docs/design.md` §3) | planned |
 
 **Bugs that live runs caught but unit tests could not:** a missing `thread_id`
@@ -97,7 +98,7 @@ Each has no forcing function yet; none is a forgotten gap.
   multi-tenant.
 - **Approval resume over `/stream` and in the chat UI.** `/chat` has a `resume` field; `/stream` does not, and whether an
   interrupt even surfaces through the token stream is unverified. An agent that pauses mid-stream just stops.
-- **Chat UI extras:** markdown rendering, a steps view, history across a page reload.
+- **Chat UI extras:** markdown rendering, history across a page reload, token streaming for single-graph agents (`events` mode shows their answer whole).
 - **`graph_skill`** (v0.10), and conformance with Google's actual A2A protocol (Decision 6).
 - **Building outside the internal package index.** Exact pins such as `langchain-core==1.6.3` do not exist on public PyPI;
   it would need re-resolving from scratch, not a different index URL.
