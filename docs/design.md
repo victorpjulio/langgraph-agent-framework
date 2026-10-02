@@ -1617,6 +1617,19 @@ text is enough to prove the transport works), a "steps" (`mode=steps`) view togg
 wanted), and any persistence of conversation history across a page reload beyond
 the auth token itself.
 
+**v0.9.1 update — the page no longer streams model tokens.** The transport above (hand-parsed SSE over `fetch()`)
+is unchanged, but what it carries is. Token mode forwards every node's model output, and a supervisor's model emits
+structured decisions, so the page showed `{"next": ..., "task": ...}` JSON, and the real answer (the `task` of the
+`FINISH` decision) never appeared as text. `/stream` gained `mode: "events"`, built from
+`stream_mode="updates"` with `subgraphs=True` by `framework/stream_events.py`, with these events: `route`,
+`tool_start`, `tool_end`, `worker_note`, `answer`, `interrupt`, `error`, then `done`. The page uses it to draw a
+**tool activity panel** (arguments, result, status, duration per call), inline tool pills, `→ worker` hand-off notes,
+one clean answer, and a **connection indicator** (Connected / Working / Disconnected, from polling `GET /agents`).
+The design follows `claude-agent-framework`'s layout; its data path differs (that one receives `tool_use` blocks
+over a WebSocket). Consequence: the answer appears whole, not word by word; token mode remains for API clients.
+"Explicitly not built" above still holds for markdown rendering and history. See `CLAUDE.md` for the failure this
+fixed and `PROJECT.md` v0.9.1 for what was and was not verified (nobody has looked at the page in a browser yet).
+
 ## Milestones, decisions and conventions
 
 Moved to [`../PROJECT.md`](../PROJECT.md): the milestone table, numbered decisions (code comments that say
