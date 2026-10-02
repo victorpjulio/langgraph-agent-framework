@@ -174,6 +174,7 @@
   .tool-card.error .tool-card-status { background: var(--error-subtle); color: var(--error); }
   .tool-card.error .tool-card-status::after { content: "\2717"; }
   .tool-card-info { flex: 1; min-width: 0; }
+  .tool-card-worker { font-size: 10px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.04em; color: var(--accent); margin-bottom: 1px; }
   .tool-card-name { font-size: 12px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .tool-card-detail { font-size: 11px; color: var(--text-dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-top: 1px; }
   .tool-card-time, .tool-card-duration { font-size: 10px; color: var(--text-dim); flex-shrink: 0; font-variant-numeric: tabular-nums; }
@@ -353,7 +354,8 @@ function toolStart(p) {
   const head = make("div", "tool-card-header");
   head.appendChild(make("div", "tool-card-status"));
   const info = make("div", "tool-card-info");
-  info.appendChild(make("div", "tool-card-name", label));
+  if (p.worker) info.appendChild(make("div", "tool-card-worker", p.worker));
+  info.appendChild(make("div", "tool-card-name", p.name));
   info.appendChild(make("div", "tool-card-detail", argSummary(p.args)));
   head.appendChild(info);
   head.appendChild(make("span", "tool-card-time", clock(started)));
