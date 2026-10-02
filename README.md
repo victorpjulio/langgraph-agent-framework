@@ -201,7 +201,8 @@ Each worker is an ordinary, independent `graph: single` config — `workers:` on
 supplies a name and a path, plus an optional `description`. **Give each worker a description when their
 names do not say what they can and cannot do:** the supervisor chooses using the names alone otherwise. In one real
 agent, questions about what documents say went to the worker named "files" (a folder browser) in 12 of 12 runs; with
-descriptions that fell to 3 of 36 on new questions (see the lesson in `CLAUDE.md`).
+descriptions, 19 of 20 went to the right worker, and on eight questions the wording was not tuned on, 22 of 24
+routed correctly against 14 of 24 without (see the lesson in `CLAUDE.md`).
 
 ```yaml
 workers:
