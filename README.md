@@ -777,7 +777,7 @@ curl -s -N -X POST localhost:8000/agents/local-echo/stream \
   -d '{"prompt": "hello", "mode": "tokens"}'
 ```
 
-`mode: events` is what the chat UI uses. It sends `route` (`{worker, task}`), `tool_start` (`{id, name, args, worker}`),
+`mode: events` is what the chat UI uses, and it is built to cope with nested supervisors (a subgraph repeats its whole history to its parent at every level; the translator deduplicates, see `CLAUDE.md`). To measure how a supervisor routes and how often it finishes without asking a worker, see `scripts/eval/supervisor_routing.py`. It sends `route` (`{worker, task}`), `tool_start` (`{id, name, args, worker}`),
 `tool_end` (`{id, name, ok, content, worker}`; `content` is clipped at 4,000 characters), `worker_note`, `answer`
 (`{content}`), `interrupt` and `error` events, then `done`. Use it instead of `tokens` for any supervisor agent:
 `tokens` forwards every node's model output, including the supervisor's `{"next": ..., "task": ...}` decisions.

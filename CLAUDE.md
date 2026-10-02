@@ -1119,3 +1119,22 @@ against a path its tool kept rejecting (the cause was a symlinked test root, not
 have hidden entirely. The page's script was run under Node against a
 recorded event stream with a hand-written DOM stub, which checks what is drawn and in what order but not how it looks:
 nobody has yet opened this page in a browser.
+
+## A subgraph reports its whole history to its parent at every level — so streaming a nested agent repeats everything unless you deduplicate
+
+The first events translator was written and tested against a one-level supervisor, and it looked right. Run against a
+real three-level agent (`opie` ��� `network` → `dnswatch`) it showed the same worker note five times and every tool call
+twice, attributed to `network` rather than `dnswatch`. Printing the raw `updates` stream with `subgraphs=True` showed why:
+when a subgraph finishes it emits one update to its parent, under its own node name, containing the **entire** message
+history so far, and its parent does the same to *its* parent, so each message arrives once per level. An interrupt is
+likewise reported by every level it passes through (three times for three levels). Fixes in `framework/stream_events.py`:
+remember emitted message ids and never emit one twice; skip an update whose node is a subgraph already seen, at any depth;
+attribute to the innermost namespace entry; emit an interrupt once; and treat a nested supervisor's hand-off as a `route`
+and its finish as that worker's report, since only the top-level supervisor's finish is the answer. The regression test
+uses the existing three-level fixture and the interrupt-and-resume path with a new translator per call, as the server does.
+General lesson: a stream tested only at one level of nesting has not been tested; the real consumer here was the second
+agent in the dropdown, which nobody had tried.
+
+Also found by the same run, unrelated to streaming: that agent's DNS tool failed inside its container
+(`[Errno -3]`), which no host-side test could show. A smoke test that checks a tool's *result*, not that something
+replied, is what exposed it (`platform-agent-infra/scripts/smoke.py`).
