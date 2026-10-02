@@ -11,8 +11,13 @@ update becomes one of:
     answer       the reply for the user                            {content}
     interrupt    the run paused for approval                       {value}
 
-`worker` is the name of the supervisor worker the event happened inside, or None at the top level. Pure functions over
-message objects, so it is tested without a server or a model.
+`worker` is the innermost supervisor worker the event happened inside (`dnswatch`, not the `network` that contains it),
+or None at the top level. Pure functions over message objects, so it is tested without a server or a model.
+
+Nesting is where a naive translation breaks, found by running a three-level agent: when a subgraph finishes it reports
+its *entire* message history to its parent as one update, and so does each ancestor in turn. Every tool call and note
+then appears once per level. Two defences: a message already emitted (by id) is never emitted again, and an update
+that is just a known subgraph reporting under its own name is skipped.
 """
 
 from __future__ import annotations
@@ -45,25 +50,28 @@ def _clip(text: str) -> str:
 class EventTranslator:
     """Holds the little state the translation needs across updates of one run."""
 
-    workers_seen: set[str] = field(default_factory=set)
+    subgraphs_seen: set[str] = field(default_factory=set)
+    emitted: set[str] = field(default_factory=set)  # ids of messages already turned into events
     answered: bool = False
     interrupted: bool = False  # a paused run is a complete stream even though it gave no answer
     last_note: str = ""
 
     def translate(self, namespace: tuple[str, ...], update: dict[str, Any]) -> Iterator[tuple[str, dict]]:
-        worker = namespace[0].split(":", 1)[0] if namespace else None
-        if worker:
-            self.workers_seen.add(worker)
+        names = [part.split(":", 1)[0] for part in namespace]
+        self.subgraphs_seen.update(names)
+        worker = names[-1] if names else None  # the innermost worker; None at the top level
         for node, value in update.items():
             if node == "__interrupt__":
+                if self.interrupted:
+                    continue  # one pause is reported by every level it passes through; show it once
                 interrupts = value if isinstance(value, (list, tuple)) else [value]
                 self.interrupted = True
                 for item in interrupts:
                     yield "interrupt", {"value": getattr(item, "value", item)}
                 continue
-            # A worker subgraph also reports its messages to the parent as one update under its own name. Its
+            # A subgraph reports its messages to its parent as one update under its own name, at every level. Its
             # tool calls and text were already seen as they happened inside it, so skip the repeat.
-            if worker is None and node in self.workers_seen:
+            if node in self.subgraphs_seen:
                 continue
             messages = value.get("messages") if isinstance(value, dict) else None
             if not messages:
@@ -75,6 +83,10 @@ class EventTranslator:
         if isinstance(messages, BaseMessage):
             messages = [messages]
         for message in messages:
+            if message.id is not None:
+                if message.id in self.emitted:
+                    continue
+                self.emitted.add(message.id)
             if isinstance(message, ToolMessage):
                 yield "tool_end", {
                     "id": message.tool_call_id,
@@ -94,13 +106,16 @@ class EventTranslator:
                 if message.tool_calls:
                     continue
                 text = _text(message.content).strip()
-                if worker is None and node == "supervisor" and scratch is not None:
+                if node == "supervisor" and scratch is not None:
                     chosen = scratch.get("next")
-                    if chosen in (None, "FINISH"):
+                    if chosen not in (None, "FINISH"):
+                        yield "route", {"worker": chosen, "task": text}  # a hand-off, at any depth
+                    elif worker is None:
                         self.answered = True
                         yield "answer", {"content": text}
-                    else:
-                        yield "route", {"worker": chosen, "task": text}
+                    elif text:  # a nested supervisor finishing is that worker's report, not the answer
+                        self.last_note = text
+                        yield "worker_note", {"worker": worker, "content": text}
                 elif worker is None:
                     self.answered = True  # a single-graph agent's own reply is the answer
                     yield "answer", {"content": text}

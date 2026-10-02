@@ -160,3 +160,65 @@ def test_events_mode_shows_the_route_and_the_answer_of_a_real_supervisor_and_nev
     assert kinds[-1] == "answer" and out[-1][1] == {"content": "Widgets are small parts."} and t.answered
     assert "worker_note" in kinds and kinds.count("answer") == 1
     assert not any('"next"' in json.dumps(p) for _, p in out)  # no supervisor JSON reaches the page
+
+
+# --- nesting: found by running a real three-level agent (opie -> network -> dnswatch) ------------------------------
+
+
+def _nested_graph(monkeypatch):
+    from langgraph.checkpoint.memory import InMemorySaver
+
+    from framework.config_schema import load_agent_config
+    from framework.graph_compiler import compile_agent_graph
+    from framework.tool_registry import ToolRegistry
+    from tests.test_graph_compiler import NESTED_SUPERVISOR_FIXTURE, FakeStructuredOutputChatModel, FakeToolCallingChatModel
+
+    models = {
+        "top-fake": FakeStructuredOutputChatModel(messages=iter([
+            AIMessage(content='{"next": "mid", "task": "run the check"}'),
+            AIMessage(content='{"next": "FINISH", "task": "all done"}')])),
+        "mid-fake": FakeStructuredOutputChatModel(messages=iter([
+            AIMessage(content='{"next": "leaf", "task": "invoke the gated tool"}'),
+            AIMessage(content='{"next": "FINISH", "task": "gated tool ran"}')])),
+        "leaf-fake": FakeToolCallingChatModel(messages=iter([
+            AIMessage(content="", tool_calls=[{"name": "gated_tool", "args": {"value": "x"}, "id": "1"}]),
+            AIMessage(content="gated tool result relayed")])),
+    }
+    monkeypatch.setattr("framework.model_provider.resolve_model", lambda mc: models[mc.model])
+    monkeypatch.setattr("framework.graph_compiler.resolve_model", lambda mc: models[mc.model])
+    return compile_agent_graph(load_agent_config(NESTED_SUPERVISOR_FIXTURE), ToolRegistry(), checkpointer=InMemorySaver())
+
+
+def _events_of(graph, graph_input, config):
+    t, out = EventTranslator(), []  # a new translator per request, exactly as the server does
+    for ns, chunk in graph.stream(graph_input, config=config, stream_mode="updates", subgraphs=True):
+        out += list(t.translate(ns, chunk))
+    return t, out
+
+
+def test_a_nested_run_shows_each_tool_call_and_note_once_attributed_to_the_innermost_worker(monkeypatch):
+    from langgraph.types import Command
+
+    graph = _nested_graph(monkeypatch)
+    config = {"configurable": {"thread_id": "nested"}}
+    t1, first = _events_of(graph, {"messages": [HumanMessage("please run the check")]}, config)
+    t2, second = _events_of(graph, Command(resume={"approved": True}), config)
+
+    assert [(e, p.get("worker")) for e, p in first if e in ("route", "tool_start", "interrupt")] == [
+        ("route", "mid"), ("route", "leaf"), ("tool_start", "leaf"), ("interrupt", None)]
+    assert t1.interrupted and not t1.answered
+    kinds = [e for e, _ in second]
+    assert kinds.count("tool_end") == 1 and "tool_start" not in kinds  # the call was already shown, not replayed
+    ends = [p for e, p in second if e == "tool_end"]
+    assert ends[0]["worker"] == "leaf" and ends[0]["content"] == "executed with x"
+    notes = [(p["worker"], p["content"]) for e, p in second if e == "worker_note"]
+    assert notes == [("leaf", "gated tool result relayed"), ("mid", "gated tool ran")]  # once each, never a replayed history
+    assert kinds.count("answer") == 1 and second[-1] == ("answer", {"content": "all done"}) and t2.answered
+
+
+def test_a_message_the_translator_already_emitted_is_never_emitted_again():
+    msg = AIMessage(content="Found two files.", id="m1")
+    t = EventTranslator()
+    first = list(t.translate(("w:1",), {"agent": {"messages": [msg]}}))
+    again = list(t.translate(("w:1",), {"agent": {"messages": [msg]}}))
+    assert len(first) == 1 and again == []
