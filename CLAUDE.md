@@ -1077,3 +1077,23 @@ what's inside the Artists folder."), 6 of 6 runs crashed before and 0 of 6 after
 not exist and named the real ones. The message is the whole mechanism, so make it say what is valid: Libby's tools
 list the entries of the nearest folder that does exist, cap the list, skip hidden files, and only ever list inside the
 media root, so a traversal attempt like `../sibling` reveals nothing above it.
+
+## A supervisor chooses workers on their names alone unless you give them descriptions — and the description costs a little elsewhere
+
+Found with a real agent (Qwen3.5-9B via oMLX) whose workers were `libby-files` and `libby-media`. A question about
+what tenant documents say went to `libby-files` in 12 of 12 runs (0 of 12 correct); that worker cannot read documents,
+said so, and the user got a refusal after 60 s. The supervisor prompt named the workers and nothing else, so a name
+was the only evidence it had. Renaming the search worker `libby-search` helped a little (first routing correct 18 of
+27, from 10 of 27). `WorkerConfig.description` is appended to the supervisor prompt (and only when set, so an agent
+without descriptions gets the validated prompt byte-for-byte).
+
+Measured on first routing decisions: 44 of 45 correct on the questions the wording was tuned on, and **22 of 24 on
+eight new ones, against 14 of 24 without descriptions**. Two cautions. (1) The first wording raised the step-one
+`FINISH` defect from 0 of 48 to 4 of 48 (the supervisor answers from its own knowledge and invents a folder list); a
+closing sentence in the appended block, "A question about what these workers cover needs one of them to answer it.",
+brought it to 2 of 128 against 0 of 128, which this sample cannot tell apart from no change. Re-measure that count
+after any wording change, not only the routing accuracy. (2) A description that says what a worker cannot do
+("cannot read inside documents") did more for routing than one that said only what it can.
+
+How it was measured: `graph.stream(..., stream_mode="updates")` and read `scratch.next` from the first `supervisor`
+update, so a routing trial costs one model call instead of a full run.

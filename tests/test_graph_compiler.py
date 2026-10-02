@@ -1308,6 +1308,41 @@ def test_supervisor_prompt_names_the_workers_exactly_and_states_the_finish_rules
     assert "Do not choose FINISH before a worker has answered" in prompt
 
 
+def _supervisor_prompt_for(monkeypatch, config) -> str:
+    seen: list = []
+
+    class RecordingSupervisor(FakeStructuredOutputChatModel):
+        def invoke(self, input, *args, **kwargs):
+            seen.append(input)
+            return super().invoke(input, *args, **kwargs)
+
+    supervisor_fake = RecordingSupervisor(messages=iter([AIMessage(content='{"next": "FINISH", "task": "done"}')]))
+    never_called = GenericFakeChatModel(messages=iter([]))
+    models = {"supervisor-fake": supervisor_fake, "worker-research-fake": never_called, "worker-billing-fake": never_called}
+    monkeypatch.setattr("framework.model_provider.resolve_model", lambda mc: models[mc.model])
+    monkeypatch.setattr("framework.graph_compiler.resolve_model", lambda mc: models[mc.model])
+    compile_agent_graph(config, ToolRegistry()).invoke({"messages": [HumanMessage("hello")], "scratch": {}})
+    return seen[0][0].content
+
+
+def test_worker_descriptions_reach_the_supervisor_and_leave_the_validated_text_untouched(monkeypatch):
+    """A worker name alone misrouted a real agent (document questions went to the worker named "files"). With
+    descriptions the supervisor sees what each worker is for; without them its prompt must be byte-identical to
+    the validated one, so an agent that sets none (opie) is unaffected."""
+    plain = _supervisor_prompt_for(monkeypatch, load_agent_config(SUPERVISOR_FIXTURE))
+    assert "What each worker is for" not in plain
+
+    config = load_agent_config(SUPERVISOR_FIXTURE)
+    config.workers[0].description = "  Answers questions about research papers.  "
+    described = _supervisor_prompt_for(monkeypatch, config)
+
+    assert described.startswith(plain)  # the validated text is a prefix, not rewritten
+    assert described[len(plain):] == (
+        f' What each worker is for. Worker "{config.workers[0].name}": Answers questions about research papers.'
+        " A question about what these workers cover needs one of them to answer it."
+    )
+
+
 def _lookup_tool(raised: Exception):
     @tool
     def lookup(path: str) -> str:

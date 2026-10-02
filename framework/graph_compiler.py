@@ -492,6 +492,11 @@ def _compile_supervisor_graph(
     # appended to the original sentence, had 0 defect runs in 44; a reworded version of the
     # same rules had 3 in 44. A prompt fix, not a structural one: the answer still travels in `task`.
     quoted_names = ", ".join(f'"{name}"' for name in [*worker_names, "FINISH"])
+    # Appended after the validated text, and only when a worker has a description, so an agent without any gets
+    # exactly the prompt that was validated. A worker name alone misrouted a real agent: questions about what
+    # documents say went to the worker named "files", which cannot read inside documents (PROJECT.md, libby).
+    roles = "".join(f' Worker "{w.name}": {w.description.strip()}' for w in config.workers if w.description)
+    roles = f" What each worker is for.{roles} A question about what these workers cover needs one of them to answer it." if roles else ""
     system_prompt = SystemMessage(
         content=(
             f"You are a supervisor managing these workers: {', '.join(worker_names)}. "
@@ -508,6 +513,7 @@ def _compile_supervisor_graph(
             "workers reported above. It must never be an instruction and never a "
             "repeat of the question. Do not choose FINISH before a worker has "
             "answered, unless the question needs no worker at all."
+            + roles
         )
     )
 

@@ -198,7 +198,17 @@ flowchart TD
 ```
 
 Each worker is an ordinary, independent `graph: single` config — `workers:` only
-supplies a name and a path.
+supplies a name and a path, plus an optional `description`. **Give each worker a description when their
+names do not say what they can and cannot do:** the supervisor chooses using the names alone otherwise. In one real
+agent, questions about what documents say went to the worker named "files" (a folder browser) in 12 of 12 runs; with
+descriptions that fell to 3 of 36 on new questions (see the lesson in `CLAUDE.md`).
+
+```yaml
+workers:
+  - name: files
+    config: workers/files.yaml
+    description: Lists folders and reports a named file's size, dates and metadata. It cannot read inside documents.
+```
 
 ```bash
 uv run python -m framework --agents-dir examples/agents run triage-supervisor "What is 15% of 40?"

@@ -255,6 +255,9 @@ class WorkerConfig(BaseModel):
 
     name: str
     config: str
+    # What this worker is for, shown to the supervisor. Without it the supervisor chooses on the worker's name alone,
+    # and a name cannot carry "reads inside documents" or "cannot read inside documents".
+    description: str | None = None
 
 
 class AgentConfig(BaseModel):
