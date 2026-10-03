@@ -1152,7 +1152,16 @@ question for a specific server, answerable only by asking that server from where
 
 The entrypoint now writes the default gateway first (it forwards to whatever the host uses, so it follows the host between
 networks), `1.1.1.1` as a fallback, and `options timeout:2 attempts:2` so a dead first server costs seconds, not ten; `DNS_SERVERS`
-overrides. Tested with a stub `ip`, including a default route with no `via` (a naive third-field parse would have written the word
-"scope" as a nameserver). Caveat kept honest: that the gateway answers DNS is one observation on one machine, not a documented
+overrides. Caveat kept honest: that the gateway answers DNS is one observation on one machine, not a documented
 property of vessel. The regression that let this hide for a day: Opie's own tests run on the host and cannot see a container's
 resolver; only a check of the DNS tool's *result* from the deployed container (`smoke.py`) caught it.
+
+That first gateway fix then failed in the deployed container, and for a reason its tests were built to be blind to. It found the
+gateway by running `ip route`; the republished base image has **no `ip` command** (`command -v ip` prints nothing), so the gateway
+was silently skipped and the file held only `nameserver 1.1.1.1`, which is blocked on that network: the same failure as before. The
+tests passed because they put a stub `ip` on the PATH. What gave it away was the failure time: the lookup now gave up after
+about 4 s instead of 10 s, which is `timeout:2 attempts:2` applied to a single server where two had been written. Confirmed by
+reading the container's `/etc/resolv.conf` (one `nameserver` line plus the options) and `command -v ip`. The entrypoint now reads
+the gateway from `/proc/net/route` with shell builtins, and its tests run with an **empty PATH** on the kernel's real file format,
+so "it only uses what the image has" is a property of the test, not a hope. General lesson: a test that stubs a tool proves the
+script works when the tool exists; for a script that runs in a minimal image, test it with the tools gone.
