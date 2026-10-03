@@ -1138,3 +1138,21 @@ agent in the dropdown, which nobody had tried.
 Also found by the same run, unrelated to streaming: that agent's DNS tool failed inside its container
 (`[Errno -3]`), which no host-side test could show. A smoke test that checks a tool's *result*, not that something
 replied, is what exposed it (`platform-agent-infra/scripts/smoke.py`).
+
+## A resolver that worked on one network can be blocked on another — and the container's default gateway answered on both
+
+The DNS entry above concluded "outbound UDP/53 itself was never blocked" from one test on one network, and the entrypoint hardcoded
+`nameserver 1.1.1.1`. It worked for a day, then every hostname lookup inside the containers failed again (`[Errno -3]`) with
+`/etc/resolv.conf` correctly saying `nameserver 1.1.1.1`, which looked like the entrypoint not running. It was running. Probing from
+inside the container (`platform-agent-infra/scripts/dns-probe.py`, one real DNS query per server) showed on that network: UDP/53 to
+1.1.1.1 and 8.8.8.8 **time out**, TCP to the same addresses **connects**, and the host's own resolvers and the vessel bridge gateway
+(`192.168.64.1`) **answer in 10 to 70 ms**. So this was neither vessel nor the entrypoint: the network allows only its own DNS, and a
+conclusion drawn on another network did not travel. What was `[Errno -3]` for a hostname the host resolves fine was a reachability
+question for a specific server, answerable only by asking that server from where the container is.
+
+The entrypoint now writes the default gateway first (it forwards to whatever the host uses, so it follows the host between
+networks), `1.1.1.1` as a fallback, and `options timeout:2 attempts:2` so a dead first server costs seconds, not ten; `DNS_SERVERS`
+overrides. Tested with a stub `ip`, including a default route with no `via` (a naive third-field parse would have written the word
+"scope" as a nameserver). Caveat kept honest: that the gateway answers DNS is one observation on one machine, not a documented
+property of vessel. The regression that let this hide for a day: Opie's own tests run on the host and cannot see a container's
+resolver; only a check of the DNS tool's *result* from the deployed container (`smoke.py`) caught it.
