@@ -84,6 +84,11 @@ defaults to `./agents` (relative to cwd, `framework/cli.py`), so a container bui
 > pointing `pip`/`uv` at a different index — a real, separate piece of work, not
 > done here. This generic example below has the same exposure if you're outside
 > that network: it depends on `pip` resolving the exact same pins.
+>
+> The Apple-specific parts are more than the index: the `Dockerfile`'s `docker.apple.com` base
+> image, the `pypi.apple.com` entry in `pyproject.toml`, the URLs in `uv.lock`, the `docker-wheels/`
+> wheelhouse and some `vessel`-specific notes. Making them configuration is planned, not done:
+> see `../platform-agent-infra/PROJECT.md`, "Plan: internal … and public …".
 
 ```dockerfile
 FROM python:3.14-slim
@@ -128,6 +133,11 @@ different agent without rebuilding. Credentials pass through as plain env vars, 
 as running the CLI locally.
 
 ⚠️ Unverified — sketched, not run: no Docker in the environment that wrote this.
+
+**DNS inside this repo's image.** The real `Dockerfile`'s `docker-entrypoint.sh` rewrites `/etc/resolv.conf` before starting the
+server, because on the `vessel` network the container's own resolver never answers. It uses `$DNS_SERVERS` (space separated) if set,
+otherwise the container's default gateway (read from `/proc/net/route`), with `1.1.1.1` as a fallback. The generic example above
+does not do this. Under stock Docker the behaviour of this rewrite is untested, and it may replace a working resolver.
 
 ## Developing in this repo
 

@@ -4,8 +4,9 @@ How to install, run and configure it is in [`README.md`](README.md). Per-compone
 code comments cite) is in [`docs/design.md`](docs/design.md). Hand-confirmed gotchas are in
 [`CLAUDE.md`](CLAUDE.md). This file tracks status, milestones, decisions and open questions.
 
-**Status as of 2026-09-30: v0.9 shipped. v0.10 (`graph_skill`) is planned with no forcing function yet.
-246 of 247 tests pass; the one failure is a known live-only test (see Known issues).**
+**Status as of 2026-10-03: v0.9.1 shipped. v0.10 (`graph_skill`) is planned with no forcing function yet.
+The suite is run with `uv run pytest -q`; one test is a known failure when no MCP HTTP server is listening (see Known issues). No counts are
+written here, because they go stale.**
 
 ## Scope
 
@@ -54,9 +55,9 @@ graphs are not Python objects — the job is compiling a declarative config into
 | v0.6 | `OidcAuth`, OTel observability fallback, resource authorization with A2A identity propagation | ✅ |
 | v0.7 | Postgres checkpointer and `Store`, identity on the HTTP surface, `ReliabilityTracker` on `Store`, guidebook `remote_retriever:` | ✅ |
 | v0.8 | `pgvector` backend, standalone `serve <agent>`, fix for checkpointer/tracker threading into nested supervisors | ✅ |
-| Hardening | Driven by real container deployment: `${VAR}` interpolation in configs; `OidcAuth` imports `jwt` lazily (a module-level import crashed with `SIGILL` in a virtualized ARM64 container); Dockerfile on an internal base image, digest-pinned, installing from an offline wheelhouse; `docker-entrypoint.sh` to repair in-container DNS; supervisor prompt hardened against abbreviated worker names and, later, against writing an instruction or an echo as the final answer; `ToolInputError` so a model's bad tool argument is recoverable instead of fatal | ✅ |
+| Hardening | Driven by real container deployment: `${VAR}` interpolation in configs; `OidcAuth` imports `jwt` lazily (a module-level import crashed with `SIGILL` in a virtualized ARM64 container); Dockerfile on an internal base image, digest-pinned, installing from an offline wheelhouse; `docker-entrypoint.sh` to repair in-container DNS (it reads the default gateway from `/proc/net/route` because the image has no `ip`, uses it as the resolver with 1.1.1.1 as a fallback and `options timeout:2 attempts:2`, and honours a `DNS_SERVERS` override; pinned by `tests/test_docker_entrypoint.py`, and verified end to end by `platform-agent-infra/scripts/smoke.py`); supervisor prompt hardened against abbreviated worker names and, later, against writing an instruction or an echo as the final answer; `ToolInputError` so a model's bad tool argument is recoverable instead of fatal | ✅ |
 | v0.9 | Static chat UI, live-verified in Chrome: real per-token streaming, multi-turn, agent dropdown. Safari showed the pre-fix failure and has not been re-tested | ✅ |
-| v0.9.1 | Chat UI rebuilt on a structured `events` stream: tool activity panel, inline tool pills, connection indicator, no raw supervisor JSON. Logic verified by running the page script in Node against recorded event streams and against a real agent's events; **looked at in a browser by the user on 2026-10-02 (screenshot: panel, pills, connection status all working)**. A nested-supervisor bug (every tool call repeated once per level, found by streaming Opie) was fixed afterwards and is not in the running images until the next rebuild | ✅ |
+| v0.9.1 | Chat UI rebuilt on a structured `events` stream: tool activity panel, inline tool pills, connection indicator, no raw supervisor JSON. Logic verified by running the page script in Node against recorded event streams and against a real agent's events; **looked at in a browser by the user on 2026-10-02 (screenshot: panel, pills, connection status all working)**. A nested-supervisor bug (every tool call repeated once per level, found by streaming Opie) was fixed afterwards (`framework/stream_events.py`, deduped by message id); which image the running containers were built from is not recorded here (`vessel-build-and-run.sh` prints the commit it built from) | ✅ |
 | v0.10 | `graph_skill`: expose a whole agent's compiled graph as one A2A skill (design in `docs/design.md` §3) | planned |
 
 **Bugs that live runs caught but unit tests could not:** a missing `thread_id`
@@ -100,8 +101,12 @@ Each has no forcing function yet; none is a forgotten gap.
   interrupt even surfaces through the token stream is unverified. An agent that pauses mid-stream just stops.
 - **Chat UI extras:** markdown rendering, history across a page reload, token streaming for single-graph agents (`events` mode shows their answer whole).
 - **`graph_skill`** (v0.10), and conformance with Google's actual A2A protocol (Decision 6).
-- **Building outside the internal package index.** Exact pins such as `langchain-core==1.6.3` do not exist on public PyPI;
-  it would need re-resolving from scratch, not a different index URL.
+- **Building outside Apple's network.** Several things are internal, not just the package index: the `Dockerfile` base image
+  (`docker.apple.com/base-images/...`), `[[tool.uv.index]]` in `pyproject.toml` (`pypi.apple.com`, default), the URLs recorded in
+  `uv.lock`, the `docker-wheels/` wheelhouse built from that index, and `vessel`-specific notes in the `Dockerfile` and
+  `docker-entrypoint.sh`. Exact pins such as `langchain-core==1.6.3` may not exist on public PyPI; it would need re-resolving from
+  scratch, not a different index URL. The plan (configuration, not a branch; nothing started) is in
+  `../platform-agent-infra/PROJECT.md`, "Plan: internal … and public …".
 - **`memory: true` across separate CLI runs.** The in-memory `Store` has no disk persistence and `recall` returns facts
   unranked; cross-process memory needs `--store-db` pointing at Postgres.
 
@@ -150,7 +155,7 @@ Each has no forcing function yet; none is a forgotten gap.
 - **Approval-gated agents in the chat UI.** Add `resume` to `/stream`, or send gated agents through `/chat`? Needs a check
   of whether an interrupt surfaces through `.astream()` at all.
 - **When, if ever, to conform to the real A2A protocol** (Decision 6).
-- **Whether to re-resolve dependencies against public PyPI,** so the images can be built off the internal network.
+- **Whether to re-resolve dependencies against public PyPI,** so the images can be built off the internal network. Part of the plan above.
 - Resolved: whether the config schema could be shared with `claude-agent-framework` — `extends` inheritance carried over;
   the `model:` field and anything graph-shaped were redesigned.
 - **Should the supervisor's final answer stop travelling in `task`?** A separate plain-text final-answer step would
