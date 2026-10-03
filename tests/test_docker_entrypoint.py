@@ -84,3 +84,13 @@ def test_a_missing_or_garbled_route_table_still_writes_a_working_fallback(tmp_pa
 def test_the_real_command_is_exec_d_with_its_arguments_and_exit_status(tmp_path):
     done, _ = _run(tmp_path, table=HEADER + route("00000000", "0140A8C0"), command=[SH, "-c", "echo hello $0; exit 7"])
     assert done.returncode == 7 and done.stdout.strip() == f"hello {SH}"
+
+
+def test_the_route_table_as_a_vessel_container_actually_prints_it(tmp_path):
+    """Pasted from `vessel exec opie-agent cat /proc/net/route` (2026-10-02): spaces, not tabs, and trailing padding."""
+    real = (
+        "Iface   Destination     Gateway         Flags   RefCnt  Use     Metric  Mask            MTU  Window   IRTT          \n"
+        "eth0    00000000        0140A8C0        0003    0       0       0       00000000        0    00                    \n"
+        "eth0    0040A8C0        00000000        0001    0       0       0       00FFFFFF        0    00\n"
+    )
+    assert servers(_run(tmp_path, table=real)[1]) == ["192.168.64.1", "1.1.1.1"]
