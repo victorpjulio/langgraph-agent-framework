@@ -27,9 +27,24 @@
 # documented property of vessel; if a lookup fails, run scripts/dns-probe.py
 # from inside the container before changing this.
 resolv="${RESOLV_CONF:-/etc/resolv.conf}"
+route_table="${ROUTE_TABLE:-/proc/net/route}"
 servers="${DNS_SERVERS:-}"
 if [ -z "$servers" ]; then
-  gateway=$(ip route 2>/dev/null | awk '/^default/ { for (i = 1; i < NF; i++) if ($i == "via") { print $(i + 1); exit } }')
+  # The default gateway, read from the kernel's routing table with shell builtins only. The first version ran `ip route`,
+  # but the republished base image has no `ip` (the gateway was silently skipped, so only 1.1.1.1 was written and the lookup
+  # failed exactly as before), and this image has no guarantee of awk either. /proc/net/route lists the gateway as 8 hex
+  # digits, byte-reversed (192.168.64.1 is 0140A8C0); a default route has destination 00000000, and a gateway of 00000000
+  # means "no gateway, on-link", which is not a server.
+  gateway=""
+  if [ -r "$route_table" ]; then
+    while read -r _iface destination hexgw _rest; do
+      if [ "$destination" = "00000000" ] && [ "$hexgw" != "00000000" ] && [ "${#hexgw}" = 8 ]; then
+        rest=${hexgw#??}; b2=${rest%????}; rest=${rest#??}; b3=${rest%??}; b4=${rest#??}; b1=${hexgw%??????}
+        gateway=$(printf '%d.%d.%d.%d' "0x$b4" "0x$b3" "0x$b2" "0x$b1" 2>/dev/null) || gateway=""
+        break
+      fi
+    done < "$route_table"
+  fi
   servers="${gateway:+$gateway }1.1.1.1"
 fi
 {
