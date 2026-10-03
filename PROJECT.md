@@ -105,8 +105,8 @@ Each has no forcing function yet; none is a forgotten gap.
   (`docker.apple.com/base-images/...`), `[[tool.uv.index]]` in `pyproject.toml` (`pypi.apple.com`, default), the URLs recorded in
   `uv.lock`, the `docker-wheels/` wheelhouse built from that index, and `vessel`-specific notes in the `Dockerfile` and
   `docker-entrypoint.sh`. Exact pins such as `langchain-core==1.6.3` may not exist on public PyPI; it would need re-resolving from
-  scratch, not a different index URL. The plan (configuration, not a branch; nothing started) is in
-  `../platform-agent-infra/PROJECT.md`, "Plan: internal … and public …".
+  scratch, not a different index URL. This framework is the only repo that will be public; its `PROJECT.md` and
+  `CLAUDE.md` will be excluded, and the scrub is a later milestone (nothing started): see `../platform-agent-infra/PROJECT.md`, "Plan: a public release of the framework".
 - **`memory: true` across separate CLI runs.** The in-memory `Store` has no disk persistence and `recall` returns facts
   unranked; cross-process memory needs `--store-db` pointing at Postgres.
 

@@ -87,8 +87,8 @@ defaults to `./agents` (relative to cwd, `framework/cli.py`), so a container bui
 >
 > The Apple-specific parts are more than the index: the `Dockerfile`'s `docker.apple.com` base
 > image, the `pypi.apple.com` entry in `pyproject.toml`, the URLs in `uv.lock`, the `docker-wheels/`
-> wheelhouse and some `vessel`-specific notes. Making them configuration is planned, not done:
-> see `../platform-agent-infra/PROJECT.md`, "Plan: internal … and public …".
+> wheelhouse and some `vessel`-specific notes. Removing them is planned, not done:
+> see `../platform-agent-infra/PROJECT.md`, "Plan: a public release of the framework".
 
 ```dockerfile
 FROM python:3.14-slim
