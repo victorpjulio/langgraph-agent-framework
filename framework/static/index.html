@@ -229,6 +229,9 @@
     <h1>langgraph-agent-framework</h1>
     <select id="agent-select"><option value="">Loading agents…</option></select>
     <input id="token-input" type="password" placeholder="Bearer token (optional)">
+    <select id="depth-select" title="Fast: the worker's answer is final. Thorough: the supervisor may ask more workers and writes the answer. Auto: the agent's own default.">
+      <option value="">Depth: auto</option><option value="fast">Depth: fast</option><option value="thorough">Depth: thorough</option>
+    </select>
     <button id="new-conversation">New conversation</button>
     <span class="spacer"></span>
     <button id="panel-toggle">Tools</button>
@@ -649,11 +652,17 @@ function toolEnd(p) {
 // The browser's EventSource cannot send a POST body, so this reads fetch()'s stream and parses the SSE wire
 // format itself. sse_starlette separates lines with "\r\n", which never contains "\n\n", so normalise first
 // (CLAUDE.md records the hours this cost).
+// "auto" sends nothing, so the agent's own default_depth applies.
+function depthField() {
+  const depth = document.getElementById("depth-select").value;
+  return depth ? { depth } : {};
+}
+
 async function streamEvents(prompt, handle) {
   const res = await fetch(`/agents/${encodeURIComponent(state.selectedAgent)}/stream`, {
     method: "POST",
     headers: { "Content-Type": "application/json", ...authHeaders() },
-    body: JSON.stringify({ prompt, thread_id: state.threadId, mode: "events" }),
+    body: JSON.stringify({ prompt, thread_id: state.threadId, mode: "events", ...depthField() }),
   });
   if (!res.ok || !res.body) {
     const detail = await res.text().catch(() => "");

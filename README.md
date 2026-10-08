@@ -225,6 +225,26 @@ workers:
 uv run python -m framework --agents-dir examples/agents run triage-supervisor "What is 15% of 40?"
 ```
 
+**Depth: how many times the supervisor is consulted.** After a worker finishes, a supervisor can read its report, send a worker
+again, and write the final answer ("thorough", the default). That is one more model call, and the answer is written a second time; with
+a large supervisor model and a small worker it was most of the time a question took. Two settings change it:
+
+```yaml
+graph: supervisor
+default_depth: fast   # fast | thorough (default thorough)
+max_hops: 3           # hand-offs to a worker per question; unset means no limit
+```
+
+- **`fast`**: the worker's closing text is the answer; the supervisor is not called again. The supervisor still chooses the worker.
+  A question that needs two workers gets only the first one's answer. In the events stream the worker's text arrives as the `answer`.
+- **`thorough`**: as before. `max_hops` caps the hand-offs: at the limit the supervisor is told no more workers are available and must
+  answer; if it still names a worker, the last worker report becomes the answer.
+- **Per request**: `"depth": "fast"` or `"thorough"` in the body of `/agents/<name>/stream` and `/agents/<name>/chat` overrides
+  `default_depth`; the chat page has a Depth menu (auto = the agent's default). Both fields apply only to `graph: supervisor`.
+
+`uv run pytest -q tests/test_supervisor_depth.py` checks all of it. How much time it saves was measured on one agent
+(`langgraph-agent-libby`'s `PROJECT.md`), not here.
+
 ### Tools (`framework/tool_registry.py`)
 
 `tools:` is a list of plain names (resolved against a colocated `tools.py`'s `TOOLS`)

@@ -289,6 +289,20 @@ class AgentConfig(BaseModel):
     # declares authorization: — enforced at compile time (graph_compiler.py),
     # not here, since this module doesn't resolve tools.
     authorizer: str | None = None
+    # `graph: supervisor` only. "thorough": a finished worker hands control back to the supervisor, which may send a
+    # worker again or write the final answer. "fast": the worker's closing text is the answer and the supervisor does
+    # not read it again, which skips one supervisor call (and its rewrite of the answer). A request can override this
+    # per question (`depth` on /agents/<name>/stream and /agents/<name>/chat).
+    default_depth: Literal["fast", "thorough"] = "thorough"
+    # `graph: supervisor` only. At most this many hand-offs to a worker per question; at the limit the supervisor is
+    # told no more workers are available and must answer. None keeps the old behaviour: no limit.
+    max_hops: int | None = Field(default=None, ge=1)
+
+    @model_validator(mode="after")
+    def _check_depth_fields_are_for_supervisors(self) -> "AgentConfig":
+        if self.graph != "supervisor" and ({"default_depth", "max_hops"} & self.model_fields_set):
+            raise ValueError("default_depth and max_hops only apply to graph: supervisor")
+        return self
 
     @model_validator(mode="after")
     def _check_model_selection(self) -> "AgentConfig":

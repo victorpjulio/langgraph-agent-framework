@@ -25,7 +25,7 @@ from langgraph.prebuilt import ToolNode, tools_condition
 from langgraph.store.base import BaseStore
 from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
-from langchain_core.runnables import Runnable
+from langchain_core.runnables import Runnable, RunnableConfig
 from langchain_core.tools import BaseTool
 from pydantic import BaseModel
 from typing_extensions import TypedDict
@@ -517,10 +517,30 @@ def _compile_supervisor_graph(
         )
     )
 
-    def supervisor_node(state: AgentState) -> dict[str, Any]:
-        decision = structured_model.invoke(
-            [system_prompt, *_flatten_for_supervisor(state["messages"])]
+    max_hops = config.max_hops
+    default_depth = config.default_depth
+    cap_message = SystemMessage(
+        content=(
+            "No more workers are available for this question. Set next=\"FINISH\" and write the final answer in `task` "
+            "from what the workers have reported above; if they did not find what was asked, say so."
         )
+    )
+
+    def supervisor_node(state: AgentState) -> dict[str, Any]:
+        scratch = state.get("scratch", {})
+        # The count is per question: scratch outlives a question when the thread has a checkpointer, so it is keyed by
+        # how many questions the thread has seen.
+        turn = sum(isinstance(m, HumanMessage) for m in state["messages"])
+        hops = scratch.get("hops", 0) if scratch.get("turn") == turn else 0
+        capped = max_hops is not None and hops >= max_hops
+        decision = structured_model.invoke(
+            [system_prompt, *_flatten_for_supervisor(state["messages"]), *([cap_message] if capped else [])]
+        )
+        if capped and decision.next != "FINISH":
+            # The model ignored the instruction. Its `task` is a worker instruction, not an answer, so the last worker
+            # report is the answer; the run ends here either way, which is the point of the limit.
+            reports = [m.content for m in state["messages"] if isinstance(m, AIMessage) and m.content]
+            decision = SupervisorDecision(next="FINISH", task=reports[-1] if reports else decision.task)
         if decision.next != "FINISH" and decision.next not in worker_names:
             raise ValueError(
                 f"supervisor selected unknown worker {decision.next!r}; "
@@ -534,12 +554,17 @@ def _compile_supervisor_graph(
         # of an answer.
         return {
             "messages": [AIMessage(content=decision.task)],
-            "scratch": {**state.get("scratch", {}), "next": decision.next},
+            "scratch": {**scratch, "next": decision.next, "turn": turn, "hops": hops + (decision.next != "FINISH")},
         }
 
     def _route_from_supervisor(state: AgentState) -> str:
         next_worker = state.get("scratch", {}).get("next")
         return END if next_worker in (None, "FINISH") else next_worker
+
+    def _route_from_worker(state: AgentState, config: RunnableConfig) -> str:
+        """Fast depth: the worker's closing text is the answer, so the run ends here. Otherwise the supervisor reads it."""
+        depth = (config.get("configurable") or {}).get("depth") or default_depth
+        return END if depth == "fast" else "supervisor"
 
     builder = StateGraph(AgentState)
     builder.add_node("supervisor", supervisor_node)
@@ -555,7 +580,7 @@ def _compile_supervisor_graph(
             mcp_policy=mcp_policy,
         )
         builder.add_node(worker.name, worker_graph)
-        builder.add_edge(worker.name, "supervisor")
+        builder.add_conditional_edges(worker.name, _route_from_worker, [END, "supervisor"])
 
     builder.add_conditional_edges("supervisor", _route_from_supervisor)
 

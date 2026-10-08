@@ -147,6 +147,7 @@ class ChatRequest(BaseModel):
     resume: dict | None = None
     identity: str | None = None
     workspace: str | None = None
+    depth: Literal["fast", "thorough"] | None = None  # a supervisor agent's per-question override of its default_depth
 
     @model_validator(mode="after")
     def _check_prompt_xor_resume(self) -> "ChatRequest":
@@ -176,6 +177,7 @@ class StreamRequest(BaseModel):
     mode: Literal["tokens", "steps", "events"] = "tokens"
     identity: str | None = None
     workspace: str | None = None
+    depth: Literal["fast", "thorough"] | None = None  # a supervisor agent's per-question override of its default_depth
 
 
 def _resolve_thread_id(thread_id: str | None) -> str:
@@ -189,7 +191,9 @@ def _resolve_thread_id(thread_id: str | None) -> str:
     return thread_id or str(uuid.uuid4())
 
 
-def _invoke_config(thread_id: str, *, identity: str | None = None, workspace: str | None = None) -> dict:
+def _invoke_config(
+    thread_id: str, *, identity: str | None = None, workspace: str | None = None, depth: str | None = None
+) -> dict:
     # §15 (v0.7): identity/workspace are request fields now, not CLI-only —
     # same plain-subject-string shape cli.py's run_agent already uses (no
     # claims at this layer), so an authorization-gated tool's authorize
@@ -201,6 +205,8 @@ def _invoke_config(thread_id: str, *, identity: str | None = None, workspace: st
         configurable["identity"] = {"subject": identity}
     if workspace:
         configurable["workspace"] = workspace
+    if depth:
+        configurable["depth"] = depth  # read by a supervisor's worker edges (graph_compiler.py); other graphs ignore it
     # §9: attaches the OTel/structured-logging fallback only when LangSmith
     # tracing isn't already active — same shape cli.py's run_agent uses,
     # the single choke point both chat and stream go through here.
@@ -404,7 +410,7 @@ def build_app(
         )
         result = await graph.ainvoke(
             invoke_input,
-            config=_invoke_config(thread_id, identity=body.identity, workspace=body.workspace),
+            config=_invoke_config(thread_id, identity=body.identity, workspace=body.workspace, depth=body.depth),
         )
         if "__interrupt__" in result:
             return ChatResponse(interrupt=result["__interrupt__"][0].value, thread_id=thread_id)
@@ -423,14 +429,17 @@ def build_app(
                 async for namespace, chunk in graph.astream(
                     {"messages": [HumanMessage(body.prompt)]},
                     config=_invoke_config(
-                        _resolve_thread_id(body.thread_id), identity=body.identity, workspace=body.workspace
+                        _resolve_thread_id(body.thread_id), identity=body.identity, workspace=body.workspace, depth=body.depth
                     ),
                     stream_mode="updates",
                     subgraphs=True,
                 ):
                     for event, payload in translator.translate(namespace, chunk):
                         yield sse(event, payload)
-                if not translator.answered and not translator.interrupted:
+                if not translator.answered and not translator.interrupted and translator.last_note:
+                    # A fast-depth supervisor run ends on its last worker: that worker's closing text is the answer.
+                    yield sse("answer", {"content": translator.last_note})
+                elif not translator.answered and not translator.interrupted:
                     yield sse("error", {"message": "The agent finished without producing an answer."})
             except Exception as exc:  # the page must learn the run failed, not sit on a cursor
                 yield sse("error", {"message": f"{type(exc).__name__}: {exc}"})
@@ -443,7 +452,7 @@ def build_app(
             async for chunk in graph.astream(
                 {"messages": [HumanMessage(body.prompt)]},
                 config=_invoke_config(
-                    _resolve_thread_id(body.thread_id), identity=body.identity, workspace=body.workspace
+                    _resolve_thread_id(body.thread_id), identity=body.identity, workspace=body.workspace, depth=body.depth
                 ),
                 stream_mode=stream_mode,
             ):
