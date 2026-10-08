@@ -213,7 +213,8 @@ def test_chat_returns_the_workers_text_in_fast_depth(monkeypatch, tmp_path):
     assert response.status_code == 200 and response.json()["response"] == WORKER_TEXT
 
 
-def test_the_page_offers_the_depth_choice_and_sends_it_only_when_chosen():
+def test_the_page_defaults_to_fast_and_always_sends_the_depth_it_shows():
     page = (Path(__file__).resolve().parent.parent / "framework" / "static" / "index.html").read_text()
-    assert 'id="depth-select"' in page and "...depthField()" in page
-    assert 'return depth ? { depth } : {};' in page
+    menu = page[page.index('id="depth-select"'):page.index("</select>", page.index('id="depth-select"'))]
+    assert '<option value="fast" selected>' in menu and '<option value="thorough">' in menu and 'value=""' not in menu
+    assert "...depthField()" in page and 'return { depth: document.getElementById("depth-select").value };' in page

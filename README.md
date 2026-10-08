@@ -240,7 +240,7 @@ max_hops: 3           # hand-offs to a worker per question; unset means no limit
 - **`thorough`**: as before. `max_hops` caps the hand-offs: at the limit the supervisor is told no more workers are available and must
   answer; if it still names a worker, the last worker report becomes the answer.
 - **Per request**: `"depth": "fast"` or `"thorough"` in the body of `/agents/<name>/stream` and `/agents/<name>/chat` overrides
-  `default_depth`; the chat page has a Depth menu (auto = the agent's default). Both fields apply only to `graph: supervisor`.
+  `default_depth`; the chat page has a Depth menu (fast is preselected and always sent; a single-graph agent ignores it). Both fields apply only to `graph: supervisor`.
 
 `uv run pytest -q tests/test_supervisor_depth.py` checks all of it. How much time it saves was measured on one agent
 (`langgraph-agent-libby`'s `PROJECT.md`), not here.
