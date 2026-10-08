@@ -28,7 +28,10 @@
 # hand if Apple ever republishes this image and you want the newer one —
 # don't drop back to a bare tag to "simplify" this, it reintroduces the
 # exact failure this pin exists to avoid.
-FROM docker.apple.com/base-images/ubi10-minimal/python3.11-runtime@sha256:4ee978d67df703d356f49931613f1d74f6fc81f5829e0381fc489539be19bd16
+#
+# Republished again 2026-10-08 (python 3.11.17-120, created about 13 hours before the pull): the previous pin, 4ee978d6, was no longer
+# resolvable. The current digest is the top-level `digest` of `vessel image inspect` on the image after a `vessel pull`.
+FROM docker.apple.com/base-images/ubi10-minimal/python3.11-runtime@sha256:bd81692921fda92bf2ce96553e8d1b792d8e9b8c3fd96e80b43cc386dc182d7d
 USER root
 WORKDIR /app
 
