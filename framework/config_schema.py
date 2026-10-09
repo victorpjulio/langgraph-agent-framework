@@ -303,11 +303,15 @@ class AgentConfig(BaseModel):
     # calls a tool. At most one extra model call, and only when the defect happens. Wrong for an agent that is often right to
     # answer without a tool (a chat agent), so it is opt-in.
     require_tool_use: bool = False
+    # `graph: single` only. At most this many tool calls per question (a question is everything after the latest human message). At the
+    # limit the model is called once more with no tools and told to answer from what it has found and to say what it could not find;
+    # without a limit a small model can search for a document that is not there until the step limit ends the run with no answer at all.
+    max_tool_calls: int | None = Field(default=None, ge=1)
 
     @model_validator(mode="after")
     def _check_require_tool_use_is_for_single_graphs(self) -> "AgentConfig":
-        if self.require_tool_use and self.graph != "single":
-            raise ValueError("require_tool_use only applies to graph: single")
+        if (self.require_tool_use or self.max_tool_calls is not None) and self.graph != "single":
+            raise ValueError("require_tool_use and max_tool_calls only apply to graph: single")
         return self
 
     @model_validator(mode="after")

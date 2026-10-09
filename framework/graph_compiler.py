@@ -291,6 +291,16 @@ def _tool_used_this_turn(messages: list) -> bool:
     return False
 
 
+def _tool_calls_this_turn(messages: list) -> int:
+    """Tool results since the latest human message."""
+    n = 0
+    for m in reversed(messages):
+        if isinstance(m, HumanMessage):
+            break
+        n += isinstance(m, ToolMessage)
+    return n
+
+
 def _compile_single_graph(
     config: AgentConfig,
     tool_registry: ToolRegistry,
@@ -318,9 +328,19 @@ def _compile_single_graph(
     def _with_extra_system_messages(messages: list) -> list:
         return [*extra_system_messages, *messages] if extra_system_messages else messages
 
-    def _invoke(invoke: Callable[[list], Any], state_messages: list) -> Any:
-        """One model call, plus (require_tool_use) one retry if it answered without a tool when none had been used this turn."""
+    def _invoke(invoke: Callable[[list], Any], state_messages: list, invoke_without_tools: Callable[[list], Any]) -> Any:
+        """One model call. With max_tool_calls: at the limit, a call with no tools and an instruction to answer from what was found.
+        With require_tool_use: one retry if it answered without a tool when none had been used this turn."""
         messages = _with_extra_system_messages(state_messages)
+        if config.max_tool_calls is not None and _tool_calls_this_turn(state_messages) >= config.max_tool_calls:
+            wrap_up = HumanMessage(
+                f"You have used {config.max_tool_calls} tool call{'s' if config.max_tool_calls != 1 else ''}, which is the limit for one question. "
+                "Do not call any more tools. Answer now from the results above. Say plainly what you found, and what you could not find or confirm."
+            )
+            reply = invoke_without_tools([*messages, wrap_up])
+            if reply.tool_calls:  # a model that asks for a tool anyway gets no tool run: its text, or a plain statement, is the answer
+                return AIMessage(content=reply.content or f"I used all {config.max_tool_calls} tool calls allowed for one question without reaching an answer.")
+            return reply
         reply = invoke(messages)
         if not (config.require_tool_use and tools) or reply.tool_calls or _tool_used_this_turn(state_messages):
             return reply
@@ -339,7 +359,7 @@ def _compile_single_graph(
         bound_model = model.bind_tools(tools) if tools else model
 
         def call_model(state: AgentState) -> dict[str, Any]:
-            return {"messages": [_invoke(bound_model.invoke, state["messages"])]}
+            return {"messages": [_invoke(bound_model.invoke, state["messages"], model.invoke)]}
 
     elif config.model_router is not None:
         # §14: fresh resolution every time this node runs, not once here.
@@ -350,15 +370,22 @@ def _compile_single_graph(
                 tools=tools,
                 tracker=reliability_tracker,
             )
-            return {"messages": [_invoke(routed_model.invoke, state["messages"])]}
+            unbound = (
+                resolve_router_model(config.model_router, state["messages"], tools=[], tracker=reliability_tracker)
+                if config.max_tool_calls is not None
+                else routed_model
+            )
+            return {"messages": [_invoke(routed_model.invoke, state["messages"], unbound.invoke)]}
 
     else:
         bound_model = resolve_agent_model(
             config, tools, reliability_tracker=reliability_tracker
         )
 
+        unbound_model = resolve_agent_model(config, [], reliability_tracker=reliability_tracker) if config.max_tool_calls is not None else None
+
         def call_model(state: AgentState) -> dict[str, Any]:
-            return {"messages": [_invoke(bound_model.invoke, state["messages"])]}
+            return {"messages": [_invoke(bound_model.invoke, state["messages"], unbound_model.invoke if unbound_model else bound_model.invoke)]}
 
     builder = StateGraph(AgentState)
     builder.add_node("agent", call_model)

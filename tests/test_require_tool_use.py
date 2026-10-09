@@ -94,6 +94,6 @@ def test_an_agent_without_tools_is_never_retried():
 
 
 def test_it_is_rejected_on_a_graph_that_is_not_single():
-    with pytest.raises(ValidationError, match="only applies to graph: single"):
+    with pytest.raises(ValidationError, match="only apply to graph: single"):
         AgentConfig(name="x", model=ModelConfig(provider="anthropic", model="m"), graph="supervisor",
                     workers=[{"name": "w", "config": "w.yaml"}], require_tool_use=True)

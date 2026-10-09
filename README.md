@@ -260,6 +260,18 @@ is off by default, and it is rejected on any graph that is not `single` (set it 
 `uv run pytest -q tests/test_require_tool_use.py` checks it. What it does to a real model is measured in
 `langgraph-agent-libby`'s `PROJECT.md`, not here; `tool_choice: required` would be simpler but the local server ignores it.
 
+**`max_tool_calls`: a limit on looking.** Also `graph: single` only:
+
+```yaml
+max_tool_calls: 4
+```
+
+At most that many tool calls per question (tool results since the latest human message). When the model would make the next one, it is
+called instead with no tools and told, in a message that is not stored, to answer from what it has found and say what it could not find
+or confirm. If it asks for a tool anyway, none runs and its text (or a plain statement that the limit was reached) is the answer. Without a
+limit a small model can search for something that is not there until LangGraph's step limit ends the run with no answer. It composes with
+`require_tool_use`. `uv run pytest -q tests/test_max_tool_calls.py` checks it; the effect on a real model is in `langgraph-agent-libby`'s `PROJECT.md`.
+
 ### Tools (`framework/tool_registry.py`)
 
 `tools:` is a list of plain names (resolved against a colocated `tools.py`'s `TOOLS`)
