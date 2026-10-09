@@ -245,6 +245,21 @@ max_hops: 3           # hand-offs to a worker per question; unset means no limit
 `uv run pytest -q tests/test_supervisor_depth.py` checks all of it. How much time it saves was measured on one agent
 (`langgraph-agent-libby`'s `PROJECT.md`), not here.
 
+**`require_tool_use`: a retry for a model that answers without looking.** A small model asked something its tools could answer
+sometimes replies from nothing ("I have no access to your files") and never calls a tool. On a `graph: single` agent, 
+
+```yaml
+require_tool_use: true
+```
+
+makes the framework check the first reply of a turn: if it has no tool call and no tool has been used yet this turn, the model is
+called once more with the refusal and a plain instruction naming its tools ("You have not used a tool yet. Your tools are …"). The
+retry replaces the first reply only if it calls a tool, and neither the refusal nor the instruction is stored in the conversation.
+At most one extra model call, only when the defect happens. It is wrong for an agent that is often right to answer without a tool, so it
+is off by default, and it is rejected on any graph that is not `single` (set it on a supervisor's worker, not the supervisor).
+`uv run pytest -q tests/test_require_tool_use.py` checks it. What it does to a real model is measured in
+`langgraph-agent-libby`'s `PROJECT.md`, not here; `tool_choice: required` would be simpler but the local server ignores it.
+
 ### Tools (`framework/tool_registry.py`)
 
 `tools:` is a list of plain names (resolved against a colocated `tools.py`'s `TOOLS`)

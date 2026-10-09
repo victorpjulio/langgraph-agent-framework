@@ -15,7 +15,7 @@ once at compile time — only there is there real conversation content to route 
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Annotated, Any
+from typing import Annotated, Any, Callable
 
 from langgraph.checkpoint.base import BaseCheckpointSaver
 from langgraph.graph import END, START, StateGraph
@@ -24,7 +24,7 @@ from langgraph.graph.state import CompiledStateGraph
 from langgraph.prebuilt import ToolNode, tools_condition
 from langgraph.store.base import BaseStore
 from langchain_core.language_models.chat_models import BaseChatModel
-from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
+from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
 from langchain_core.runnables import Runnable, RunnableConfig
 from langchain_core.tools import BaseTool
 from pydantic import BaseModel
@@ -281,6 +281,16 @@ def resolve_agent_tools(
     return tools, extra_system_messages, tool_authorizations, authorizer
 
 
+def _tool_used_this_turn(messages: list) -> bool:
+    """A tool result after the latest human message: the model has already looked at something this turn."""
+    for m in reversed(messages):
+        if isinstance(m, ToolMessage):
+            return True
+        if isinstance(m, HumanMessage):
+            return False
+    return False
+
+
 def _compile_single_graph(
     config: AgentConfig,
     tool_registry: ToolRegistry,
@@ -308,6 +318,20 @@ def _compile_single_graph(
     def _with_extra_system_messages(messages: list) -> list:
         return [*extra_system_messages, *messages] if extra_system_messages else messages
 
+    def _invoke(invoke: Callable[[list], Any], state_messages: list) -> Any:
+        """One model call, plus (require_tool_use) one retry if it answered without a tool when none had been used this turn."""
+        messages = _with_extra_system_messages(state_messages)
+        reply = invoke(messages)
+        if not (config.require_tool_use and tools) or reply.tool_calls or _tool_used_this_turn(state_messages):
+            return reply
+        nudge = HumanMessage(
+            "You have not used a tool yet. Your tools are "
+            + ", ".join(t.name for t in tools)
+            + ". Call one of them now to look for what was asked, then answer from its result."
+        )
+        retry = invoke([*messages, reply, nudge])  # the refusal and the nudge are shown to the model once and never stored in the conversation
+        return retry if retry.tool_calls else reply
+
     if model is not None:
         # test-injection seam: the caller supplied a model directly, so there's
         # no fallback/routing to do — bind tools ourselves rather than going
@@ -315,7 +339,7 @@ def _compile_single_graph(
         bound_model = model.bind_tools(tools) if tools else model
 
         def call_model(state: AgentState) -> dict[str, Any]:
-            return {"messages": [bound_model.invoke(_with_extra_system_messages(state["messages"]))]}
+            return {"messages": [_invoke(bound_model.invoke, state["messages"])]}
 
     elif config.model_router is not None:
         # §14: fresh resolution every time this node runs, not once here.
@@ -326,7 +350,7 @@ def _compile_single_graph(
                 tools=tools,
                 tracker=reliability_tracker,
             )
-            return {"messages": [routed_model.invoke(_with_extra_system_messages(state["messages"]))]}
+            return {"messages": [_invoke(routed_model.invoke, state["messages"])]}
 
     else:
         bound_model = resolve_agent_model(
@@ -334,7 +358,7 @@ def _compile_single_graph(
         )
 
         def call_model(state: AgentState) -> dict[str, Any]:
-            return {"messages": [bound_model.invoke(_with_extra_system_messages(state["messages"]))]}
+            return {"messages": [_invoke(bound_model.invoke, state["messages"])]}
 
     builder = StateGraph(AgentState)
     builder.add_node("agent", call_model)
