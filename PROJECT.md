@@ -4,9 +4,7 @@ How to install, run and configure it is in [`README.md`](README.md). Per-compone
 code comments cite) is in [`docs/design.md`](docs/design.md). Hand-confirmed gotchas are in
 [`CLAUDE.md`](CLAUDE.md). This file tracks status, milestones, decisions and open questions.
 
-**Status as of 2026-10-03: v0.9.1 shipped. v0.10 (`graph_skill`) is planned with no forcing function yet.
-The suite is run with `uv run pytest -q`; one test is a known failure when no MCP HTTP server is listening (see Known issues). No counts are
-written here, because they go stale.**
+**Status as of 2026-10-10: v0.9.1 shipped, plus four additions since (not tagged): the chat UI renders Markdown without `innerHTML`; a supervisor has `default_depth` (fast or thorough) and `max_hops`, a request can set `depth`, and the page has a Depth menu; a single-graph agent can set `require_tool_use` (one retry when it answers without a tool) and `max_tool_calls` (a limit per question). All four are built, tested and deployed in Libby and Opie's containers except the last two, which are committed and in the last image build but not yet seen live. v0.10 (`graph_skill`) is planned with no forcing function yet. The suite is run with `uv run pytest -q`; one test is a known failure when no MCP HTTP server is listening (see Known issues). No counts are written here, because they go stale.**
 
 ## Scope
 
@@ -26,13 +24,13 @@ graphs are not Python objects — the job is compiling a declarative config into
 | § | Component | Status | Module |
 |---|---|---|---|
 | 1 | Config schema and loader (`extends`, `${VAR}` / `${VAR:-default}` interpolation) | built | `config_schema.py` |
-| 2 | Graph compiler | `single` and `supervisor` built, nested to any depth. **`pipeline` and custom graph-builder refs not built** (raise `NotImplementedError`) | `graph_compiler.py` |
+| 2 | Graph compiler | `single` and `supervisor` built, nested to any depth; a supervisor takes `default_depth` and `max_hops`, a single graph `require_tool_use` and `max_tool_calls` (README, "Depth" and following). **`pipeline` and custom graph-builder refs not built** (raise `NotImplementedError`) | `graph_compiler.py` |
 | 3 | Tool registry: native, MCP (stdio, streamable-http, SSE), `type: a2a` client, `a2a_skills` server side; `ToolInputError` for recoverable argument errors | built. `graph_skill` not built (v0.10) | `tool_registry.py` |
 | 4 | Model providers: anthropic, openai, ollama, google_genai, google_vertexai, bedrock, bedrock_converse, plus fallback | built | `model_provider.py` |
 | 5 | Persistence: SQLite and Postgres checkpointers | built | `cli.py` |
 | 6 | Human-in-the-loop approval gates (`requires_approval`) | built over `/chat` and the CLI; **not over `/stream` or the chat UI** | `approval.py` |
 | 7 | CLI: `list`, `run`, `serve`, standalone `serve <agent>` | built. **`run -i` not built** | `cli.py` |
-| 8 | HTTP server: chat, SSE streaming, skills; `NoAuth`, `ApiKeyAuth`, `OidcAuth` | built | `server.py` |
+| 8 | HTTP server: chat, SSE streaming, skills; `NoAuth`, `ApiKeyAuth`, `OidcAuth`; `depth` on `/chat` and `/stream` | built | `server.py` |
 | 9 | Observability: LangSmith, with an OpenTelemetry fallback | built | `observability.py` |
 | 10 | Corpus: lazy skills, inlined skills, guidebooks. **Plugins tier not built**; per-tool skills tier deliberately not built | built (as noted) | `skill_registry.py`, `inlined_skills.py`, `guidebook.py` |
 | 11 | Testing: fake models and embeddings, no real provider calls | in place | `tests/` |
@@ -41,7 +39,7 @@ graphs are not Python objects — the job is compiling a declarative config into
 | 14 | Dynamic model routing (`criteria`) with a shared `ReliabilityTracker` | built. **`strategy: custom` is implemented but its routing path is untested** (only its config validation is) | `model_router.py`, `reliability.py` |
 | 15 | Resource authorization: identity propagation, pluggable `Authorizer`, `authorize` node | built. "Filter a result set by access" not built | `authorization.py` |
 | 16 | Curated tool access: three static allow/deny layers | built | `tool_access.py` |
-| 17 | Static chat UI served at `GET /` | built | `static/index.html`, `server.py` |
+| 17 | Static chat UI served at `GET /` | built; renders Markdown (tables, lists, code, http(s) links) by building DOM nodes, never `innerHTML` (`tests/test_markdown_render.py`, needs Node); a Depth menu (fast preselected) sent with every request | `static/index.html`, `server.py` |
 
 ## Milestones
 
@@ -58,6 +56,7 @@ graphs are not Python objects — the job is compiling a declarative config into
 | Hardening | Driven by real container deployment: `${VAR}` interpolation in configs; `OidcAuth` imports `jwt` lazily (a module-level import crashed with `SIGILL` in a virtualized ARM64 container); Dockerfile on an internal base image, digest-pinned, installing from an offline wheelhouse; `docker-entrypoint.sh` to repair in-container DNS (it reads the default gateway from `/proc/net/route` because the image has no `ip`, uses it as the resolver with 1.1.1.1 as a fallback and `options timeout:2 attempts:2`, and honours a `DNS_SERVERS` override; pinned by `tests/test_docker_entrypoint.py`, and verified end to end by `platform-agent-infra/scripts/smoke.py`); supervisor prompt hardened against abbreviated worker names and, later, against writing an instruction or an echo as the final answer; `ToolInputError` so a model's bad tool argument is recoverable instead of fatal | ✅ |
 | v0.9 | Static chat UI, live-verified in Chrome: real per-token streaming, multi-turn, agent dropdown. Safari showed the pre-fix failure and has not been re-tested | ✅ |
 | v0.9.1 | Chat UI rebuilt on a structured `events` stream: tool activity panel, inline tool pills, connection indicator, no raw supervisor JSON. Logic verified by running the page script in Node against recorded event streams and against a real agent's events; **looked at in a browser by the user on 2026-10-02 (screenshot: panel, pills, connection status all working)**. A nested-supervisor bug (every tool call repeated once per level, found by streaming Opie) was fixed afterwards (`framework/stream_events.py`, deduped by message id); which image the running containers were built from is not recorded here (`vessel-build-and-run.sh` prints the commit it built from) | ✅ |
+| v0.9.2 | Not tagged. Chat UI Markdown rendering (2026-10-08); supervisor depth modes and hop limit, request `depth`, the Depth menu (2026-10-08); `require_tool_use` and `max_tool_calls` (2026-10-09). Each has its own test file (`test_markdown_render.py`, `test_supervisor_depth.py`, `test_require_tool_use.py`, `test_max_tool_calls.py`) and each decision in the new logic was mutation-checked. What they do to a real model is measured in `langgraph-agent-libby`'s `PROJECT.md`, not here. Depth and the Markdown page are live in Libby's and Opie's containers; the two single-graph settings are in the last image build (2026-10-10) and not yet seen live | ✅ built; live check partial |
 | v0.10 | `graph_skill`: expose a whole agent's compiled graph as one A2A skill (design in `docs/design.md` §3) | planned |
 
 **Bugs that live runs caught but unit tests could not:** a missing `thread_id`
@@ -119,6 +118,7 @@ Each has no forcing function yet; none is a forgotten gap.
   (`model_router.py`) but has never been exercised.
 - `docs/design.md` narrates the design as it evolved and lags the code in places (§14 describes `strategy: custom` as a
   future escape hatch, though it is implemented). Where it disagrees with the code or this file, those win.
+- **Fast depth sidesteps the above for the cost of review.** In fast depth the worker's closing text is the answer and the supervisor is not called again; its rewrite was 44 of 70 s in one measured Libby question, and the worker's text matched it on the six questions compared (Libby's `PROJECT.md`). A worker's wrong answer then reaches the user unreviewed, and a question that needs two workers gets only the first one's answer.
 - **The supervisor's answer still travels in `task`.** The FINISH rules in its prompt took defect runs from 11/44 to
   0/44 on a local 9B model, but that is a prompt, not a structural guarantee: a model that ignores it reproduces the
   problem, and rewording the same rules (instead of using the validated text) gave 3/44 defects.
@@ -161,3 +161,5 @@ Each has no forcing function yet; none is a forgotten gap.
 - **Should the supervisor's final answer stop travelling in `task`?** A separate plain-text final-answer step would
   remove the overloaded field, at the cost of one extra model call per turn and changes to every test that scripts
   supervisor decisions. Revisit if the prompt fix proves fragile on other models.
+- **Should the chat page's Depth menu follow each agent's own `default_depth`?** It sends fast to every agent today; Opie's config says thorough, and one Opie DNS question was checked in both depths (6 s fast, 9 s thorough). Needs `/agents` to expose the default.
+- **Is a retry the right way to make a small model look?** `require_tool_use` retries once with an instruction; it worked in a test (17 of 18 retries then called a tool) but the local server ignores `tool_choice: required`, which would be simpler. Re-test `tool_choice` when oMLX changes.

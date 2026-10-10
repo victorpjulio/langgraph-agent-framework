@@ -414,7 +414,7 @@ uv run python -m framework --agents-dir examples/agents serve --port 8000
 # open http://localhost:8000/ in a browser
 ```
 
-Picks any served agent from a dropdown (`GET /agents`), streams the run over `/stream`
+Has a Depth menu (fast, preselected, or thorough; see "Depth" under the supervisor topology) that is sent with every request and only matters to a `graph: supervisor` agent. Picks any served agent from a dropdown (`GET /agents`), streams the run over `/stream`
 in `events` mode (below), and keeps one conversation per agent via a client-
 generated `thread_id` — no server-side session state beyond the checkpointer each
 agent already has. `GET /` itself needs no auth (the page carries no secret); if
