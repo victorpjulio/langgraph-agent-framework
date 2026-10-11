@@ -213,8 +213,85 @@ def test_chat_returns_the_workers_text_in_fast_depth(monkeypatch, tmp_path):
     assert response.status_code == 200 and response.json()["response"] == WORKER_TEXT
 
 
-def test_the_page_defaults_to_fast_and_always_sends_the_depth_it_shows():
+# --- GET /agents/{name} and the page's menu ----------------------------------------------------------------------------
+
+
+def test_agent_details_say_what_kind_of_agent_it_is_and_a_supervisors_depth_settings(monkeypatch, tmp_path):
+    client, _ = _client(monkeypatch, tmp_path, [], extra="default_depth: fast\nmax_hops: 2\n")
+    response = client.get("/agents/triage")
+    assert response.status_code == 200
+    assert response.json() == {"name": "triage", "graph": "supervisor", "default_depth": "fast", "max_hops": 2}
+
+
+def test_a_supervisor_without_settings_reports_the_defaults(monkeypatch, tmp_path):
+    client, _ = _client(monkeypatch, tmp_path, [])
+    assert client.get("/agents/triage").json() == {"name": "triage", "graph": "supervisor", "default_depth": "thorough", "max_hops": None}
+
+
+def test_a_single_graph_agent_reports_no_depth_fields():
+    from tests.test_server import _app
+
+    assert TestClient(_app()).get("/agents/echo-agent").json() == {"name": "echo-agent", "graph": "single"}
+
+
+def test_an_unknown_agent_is_a_404_like_every_other_per_agent_route():
+    from tests.test_server import _app
+
+    assert TestClient(_app()).get("/agents/nobody").status_code == 404
+
+
+def test_agent_details_need_the_same_token_as_the_other_routes(monkeypatch, tmp_path):
+    from framework.server import ApiKeyAuth
+
+    supervisor = FakeStructuredOutputChatModel(messages=iter([]))
+    monkeypatch.setattr("framework.model_provider.resolve_model", lambda mc: supervisor)
+    monkeypatch.setattr("framework.graph_compiler.resolve_model", lambda mc: supervisor)
+    app = build_app(_agents_dir(tmp_path), skills_dir=tmp_path / "skills", checkpointer=InMemorySaver(), memory_store=InMemoryStore(), auth=ApiKeyAuth("secret"))
+    client = TestClient(app)
+    assert client.get("/agents/triage").status_code == 401
+    assert client.get("/agents/triage", headers={"Authorization": "Bearer secret"}).status_code == 200
+
+
+def _menus(*infos):
+    import shutil
+    import subprocess
+
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("node is not installed")
+    driver = Path(__file__).resolve().parent / "js" / "depth_driver.js"
+    page = Path(__file__).resolve().parent.parent / "framework" / "static" / "index.html"
+    done = subprocess.run([node, str(driver), str(page)], input=json.dumps([{"info": i} for i in infos]), capture_output=True, text=True, timeout=30)
+    assert done.returncode == 0, done.stderr
+    return json.loads(done.stdout)
+
+
+def test_the_menu_is_shown_only_for_a_supervisor_and_starts_at_its_own_default():
+    fast, thorough, single, unknown = _menus(
+        {"graph": "supervisor", "default_depth": "fast", "max_hops": 3},
+        {"graph": "supervisor", "default_depth": "thorough", "max_hops": None},
+        {"graph": "single"},
+        None,
+    )
+    assert fast["visible"] and fast["value"] == "fast" and not single["visible"] and not unknown["visible"]
+    assert thorough["visible"] and thorough["value"] == "thorough"
+
+
+def test_the_labels_say_what_each_choice_costs_and_use_the_agents_own_hop_limit():
+    three, one, none = (m["labels"] for m in _menus(
+        {"graph": "supervisor", "default_depth": "fast", "max_hops": 3},
+        {"graph": "supervisor", "default_depth": "fast", "max_hops": 1},
+        {"graph": "supervisor", "default_depth": "fast", "max_hops": None}))
+    assert three["fast"] == "Fast: one worker, answer as written"
+    assert "up to 3 times" in three["thorough"] and "rewrites" in three["thorough"] and "slower" in three["thorough"]
+    assert "up to 1 time," in one["thorough"] and "any number of times" in none["thorough"]
+
+
+def test_the_page_asks_for_the_agents_details_on_load_and_on_change_and_sends_depth_only_while_shown():
     page = (Path(__file__).resolve().parent.parent / "framework" / "static" / "index.html").read_text()
     menu = page[page.index('id="depth-select"'):page.index("</select>", page.index('id="depth-select"'))]
-    assert '<option value="fast" selected>' in menu and '<option value="thorough">' in menu and 'value=""' not in menu
-    assert "...depthField()" in page and 'return { depth: document.getElementById("depth-select").value };' in page
+    assert " hidden " in menu and '<option value="fast" selected>' in menu and '<option value="thorough">' in menu  # unknown kind: hidden, fast
+    assert "await applyAgentInfo(state.selectedAgent);" in page  # on load
+    assert 'applyAgentInfo(state.selectedAgent); newConversation();' in page  # when the agent changes
+    assert "return select.hidden ? {} : { depth: select.value };" in page and "...depthField()" in page
+

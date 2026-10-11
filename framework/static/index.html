@@ -229,8 +229,8 @@
     <h1>langgraph-agent-framework</h1>
     <select id="agent-select"><option value="">Loading agents…</option></select>
     <input id="token-input" type="password" placeholder="Bearer token (optional)">
-    <select id="depth-select" title="Fast: the worker's answer is final (the supervisor only picks the worker). Thorough: the supervisor reads the report, may ask more workers, and writes the answer. Only supervisor agents use this.">
-      <option value="fast" selected>Depth: fast</option><option value="thorough">Depth: thorough</option>
+    <select id="depth-select" hidden title="What happens after a worker answers. Fast: its answer is final. Thorough: the supervisor reads it, may ask again, and writes the answer. Shown only for a supervisor agent.">
+      <option value="fast" selected>Fast</option><option value="thorough">Thorough</option>
     </select>
     <button id="new-conversation">New conversation</button>
     <span class="spacer"></span>
@@ -562,6 +562,7 @@ async function loadAgents() {
     }
     state.selectedAgent = state.agents[0];
     el.agentSelect.value = state.selectedAgent;
+    await applyAgentInfo(state.selectedAgent);
     newConversation();
     setConnection("connected", "Connected");
   } catch (err) {
@@ -652,9 +653,36 @@ function toolEnd(p) {
 // The browser's EventSource cannot send a POST body, so this reads fetch()'s stream and parses the SSE wire
 // format itself. sse_starlette separates lines with "\r\n", which never contains "\n\n", so normalise first
 // (CLAUDE.md records the hours this cost).
-// Always sent: the menu shows what will happen. A single-graph agent ignores it.
+// ==== depth:begin ====
+// What the Depth menu looks like for an agent, from GET /agents/<name>: shown only for a supervisor, starting at that agent's own default.
+function depthMenuFor(info) {
+  if (!info || info.graph !== "supervisor") return { visible: false, value: "fast", labels: { fast: "Fast", thorough: "Thorough" } };
+  const hops = info.max_hops == null ? "any number of times" : `up to ${info.max_hops} time${info.max_hops === 1 ? "" : "s"}`;
+  return {
+    visible: true,
+    value: info.default_depth === "thorough" ? "thorough" : "fast",
+    labels: { fast: "Fast: one worker, answer as written", thorough: `Thorough: may re-ask ${hops}, then rewrites (slower)` },
+  };
+}
+// ==== depth:end ====
+
+async function applyAgentInfo(name) {
+  let info = null;
+  try {
+    const res = await fetch(`/agents/${encodeURIComponent(name)}`, { headers: authHeaders() });
+    if (res.ok) info = await res.json();
+  } catch (err) { /* the menu is then hidden: nothing is sent for an agent whose kind is unknown */ }
+  const menu = depthMenuFor(info);
+  const select = $("depth-select");
+  for (const option of select.options) option.textContent = menu.labels[option.value];
+  select.value = menu.value;
+  select.hidden = !menu.visible;
+}
+
+// Sent only while the menu is shown: a single-graph agent ignores depth anyway.
 function depthField() {
-  return { depth: document.getElementById("depth-select").value };
+  const select = $("depth-select");
+  return select.hidden ? {} : { depth: select.value };
 }
 
 async function streamEvents(prompt, handle) {
@@ -757,7 +785,7 @@ async function sendMessage() {
   }
 }
 
-el.agentSelect.addEventListener("change", () => { state.selectedAgent = el.agentSelect.value; newConversation(); });
+el.agentSelect.addEventListener("change", () => { state.selectedAgent = el.agentSelect.value; applyAgentInfo(state.selectedAgent); newConversation(); });
 el.tokenInput.addEventListener("change", () => { state.token = el.tokenInput.value; localStorage.setItem("lgaf-token", state.token); loadAgents(); });
 el.newBtn.addEventListener("click", newConversation);
 el.send.addEventListener("click", sendMessage);

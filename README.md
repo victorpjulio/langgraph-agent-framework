@@ -240,7 +240,7 @@ max_hops: 3           # hand-offs to a worker per question; unset means no limit
 - **`thorough`**: as before. `max_hops` caps the hand-offs: at the limit the supervisor is told no more workers are available and must
   answer; if it still names a worker, the last worker report becomes the answer.
 - **Per request**: `"depth": "fast"` or `"thorough"` in the body of `/agents/<name>/stream` and `/agents/<name>/chat` overrides
-  `default_depth`; the chat page has a Depth menu (fast is preselected and always sent; a single-graph agent ignores it). Both fields apply only to `graph: supervisor`.
+  `default_depth`; the chat page has a Depth menu, shown only for a supervisor agent and starting at that agent's own `default_depth` (the page asks `GET /agents/<name>`, which returns `{name, graph}` and, for a supervisor, `default_depth` and `max_hops`). Its labels say what each choice does and use the agent's own hop limit. Both fields apply only to `graph: supervisor`.
 
 `uv run pytest -q tests/test_supervisor_depth.py` checks all of it. How much time it saves was measured on one agent
 (`langgraph-agent-libby`'s `PROJECT.md`), not here.
@@ -414,7 +414,7 @@ uv run python -m framework --agents-dir examples/agents serve --port 8000
 # open http://localhost:8000/ in a browser
 ```
 
-Has a Depth menu (fast, preselected, or thorough; see "Depth" under the supervisor topology) that is sent with every request and only matters to a `graph: supervisor` agent. Picks any served agent from a dropdown (`GET /agents`), streams the run over `/stream`
+Has a Depth menu (fast or thorough; see "Depth" under the supervisor topology) that appears only for a `graph: supervisor` agent, starts at that agent's own `default_depth`, and is sent with each request while shown. Picks any served agent from a dropdown (`GET /agents`), streams the run over `/stream`
 in `events` mode (below), and keeps one conversation per agent via a client-
 generated `thread_id` — no server-side session state beyond the checkpointer each
 agent already has. `GET /` itself needs no auth (the page carries no secret); if

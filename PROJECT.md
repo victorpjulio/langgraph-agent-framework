@@ -30,7 +30,7 @@ graphs are not Python objects — the job is compiling a declarative config into
 | 5 | Persistence: SQLite and Postgres checkpointers | built | `cli.py` |
 | 6 | Human-in-the-loop approval gates (`requires_approval`) | built over `/chat` and the CLI; **not over `/stream` or the chat UI** | `approval.py` |
 | 7 | CLI: `list`, `run`, `serve`, standalone `serve <agent>` | built. **`run -i` not built** | `cli.py` |
-| 8 | HTTP server: chat, SSE streaming, skills; `NoAuth`, `ApiKeyAuth`, `OidcAuth`; `depth` on `/chat` and `/stream` | built | `server.py` |
+| 8 | HTTP server: chat, SSE streaming, skills; `NoAuth`, `ApiKeyAuth`, `OidcAuth`; `depth` on `/chat` and `/stream`; `GET /agents/<name>` (graph kind and depth settings) | built | `server.py` |
 | 9 | Observability: LangSmith, with an OpenTelemetry fallback | built | `observability.py` |
 | 10 | Corpus: lazy skills, inlined skills, guidebooks. **Plugins tier not built**; per-tool skills tier deliberately not built | built (as noted) | `skill_registry.py`, `inlined_skills.py`, `guidebook.py` |
 | 11 | Testing: fake models and embeddings, no real provider calls | in place | `tests/` |
@@ -161,5 +161,5 @@ Each has no forcing function yet; none is a forgotten gap.
 - **Should the supervisor's final answer stop travelling in `task`?** A separate plain-text final-answer step would
   remove the overloaded field, at the cost of one extra model call per turn and changes to every test that scripts
   supervisor decisions. Revisit if the prompt fix proves fragile on other models.
-- **Should the chat page's Depth menu follow each agent's own `default_depth`?** It sends fast to every agent today; Opie's config says thorough, and one Opie DNS question was checked in both depths (6 s fast, 9 s thorough). Needs `/agents` to expose the default.
+- Resolved 2026-10-11: the chat page's Depth menu follows each agent's own `default_depth` and is hidden for agents that are not supervisors; it reads `GET /agents/<name>` (`graph`, `default_depth`, `max_hops`). Before, it sent fast to every agent, Opie included.
 - **Is a retry the right way to make a small model look?** `require_tool_use` retries once with an instruction; it worked in a test (17 of 18 retries then called a tool) but the local server ignores `tool_choice: required`, which would be simpler. Re-test `tool_choice` when oMLX changes.

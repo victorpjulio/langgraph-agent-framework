@@ -264,6 +264,9 @@ def build_app(
     reliability_tracker = ReliabilityTracker(store=memory_store)
 
     graphs: dict[str, CompiledStateGraph] = {}
+    # What the chat page needs to know about each agent without loading its config itself: its graph kind, and for a supervisor the depth it
+    # defaults to and its hop limit (GET /agents/{name}).
+    agent_info: dict[str, dict] = {}
     # §3/§8: a2a_skills[name] maps this agent's own exposed skill names to
     # the already-resolved tool objects behind them — built once here,
     # alongside compilation, via resolve_agent_tools() directly rather than
@@ -275,6 +278,9 @@ def build_app(
     for name in agent_names:
         agent_dir = agents_dir / name
         config = load_agent_config(agent_dir / "config.yaml")
+        agent_info[name] = {"name": name, "graph": config.graph}
+        if config.graph == "supervisor":
+            agent_info[name].update(default_depth=config.default_depth, max_hops=config.max_hops)
         tool_registry = build_tool_registry(agent_dir, mcp_policy=mcp_policy)
         precomputed_tools = resolve_agent_tools(
             config,
@@ -355,6 +361,11 @@ def build_app(
     @app.get("/agents", dependencies=[Depends(_require_auth)])
     def list_agents() -> dict[str, list[str]]:
         return {"agents": sorted(graphs)}
+
+    @app.get("/agents/{name}", dependencies=[Depends(_require_auth)])
+    def agent_details(name: str) -> dict:
+        _graph_for(name)  # the same 404 as every other per-agent route
+        return agent_info[name]
 
     @app.get("/agents/{name}/skills/{skill}/schema", dependencies=[Depends(_require_auth)])
     def skill_schema(name: str, skill: str) -> dict:
