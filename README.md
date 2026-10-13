@@ -175,7 +175,9 @@ tools: [web_search, calculator]   # replaces base's tools list, doesn't append
 built:
 
 **`single`** (default) — one ReAct loop: the model runs, and either calls a tool (loop
-back) or doesn't (finish).
+back) or doesn't (finish). Two optional settings, both off by default, guard the loop at its two
+ends (below): `require_tool_use` retries a model that answered without looking, and
+`max_tool_calls` makes it answer once it has looked enough.
 
 ```mermaid
 flowchart LR
@@ -183,11 +185,14 @@ flowchart LR
     agent -->|tool call| tools["tools"]
     tools --> agent
     agent -->|no tool call| END(["END"])
+    agent -.->|"first reply has no tool call and none used yet:<br/>one retry (require_tool_use)"| agent
+    agent -.->|"limit reached: called with no tools,<br/>told to answer (max_tool_calls)"| END
 ```
 
 **`supervisor`** — routes between independent worker agents instead. The supervisor
-node makes a structured `{next, task}` decision each turn; a worker runs once and
-control always returns to the supervisor:
+node makes a structured `{next, task}` decision each turn; a worker runs once and, in the default
+(`thorough`) depth, control returns to the supervisor. In `fast` depth the worker's reply is the answer and the
+run ends there (dotted lines; see "Depth" below):
 
 ```yaml
 # examples/agents/triage-supervisor/config.yaml
@@ -205,6 +210,8 @@ flowchart TD
     supervisor -->|"next: FINISH"| END(["END"])
     math --> supervisor
     research --> supervisor
+    math -.->|"depth: fast"| END
+    research -.->|"depth: fast"| END
 ```
 
 Each worker is an ordinary, independent `graph: single` config — `workers:` only
@@ -426,14 +433,15 @@ page makes will 401 the same as any other unauthenticated client.
 flowchart LR
     Browser["browser: GET /"] --> Page["static/index.html"]
     Page -->|"GET /agents"| List["agent dropdown"]
-    Page -->|"POST /agents/{name}/stream<br/>(fetch + hand-parsed SSE)"| Stream["route, tool calls, answer"]
+    Page -->|"GET /agents/{name}<br/>(graph kind, default_depth, max_hops)"| Menu["Depth menu<br/>(supervisor agents only)"]
+    Page -->|"POST /agents/{name}/stream<br/>{prompt, depth}<br/>(fetch + hand-parsed SSE)"| Stream["route, tool calls, answer<br/>(rendered as Markdown)"]
     Page -->|"GET /agents every 8s"| Conn["connection indicator"]
 ```
 
 The page shows what the agent is doing, not raw model output: a **Tool activity** panel on the right lists every tool
 call with its arguments, result, status and duration (click a pill in the chat to open its card), the supervisor's
 hand-offs appear as `→ worker` notes, a worker's closing text is a collapsed "reported" line, and the answer is one
-clean message. The header shows **Connected** (the server answered `GET /agents` within the last 8 seconds, which says
+clean message (in fast depth the answer is that same worker text). The header shows **Connected** (the server answered `GET /agents` within the last 8 seconds, which says
 nothing about the model), **Working**, or **Disconnected**. The answer arrives whole, not word by word: a supervisor's
 answer only exists inside its final structured decision, so there are no tokens to stream.
 
