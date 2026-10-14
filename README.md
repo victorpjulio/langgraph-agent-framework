@@ -271,7 +271,7 @@ scope:
 - If a worker has already answered when the model says `OUT_OF_SCOPE`, the worker's last report is the answer; declining then would discard it.
 - Without a `scope:` block the decision is not offered and naming it is an error. Applies only to `graph: supervisor`.
 
-`uv run pytest -q tests/test_supervisor_scope.py` checks it. How well one model decides was measured on one agent (`langgraph-agent-libby`'s `PROJECT.md`).
+`uv run pytest -q tests/test_supervisor_scope.py` checks it. **Measuring an agent's scope:** `uv run python -m framework.scope_check --agents-dir agents --agent NAME --questions evals/scope.json -n 3` asks the supervisor for its first decision only (no worker runs) on a question file whose sets each carry a pass rule: `none` (never declined), `most` (at least 90%), `few` (at most 10%) or `report`. Keep a tuning set and a held-out set apart, and do not put a held-out question's subject in the `covers` text. How well one model decides was measured on two agents (`langgraph-agent-libby` and `langgraph-agent-opie`, `PROJECT.md`).
 
 **`files`: links to the files an answer names.** An agent whose tools report file paths can let the chat page open them:
 
