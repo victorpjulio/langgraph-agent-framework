@@ -252,6 +252,27 @@ max_hops: 3           # hand-offs to a worker per question; unset means no limit
 `uv run pytest -q tests/test_supervisor_depth.py` checks all of it. How much time it saves was measured on one agent
 (`langgraph-agent-libby`'s `PROJECT.md`), not here.
 
+**`scope`: decline what the agent is not for.** A supervisor given nothing to say about an off-topic question sends it to a worker anyway,
+which searches, finds nothing, and says so after a long tool loop. With a `scope:` block the supervisor has a third decision:
+
+```yaml
+graph: supervisor
+scope:
+  covers: the household's own files, in these folders: Taxes (returns, W-2s); Insurance (auto, property); ...
+  reply: I can only help with the household's own files. That question is not about any of them.
+```
+
+- When the supervisor chooses `OUT_OF_SCOPE` before any worker has run, the answer is `reply`, word for word. The model writes none of it, so it
+  cannot be cut off, vary or invent an answer; a `task` the model also wrote is discarded. It is routed as `FINISH`, so the events stream and `/chat` show it
+  as the `answer`.
+- The prompt says to decline only a question that is clearly not about `covers`, and to treat anything that could plausibly be about it (loosely, or only by
+  a name) as in scope. A general question that touches a topic is therefore not declined as a rule; how it falls is the supervisor model's judgement,
+  so measure it on questions you care about.
+- If a worker has already answered when the model says `OUT_OF_SCOPE`, the worker's last report is the answer; declining then would discard it.
+- Without a `scope:` block the decision is not offered and naming it is an error. Applies only to `graph: supervisor`.
+
+`uv run pytest -q tests/test_supervisor_scope.py` checks it. How well one model decides was measured on one agent (`langgraph-agent-libby`'s `PROJECT.md`).
+
 **`require_tool_use`: a retry for a model that answers without looking.** A small model asked something its tools could answer
 sometimes replies from nothing ("I have no access to your files") and never calls a tool. On a `graph: single` agent, 
 

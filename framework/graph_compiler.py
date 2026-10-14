@@ -542,7 +542,8 @@ def _compile_supervisor_graph(
     # the prompt below mostly fixed both (CLAUDE.md). The exact wording matters: this text,
     # appended to the original sentence, had 0 defect runs in 44; a reworded version of the
     # same rules had 3 in 44. A prompt fix, not a structural one: the answer still travels in `task`.
-    quoted_names = ", ".join(f'"{name}"' for name in [*worker_names, "FINISH"])
+    decisions = [*worker_names, "FINISH", *(["OUT_OF_SCOPE"] if config.scope else [])]
+    quoted_names = ", ".join(f'"{name}"' for name in decisions)
     # Appended after the validated text, and only when a worker has a description, so an agent without any gets
     # exactly the prompt that was validated. A worker name alone misrouted a real agent: questions about what
     # documents say went to the worker named "files", which cannot read inside documents (PROJECT.md, libby).
@@ -565,6 +566,13 @@ def _compile_supervisor_graph(
             "repeat of the question. Do not choose FINISH before a worker has "
             "answered, unless the question needs no worker at all."
             + roles
+            + (
+                f" Scope: this agent is for {config.scope.covers.strip()} If the question is clearly not about any of that, set "
+                'next="OUT_OF_SCOPE" and leave `task` empty: do not answer it and do not choose a worker. If it could plausibly be '
+                "about it, even loosely or only by a name or a place, treat it as in scope and choose a worker as usual."
+                if config.scope
+                else ""
+            )
         )
     )
 
@@ -592,10 +600,21 @@ def _compile_supervisor_graph(
             # report is the answer; the run ends here either way, which is the point of the limit.
             reports = [m.content for m in state["messages"] if isinstance(m, AIMessage) and m.content]
             decision = SupervisorDecision(next="FINISH", task=reports[-1] if reports else decision.task)
+        if decision.next == "OUT_OF_SCOPE" and config.scope is not None:
+            if hops == 0:
+                # Declined before any worker ran: the answer is the configured reply, not model text. Routed as FINISH so everything
+                # downstream (the event stream, /chat) treats it as the final answer.
+                return {
+                    "messages": [AIMessage(content=config.scope.reply)],
+                    "scratch": {**scratch, "next": "FINISH", "turn": turn, "hops": hops, "out_of_scope": True},
+                }
+            # A worker has already answered this question, so declining now would throw its answer away: finish with its report.
+            reports = [m.content for m in state["messages"] if isinstance(m, AIMessage) and m.content]
+            decision = SupervisorDecision(next="FINISH", task=reports[-1] if reports else config.scope.reply)
         if decision.next != "FINISH" and decision.next not in worker_names:
             raise ValueError(
                 f"supervisor selected unknown worker {decision.next!r}; "
-                f"valid values: {[*worker_names, 'FINISH']}"
+                f"valid values: {decisions}"
             )
         # `task` means "the instruction for the next worker" when routing, and
         # "the final answer" when next == FINISH — uniformly just the message
@@ -605,7 +624,7 @@ def _compile_supervisor_graph(
         # of an answer.
         return {
             "messages": [AIMessage(content=decision.task)],
-            "scratch": {**scratch, "next": decision.next, "turn": turn, "hops": hops + (decision.next != "FINISH")},
+            "scratch": {**scratch, "next": decision.next, "turn": turn, "hops": hops + (decision.next != "FINISH"), "out_of_scope": False},
         }
 
     def _route_from_supervisor(state: AgentState) -> str:

@@ -260,6 +260,14 @@ class WorkerConfig(BaseModel):
     description: str | None = None
 
 
+class ScopeConfig(BaseModel):
+    """What a supervisor agent is for. A question that is clearly not about `covers` is answered with `reply`, word for word, and no worker runs.
+    The reply is configuration, not model output: it cannot be cut off, vary between runs or invent anything."""
+
+    covers: str = Field(min_length=1)  # what is in scope, in the supervisor's own words: topics with a short note on what each holds
+    reply: str = Field(min_length=1)  # shown to the user when the question is clearly outside it
+
+
 class AgentConfig(BaseModel):
     name: str
     model: ModelConfig | None = None
@@ -307,6 +315,8 @@ class AgentConfig(BaseModel):
     # limit the model is called once more with no tools and told to answer from what it has found and to say what it could not find;
     # without a limit a small model can search for a document that is not there until the step limit ends the run with no answer at all.
     max_tool_calls: int | None = Field(default=None, ge=1)
+    # `graph: supervisor` only. Lets the supervisor decline a question that is clearly not about `scope.covers` with the fixed `scope.reply`.
+    scope: ScopeConfig | None = None
 
     @model_validator(mode="after")
     def _check_require_tool_use_is_for_single_graphs(self) -> "AgentConfig":
@@ -316,8 +326,8 @@ class AgentConfig(BaseModel):
 
     @model_validator(mode="after")
     def _check_depth_fields_are_for_supervisors(self) -> "AgentConfig":
-        if self.graph != "supervisor" and ({"default_depth", "max_hops"} & self.model_fields_set):
-            raise ValueError("default_depth and max_hops only apply to graph: supervisor")
+        if self.graph != "supervisor" and ({"default_depth", "max_hops", "scope"} & self.model_fields_set):
+            raise ValueError("default_depth, max_hops and scope only apply to graph: supervisor")
         return self
 
     @model_validator(mode="after")
