@@ -31,7 +31,7 @@
 #
 # Republished again 2026-10-08 (python 3.11.17-120, created about 13 hours before the pull): the previous pin, 4ee978d6, was no longer
 # resolvable. The current digest is the top-level `digest` of `vessel image inspect` on the image after a `vessel pull`.
-FROM docker.apple.com/base-images/ubi10-minimal/python3.11-runtime@sha256:bd81692921fda92bf2ce96553e8d1b792d8e9b8c3fd96e80b43cc386dc182d7d
+FROM docker.apple.com/base-images/ubi10-minimal/python3.11-runtime@sha256:d2ea041c5d365b5fb0f9f7854a6765ae404140eb9f262520ece0a44e0532444c
 USER root
 WORKDIR /app
 
