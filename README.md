@@ -273,6 +273,29 @@ scope:
 
 `uv run pytest -q tests/test_supervisor_scope.py` checks it. How well one model decides was measured on one agent (`langgraph-agent-libby`'s `PROJECT.md`).
 
+**`files`: links to the files an answer names.** An agent whose tools report file paths can let the chat page open them:
+
+```yaml
+files:
+  root: /data/nas          # the directory the tools' paths are relative to
+  link_ttl_seconds: 28800  # default 8 hours
+```
+
+- **The model never writes a link.** The server reads every tool result of the run, collects each object with a string `path` (and `page`), and after the
+  `answer` sends one `sources` event listing the files **whose name the answer mentions** (at most 8; a name without its extension counts only if it is 8
+  characters or more). A path that is not a regular file under `root` gets no link, whatever the model said.
+- **`GET /files/<agent>/<path>?exp=…&sig=…` serves the file** with range support (video seeks), `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`
+  and `Cache-Control: private, no-store`. The page adds `#page=N` for a document hit, which a browser's PDF viewer honours (not verified in every browser).
+- **The signature is the authorisation**, because a link in a browser cannot carry a header; the route is outside `--auth`. It is an HMAC over agent, path and
+  expiry, keyed by a secret made at startup: links stop working when the server restarts, and after the TTL ("this link has expired; ask the question again").
+  A wrong signature is refused as invalid even when it is also late.
+- **What can be reached:** only regular files under `root`. `..`, absolute paths, NUL and a symlink that leaves `root` are refused. PDFs, images (not SVG), video, audio
+  and plain text open in the browser; everything else (HTML, SVG, Office files, unknown types) is sent as a download, because inline HTML or SVG would run with the
+  page's own origin and could call the API.
+- **Who can use a link:** anyone who has it, until it expires. The server listens where you tell it to; Libby publishes on `127.0.0.1` only.
+
+`uv run pytest -q tests/test_file_links.py` checks it, including that each of the checks above fails when removed.
+
 **`require_tool_use`: a retry for a model that answers without looking.** A small model asked something its tools could answer
 sometimes replies from nothing ("I have no access to your files") and never calls a tool. On a `graph: single` agent, 
 
@@ -457,6 +480,8 @@ flowchart LR
     Page -->|"GET /agents/{name}<br/>(graph kind, default_depth, max_hops)"| Menu["Depth menu<br/>(supervisor agents only)"]
     Page -->|"POST /agents/{name}/stream<br/>{prompt, depth}<br/>(fetch + hand-parsed SSE)"| Stream["route, tool calls, answer<br/>(rendered as Markdown)"]
     Page -->|"GET /agents every 8s"| Conn["connection indicator"]
+    Stream -->|"sources event<br/>(signed links)"| Files["file links under the answer"]
+    Files -->|"GET /files/{name}/{path}?exp&sig<br/>(no token: the signature is the authorisation)"| Serve["the file, from the agent's files root"]
 ```
 
 The page shows what the agent is doing, not raw model output: a **Tool activity** panel on the right lists every tool

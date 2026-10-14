@@ -151,6 +151,9 @@
   details.worker-note > div.md { white-space: normal; }
   details.worker-note > div { white-space: pre-wrap; margin-top: 4px; padding: 6px 10px; background: var(--surface-2); border-radius: 6px; overflow-wrap: anywhere; }
 
+  .sources { align-self: flex-start; font-size: 13px; max-width: 75%; overflow-wrap: anywhere; display: flex; flex-direction: column; gap: 2px; }
+  .sources .label { color: var(--text-muted); font-size: 12px; }
+  .sources a { color: inherit; }
   .result-bar {
     align-self: center;
     font-size: 12px;
@@ -653,6 +656,20 @@ function toolEnd(p) {
 // The browser's EventSource cannot send a POST body, so this reads fetch()'s stream and parses the SSE wire
 // format itself. sse_starlette separates lines with "\r\n", which never contains "\n\n", so normalise first
 // (CLAUDE.md records the hours this cost).
+// ==== sources:begin ====
+// The files an answer names, as links. The server makes the URLs (framework/file_links.py); this only refuses any that are not a same-origin
+// /files/ path, so nothing in an event can become a javascript: or off-site link. Returns [{href, text}].
+function sourceLinks(items) {
+  const out = [];
+  for (const it of Array.isArray(items) ? items : []) {
+    if (!it || typeof it.url !== "string" || !/^\/files\/[^/\s]+\//.test(it.url)) continue;
+    const page = Number.isInteger(it.page) && it.page > 0 ? ` · page ${it.page}` : "";
+    out.push({ href: it.url, text: `${String(it.path || it.name || "file")}${page}` });
+  }
+  return out;
+}
+// ==== sources:end ====
+
 // ==== depth:begin ====
 // What the Depth menu looks like for an agent, from GET /agents/<name>: shown only for a supervisor, starting at that agent's own default.
 function depthMenuFor(info) {
@@ -757,6 +774,18 @@ async function sendMessage() {
         answered = true;
         dropThinking();
         addMessage("assistant", p.content || "(empty answer)", true);
+      } else if (event === "sources") {
+        const links = sourceLinks(p.items);
+        if (links.length) {
+          const box = make("div", "sources");
+          box.appendChild(make("span", "label", links.length === 1 ? "File" : "Files"));
+          for (const l of links) {
+            const a = make("a", "", l.text);
+            a.href = l.href; a.target = "_blank"; a.rel = "noopener noreferrer";
+            box.appendChild(a);
+          }
+          put(box);
+        }
       } else if (event === "interrupt") {
         dropThinking();
         addMessage("assistant", `The agent paused and is waiting for approval:\n${JSON.stringify(p.value, null, 2)}`);

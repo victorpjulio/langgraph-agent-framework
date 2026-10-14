@@ -268,6 +268,13 @@ class ScopeConfig(BaseModel):
     reply: str = Field(min_length=1)  # shown to the user when the question is clearly outside it
 
 
+class FilesConfig(BaseModel):
+    """Lets the chat page link to the files an answer names. `root` is the directory the agent's tools report paths relative to."""
+
+    root: str = Field(min_length=1)
+    link_ttl_seconds: int = Field(default=28800, ge=60)  # how long a link works; 8 h, so a chat left open over lunch still opens its files
+
+
 class AgentConfig(BaseModel):
     name: str
     model: ModelConfig | None = None
@@ -317,6 +324,8 @@ class AgentConfig(BaseModel):
     max_tool_calls: int | None = Field(default=None, ge=1)
     # `graph: supervisor` only. Lets the supervisor decline a question that is clearly not about `scope.covers` with the fixed `scope.reply`.
     scope: ScopeConfig | None = None
+    # Any graph kind. See framework/file_links.py: links are made from the tool results, never written by the model.
+    files: FilesConfig | None = None
 
     @model_validator(mode="after")
     def _check_require_tool_use_is_for_single_graphs(self) -> "AgentConfig":

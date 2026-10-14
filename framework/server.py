@@ -60,6 +60,7 @@ from sse_starlette.sse import EventSourceResponse
 from framework.agent_loader import build_tool_registry, load_and_compile_agent
 from framework.cli import discover_agents
 from framework.config_schema import load_agent_config
+from framework.file_links import FileLinker, content_type
 from framework.graph_compiler import resolve_agent_tools
 from framework.observability import build_observability_callbacks
 from framework.reliability import ReliabilityTracker
@@ -264,6 +265,8 @@ def build_app(
     reliability_tracker = ReliabilityTracker(store=memory_store)
 
     graphs: dict[str, CompiledStateGraph] = {}
+    # Agents with a `files:` block get a linker (framework/file_links.py): the chat page shows signed links to the files an answer names.
+    linkers: dict[str, FileLinker] = {}
     # What the chat page needs to know about each agent without loading its config itself: its graph kind, and for a supervisor the depth it
     # defaults to and its hop limit (GET /agents/{name}).
     agent_info: dict[str, dict] = {}
@@ -279,6 +282,8 @@ def build_app(
         agent_dir = agents_dir / name
         config = load_agent_config(agent_dir / "config.yaml")
         agent_info[name] = {"name": name, "graph": config.graph}
+        if config.files is not None:
+            linkers[name] = FileLinker(Path(config.files.root), config.files.link_ttl_seconds)
         if config.graph == "supervisor":
             agent_info[name].update(default_depth=config.default_depth, max_hops=config.max_hops)
         tool_registry = build_tool_registry(agent_dir, mcp_policy=mcp_policy)
@@ -347,6 +352,7 @@ def build_app(
             ) from None
 
     app = FastAPI(title="langgraph-agent-framework")
+    app.state.file_linkers = linkers  # tests (and anything embedding the app) can sign links without going through a stream
 
     # §17: deliberately outside _require_auth — the static page carries no
     # secret of its own, only the API calls its own JS makes (/agents,
@@ -366,6 +372,29 @@ def build_app(
     def agent_details(name: str) -> dict:
         _graph_for(name)  # the same 404 as every other per-agent route
         return agent_info[name]
+
+    # Outside _require_auth on purpose: a link opened in a browser cannot carry a header, so the signed, expiring query string is the authorisation.
+    @app.get("/files/{name}/{path:path}")
+    def get_file(name: str, path: str, exp: int = 0, sig: str = "") -> FileResponse:
+        linker = linkers.get(name)
+        if linker is None:
+            raise HTTPException(status_code=404, detail="no files are served for this agent")
+        verdict = linker.check(name, path, exp, sig)
+        if verdict == "bad":
+            raise HTTPException(status_code=403, detail="this link is not valid")
+        if verdict == "expired":
+            raise HTTPException(status_code=403, detail="this link has expired; ask the question again to get a new one")
+        target = linker.resolve(path)
+        if target is None:
+            raise HTTPException(status_code=404, detail="that file is not available")
+        media_type, inline = content_type(target)
+        return FileResponse(
+            target,
+            media_type=media_type,
+            filename=None if inline else target.name,
+            content_disposition_type="inline" if inline else "attachment",
+            headers={"X-Content-Type-Options": "nosniff", "Referrer-Policy": "no-referrer", "Cache-Control": "private, no-store"},
+        )
 
     @app.get("/agents/{name}/skills/{skill}/schema", dependencies=[Depends(_require_auth)])
     def skill_schema(name: str, skill: str) -> dict:
@@ -427,6 +456,18 @@ def build_app(
             return ChatResponse(interrupt=result["__interrupt__"][0].value, thread_id=thread_id)
         return ChatResponse(response=result["messages"][-1].content, thread_id=thread_id)
 
+    def _sources_events(name: str, translator: EventTranslator, answer: str) -> list[dict]:
+        """One `sources` event, after the answer, when the agent serves files and the answer names some it found. Never raises: a link is a
+        convenience and must not turn a good answer into an error."""
+        linker = linkers.get(name)
+        if linker is None:
+            return []
+        try:
+            items = linker.sources(name, translator.found_paths, answer)
+        except Exception:
+            return []
+        return [sse("sources", {"items": items})] if items else []
+
     @app.post("/agents/{name}/stream", dependencies=[Depends(_require_auth)])
     async def stream(name: str, body: StreamRequest) -> EventSourceResponse:
         graph = _graph_for(name)
@@ -447,9 +488,14 @@ def build_app(
                 ):
                     for event, payload in translator.translate(namespace, chunk):
                         yield sse(event, payload)
+                        if event == "answer":
+                            for extra in _sources_events(name, translator, payload.get("content", "")):
+                                yield extra
                 if not translator.answered and not translator.interrupted and translator.last_note:
                     # A fast-depth supervisor run ends on its last worker: that worker's closing text is the answer.
                     yield sse("answer", {"content": translator.last_note})
+                    for extra in _sources_events(name, translator, translator.last_note):
+                        yield extra
                 elif not translator.answered and not translator.interrupted:
                     yield sse("error", {"message": "The agent finished without producing an answer."})
             except Exception as exc:  # the page must learn the run failed, not sit on a cursor

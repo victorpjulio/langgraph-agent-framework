@@ -28,6 +28,8 @@ from typing import Any, Iterator
 
 from langchain_core.messages import AIMessage, BaseMessage, ToolMessage
 
+from framework.file_links import candidates_from
+
 _MAX_RESULT_CHARS = 4000  # a tool result can be a whole file; the UI shows a preview, not the megabytes
 
 
@@ -55,6 +57,7 @@ class EventTranslator:
     answered: bool = False
     interrupted: bool = False  # a paused run is a complete stream even though it gave no answer
     last_note: str = ""
+    found_paths: dict[str, int | None] = field(default_factory=dict)  # {path: page} from every tool result seen, for file links
 
     def translate(self, namespace: tuple[str, ...], update: dict[str, Any]) -> Iterator[tuple[str, dict]]:
         names = [part.split(":", 1)[0] for part in namespace]
@@ -88,6 +91,8 @@ class EventTranslator:
                     continue
                 self.emitted.add(message.id)
             if isinstance(message, ToolMessage):
+                for path, page in candidates_from(_text(message.content)).items():
+                    self.found_paths.setdefault(path, page)
                 yield "tool_end", {
                     "id": message.tool_call_id,
                     "name": message.name or "",
