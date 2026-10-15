@@ -298,3 +298,12 @@ def test_a_range_request_gets_partial_content_so_video_can_seek(tmp_path, librar
     client = _client(tmp_path, library, [AIMessage(content="x")])
     r = client.get(_linker(client).url("docs", "media/clip.mp4").split("#")[0], headers={"Range": "bytes=10-19"})
     assert r.status_code == 206 and len(r.content) == 10
+
+
+def test_named_in_is_the_rule_for_citing_a_file():
+    from framework.file_links import named_in
+
+    found = {"a/Lease Agreement 2024.pdf": 3, "a/x.pdf": None, "b/other-report-final.pdf": None}
+    assert named_in(found, "see LEASE AGREEMENT 2024.PDF and x.pdf") == {"a/Lease Agreement 2024.pdf": 3, "a/x.pdf": None}
+    assert named_in(found, "the other-report-final one") == {"b/other-report-final.pdf": None}  # a long stem counts without its extension
+    assert named_in(found, "the x one") == {}  # a short stem does not

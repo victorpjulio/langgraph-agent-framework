@@ -62,6 +62,19 @@ def candidates_from(text: str) -> dict[str, int | None]:
     return found
 
 
+def named_in(found: dict[str, int | None], answer: str) -> dict[str, int | None]:
+    """The entries of `found` ({path: page}) whose file name the answer mentions: the full name, or the name without its extension if that is
+    long enough (_MIN_STEM) not to match by accident. Case is ignored. This is the rule for "the answer cites this file"."""
+    text = answer.lower()
+    out = {}
+    for rel, page in found.items():
+        name = rel.rsplit("/", 1)[-1]
+        stem = name.rsplit(".", 1)[0]
+        if name.lower() in text or (len(stem) >= _MIN_STEM and stem.lower() in text):
+            out[rel] = page
+    return out
+
+
 class FileLinker:
     def __init__(self, root: Path, ttl_seconds: int, secret: bytes | None = None) -> None:
         self.root = Path(root).resolve()
@@ -99,17 +112,12 @@ class FileLinker:
 
     def sources(self, agent: str, found: dict[str, int | None], answer: str, now: float | None = None) -> list[dict]:
         """Links for the files in `found` whose name the answer mentions. Only real files under the root, at most MAX_SOURCES."""
-        text = answer.lower()
         out = []
-        for rel, page in found.items():
-            name = rel.rsplit("/", 1)[-1]
-            stem = name.rsplit(".", 1)[0]
-            if name.lower() not in text and not (len(stem) >= _MIN_STEM and stem.lower() in text):
-                continue
+        for rel, page in named_in(found, answer).items():
             target = self.resolve(rel)
             if target is None:
                 continue
-            out.append({"path": rel, "name": name, "page": page, "url": self.url(agent, rel, page, now)})
+            out.append({"path": rel, "name": rel.rsplit("/", 1)[-1], "page": page, "url": self.url(agent, rel, page, now)})
             if len(out) == MAX_SOURCES:
                 break
         return out
