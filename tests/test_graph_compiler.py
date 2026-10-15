@@ -1202,8 +1202,9 @@ def test_checkpointer_and_reliability_tracker_thread_through_nested_supervisors(
 
 
 def test_supervisor_raises_on_unknown_worker_name(monkeypatch):
+    # Two wrong names: the supervisor asks once more with the choices listed (tests/test_supervisor_require_worker.py), and raises when that is wrong too.
     bad_decision = AIMessage(content='{"next": "nonexistent", "task": "x"}')
-    supervisor_fake = FakeStructuredOutputChatModel(messages=iter([bad_decision]))
+    supervisor_fake = FakeStructuredOutputChatModel(messages=iter([bad_decision, bad_decision]))
 
     def fake_resolve_model(model_config):
         return supervisor_fake

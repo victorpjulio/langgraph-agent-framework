@@ -324,6 +324,10 @@ class AgentConfig(BaseModel):
     max_tool_calls: int | None = Field(default=None, ge=1)
     # `graph: supervisor` only. Lets the supervisor decline a question that is clearly not about `scope.covers` with the fixed `scope.reply`.
     scope: ScopeConfig | None = None
+    # `graph: supervisor` only. A supervisor that has not yet handed this question to a worker may not finish: its first FINISH is retried once with an
+    # instruction to choose a worker, and the retry is kept only if it names one. For an agent whose every in-scope question needs a worker's tool or
+    # reference material, so a supervisor-written answer would be made up (framework/graph_compiler.py).
+    require_worker: bool = False
     # Any graph kind. See framework/file_links.py: links are made from the tool results, never written by the model.
     files: FilesConfig | None = None
 
@@ -335,8 +339,8 @@ class AgentConfig(BaseModel):
 
     @model_validator(mode="after")
     def _check_depth_fields_are_for_supervisors(self) -> "AgentConfig":
-        if self.graph != "supervisor" and ({"default_depth", "max_hops", "scope"} & self.model_fields_set):
-            raise ValueError("default_depth, max_hops and scope only apply to graph: supervisor")
+        if self.graph != "supervisor" and ({"default_depth", "max_hops", "scope", "require_worker"} & self.model_fields_set):
+            raise ValueError("default_depth, max_hops, scope and require_worker only apply to graph: supervisor")
         return self
 
     @model_validator(mode="after")

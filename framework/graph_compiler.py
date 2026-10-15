@@ -585,6 +585,8 @@ def _compile_supervisor_graph(
         )
     )
 
+    routed_key = f"routed:{config.name}"
+
     def supervisor_node(state: AgentState) -> dict[str, Any]:
         scratch = state.get("scratch", {})
         # The count is per question: scratch outlives a question when the thread has a checkpointer, so it is keyed by
@@ -600,6 +602,15 @@ def _compile_supervisor_graph(
             # report is the answer; the run ends here either way, which is the point of the limit.
             reports = [m.content for m in state["messages"] if isinstance(m, AIMessage) and m.content]
             decision = SupervisorDecision(next="FINISH", task=reports[-1] if reports else decision.task)
+        if decision.next not in decisions and decision.next != "OUT_OF_SCOPE":
+            # A model that abbreviates or invents a name ("dns" for "dnswatch") used to fail the whole request. Ask once with the choices listed;
+            # if the answer is still not one of them it raises below, as before.
+            retry = structured_model.invoke(
+                [system_prompt, *_flatten_for_supervisor(state["messages"]), SystemMessage(content=(
+                    f'"{decision.next}" is not one of the choices. Set next to exactly one of: {", ".join(f"{n!r}" for n in decisions)}. Copy it verbatim.'))]
+            )
+            if retry.next in decisions:
+                decision = retry
         if decision.next == "OUT_OF_SCOPE" and config.scope is not None:
             if hops == 0:
                 # Declined before any worker ran: the answer is the configured reply, not model text. Routed as FINISH so everything
@@ -611,6 +622,15 @@ def _compile_supervisor_graph(
             # A worker has already answered this question, so declining now would throw its answer away: finish with its report.
             reports = [m.content for m in state["messages"] if isinstance(m, AIMessage) and m.content]
             decision = SupervisorDecision(next="FINISH", task=reports[-1] if reports else config.scope.reply)
+        first_decision = scratch.get(routed_key) != turn  # this supervisor has not handed this question to a worker yet (a nested one sees its parent's counters, hence its own key)
+        if config.require_worker and first_decision and decision.next == "FINISH" and not capped:
+            retry = structured_model.invoke(
+                [system_prompt, *_flatten_for_supervisor(state["messages"]), SystemMessage(content=(
+                    "You may not finish yet. Every question for this agent needs a worker's tool or reference material, and an answer written without it "
+                    f"would be made up. Set next to one of the workers: {', '.join(repr(n) for n in worker_names)}, and put the task for it in `task`."))]
+            )
+            if retry.next in worker_names:  # kept only if it complied; otherwise the original decision stands
+                decision = retry
         if decision.next != "FINISH" and decision.next not in worker_names:
             raise ValueError(
                 f"supervisor selected unknown worker {decision.next!r}; "
@@ -624,7 +644,10 @@ def _compile_supervisor_graph(
         # of an answer.
         return {
             "messages": [AIMessage(content=decision.task)],
-            "scratch": {**scratch, "next": decision.next, "turn": turn, "hops": hops + (decision.next != "FINISH"), "out_of_scope": False},
+            "scratch": {
+                **scratch, "next": decision.next, "turn": turn, "hops": hops + (decision.next != "FINISH"), "out_of_scope": False,
+                **({routed_key: turn} if decision.next in worker_names else {}),
+            },
         }
 
     def _route_from_supervisor(state: AgentState) -> str:

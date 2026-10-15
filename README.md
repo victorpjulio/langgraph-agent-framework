@@ -273,6 +273,21 @@ scope:
 
 `uv run pytest -q tests/test_supervisor_scope.py` checks it. **Measuring an agent's scope:** `uv run python -m framework.scope_check --agents-dir agents --agent NAME --questions evals/scope.json -n 3` asks the supervisor for its first decision only (no worker runs) on a question file whose sets each carry a pass rule: `none` (never declined), `most` (at least 90%), `few` (at most 10%) or `report`. Keep a tuning set and a held-out set apart, and do not put a held-out question's subject in the `covers` text. How well one model decides was measured on two agents (`langgraph-agent-libby` and `langgraph-agent-opie`, `PROJECT.md`).
 
+**`require_worker`: a supervisor may not answer before a worker has looked.** A supervisor with no tools of its own can finish by writing the answer itself, and
+for an agent whose questions need a worker's tool or reference material that answer is made up (on Opie, 6 of 25 live runs of one DNS question made no tool call and invented the result).
+
+```yaml
+graph: supervisor
+require_worker: true
+```
+
+- The first time **this supervisor** decides FINISH for a question without having handed it to a worker, the framework asks once more with an instruction to choose a worker. The retry is used only if it names one; otherwise the original decision stands (a model can still refuse, as with `require_tool_use`).
+- "First" is tracked per supervisor by its name, because a nested supervisor shares its parent's counters. A FINISH after a worker has answered is never retried, and a decision to decline under `scope` is not either.
+- Use it only where no in-scope question is answered without a worker. If the supervisor legitimately answers some questions itself, this option sends those to a worker too.
+- **Independently of this option**, a supervisor that names a worker that does not exist (an abbreviation such as `dns` for `dnswatch`) is asked once more with the valid names listed before the request fails; if the second answer is also invalid it raises as before.
+
+`uv run pytest -q tests/test_supervisor_require_worker.py` checks it, including that each rule fails when removed.
+
 **`files`: links to the files an answer names.** An agent whose tools report file paths can let the chat page open them:
 
 ```yaml
