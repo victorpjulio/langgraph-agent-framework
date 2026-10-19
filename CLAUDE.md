@@ -1165,3 +1165,8 @@ reading the container's `/etc/resolv.conf` (one `nameserver` line plus the optio
 the gateway from `/proc/net/route` with shell builtins, and its tests run with an **empty PATH** on the kernel's real file format,
 so "it only uses what the image has" is a property of the test, not a hope. General lesson: a test that stubs a tool proves the
 script works when the tool exists; for a script that runs in a minimal image, test it with the tools gone.
+
+## Pushing
+
+`origin` is on GitHub (`github.com/victorpjulio/langgraph-agent-framework`); `git status -sb` shows how far `main` is ahead, and nothing pushes automatically. **The user stated on 2026-10-18 that all four project repos are private** (the assistant cannot verify it: its sandbox blocks `github.com`, and it cannot push, so the user pushes from their own terminal). This repo is the one planned to go public eventually, **but not this repository or its history**: the history contains Apple-internal hostnames (`pypi.apple.com`, `docker.apple.com`) and a personal folder name used in a test fixture. The public version is a fresh-history export with the internal references removed (`../platform-agent-infra/PROJECT.md`, "Plan: a public release of the framework"); never change this repo's visibility.
+
