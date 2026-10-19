@@ -139,6 +139,8 @@ server, because on the `vessel` network the container's own resolver never answe
 otherwise the container's default gateway (read from `/proc/net/route`), with `1.1.1.1` as a fallback. The generic example above
 does not do this. Under stock Docker the behaviour of this rewrite is untested, and it may replace a working resolver.
 
+**Auth in a container.** The image's entrypoint turns on bearer-token auth when the environment variable `AGENT_AUTH_TOKEN` is set: it appends `--auth api-key --auth-token <token>` to a `serve` command (and only to a `serve` command), so the token arrives by environment and is never on a `vessel run` or `docker run` command line, and no agent image has to change. Unset or empty, nothing changes and the server runs with `--auth none`, which is what a loopback-only listener uses. The chat page has a token field; a script sends `Authorization: Bearer <token>`; `GET /` and the signed `GET /files/...` links need none. `tests/test_docker_entrypoint.py` runs the real entrypoint for this, including with an empty `PATH`.
+
 ## Developing in this repo
 
 The commands above use the installed package; working on the framework itself (or
@@ -313,7 +315,7 @@ files:
 - **What can be reached:** only regular files under `root`. `..`, absolute paths, NUL and a symlink that leaves `root` are refused. PDFs, images (not SVG), video, audio
   and plain text open in the browser; everything else (HTML, SVG, Office files, unknown types) is sent as a download, because inline HTML or SVG would run with the
   page's own origin and could call the API.
-- **Who can use a link:** anyone who has it, until it expires. The server listens where you tell it to; Libby publishes on `127.0.0.1` only.
+- **Who can use a link:** anyone who has it, until it expires. The server listens where you tell it to; Libby publishes on `127.0.0.1` by default, and on every interface only with a bearer token (`LISTEN=0.0.0.0` in `platform-agent-infra`). The signed file link needs no token, so anyone who obtains one can open that file until it expires.
 
 `uv run pytest -q tests/test_file_links.py` checks it, including that each of the checks above fails when removed.
 
