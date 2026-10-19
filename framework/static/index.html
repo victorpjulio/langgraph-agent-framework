@@ -543,7 +543,7 @@ function addMessage(role, text, markdown = false) {
 function newConversation() {
   // Minted client-side: /stream's events carry no thread_id back, and the checkpointer only needs a stable opaque
   // string (PROJECT.md §17).
-  state.threadId = crypto.randomUUID();
+  state.threadId = newThreadId();
   el.messages.innerHTML = "";
   clearTools();
 }
@@ -656,6 +656,22 @@ function toolEnd(p) {
 // The browser's EventSource cannot send a POST body, so this reads fetch()'s stream and parses the SSE wire
 // format itself. sse_starlette separates lines with "\r\n", which never contains "\n\n", so normalise first
 // (CLAUDE.md records the hours this cost).
+// ==== threadid:begin ====
+// A new conversation id. `crypto.randomUUID` exists only in a secure context (https or localhost): over plain http://<LAN address>:8001/ it is undefined and the page
+// failed at startup with "crypto.randomUUID is not a function" (2026-10-18, when the agents were first published on a network address). `getRandomValues` works in any
+// context; Math.random is the last resort, which is acceptable here because the id names a conversation and is not a secret. `cryptoObj` is a parameter for the test.
+function newThreadId(cryptoObj = (typeof crypto !== "undefined" ? crypto : undefined)) {
+  if (cryptoObj && typeof cryptoObj.randomUUID === "function") return cryptoObj.randomUUID();
+  const b = new Uint8Array(16);
+  if (cryptoObj && typeof cryptoObj.getRandomValues === "function") cryptoObj.getRandomValues(b);
+  else for (let i = 0; i < 16; i++) b[i] = Math.floor(Math.random() * 256);
+  b[6] = (b[6] & 0x0f) | 0x40;  // version 4
+  b[8] = (b[8] & 0x3f) | 0x80;  // variant 10xx
+  const h = Array.from(b, (x) => x.toString(16).padStart(2, "0")).join("");
+  return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20)}`;
+}
+// ==== threadid:end ====
+
 // ==== sources:begin ====
 // The files an answer names, as links. The server makes the URLs (framework/file_links.py); this only refuses any that are not a same-origin
 // /files/ path, so nothing in an event can become a javascript: or off-site link. Returns [{href, text}].
