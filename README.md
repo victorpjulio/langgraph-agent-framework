@@ -212,7 +212,13 @@ flowchart TD
     research --> supervisor
     math -.->|"depth: fast"| END
     research -.->|"depth: fast"| END
+    supervisor -.->|"next: OUT_OF_SCOPE (scope):<br/>fixed reply, no worker"| END
+    supervisor -.->|"first decision is FINISH:<br/>one retry toward a worker (require_worker)"| supervisor
 ```
+
+Four optional supervisor settings change this graph, each described below: `default_depth` and `max_hops` ("Depth"), `scope` (a fixed reply for a question the agent is not for) and
+`require_worker` (the supervisor may not answer before a worker has looked). Independently of those, a decision that names a worker that does not exist is asked once more, with the valid names
+listed, before the request fails.
 
 Each worker is an ordinary, independent `graph: single` config — `workers:` only
 supplies a name and a path, plus an optional `description`. **Give each worker a description when their
@@ -905,8 +911,10 @@ curl -s -N -X POST localhost:8000/agents/local-echo/stream \
 
 `mode: events` is what the chat UI uses, and it is built to cope with nested supervisors (a subgraph repeats its whole history to its parent at every level; the translator deduplicates, see `CLAUDE.md`). To measure how a supervisor routes and how often it finishes without asking a worker, see `scripts/eval/supervisor_routing.py`. It sends `route` (`{worker, task}`), `tool_start` (`{id, name, args, worker}`),
 `tool_end` (`{id, name, ok, content, worker}`; `content` is clipped at 4,000 characters), `worker_note`, `answer`
-(`{content}`), `interrupt` and `error` events, then `done`. Use it instead of `tokens` for any supervisor agent:
+(`{content}`), `sources` (`{items: [{path, name, page, url}]}`, only for an agent with `files:`, sent right after the `answer`), `interrupt` and `error` events, then `done`. Use it instead of `tokens` for any supervisor agent:
 `tokens` forwards every node's model output, including the supervisor's `{"next": ..., "task": ...}` decisions.
+
+For an agent with a `files:` block the server also has `GET /files/<agent>/<path>?exp=…&sig=…`, which streams a file under the agent's files root; it sits outside `--auth` on purpose, because a browser link cannot carry a header, and the signed, expiring query string is what authorises it (see "`files`" under the supervisor topology).
 
 Every agent is compiled **once**, at startup — not per request — sharing one
 `SkillRegistry`, one checkpointer, and one memory `Store` across every request for the
