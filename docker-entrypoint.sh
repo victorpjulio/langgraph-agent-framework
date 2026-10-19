@@ -51,4 +51,13 @@ fi
   for server in $servers; do echo "nameserver $server"; done
   echo "options timeout:2 attempts:2"
 } > "$resolv"
+# Bearer-token auth for a served agent. The token arrives as the environment variable AGENT_AUTH_TOKEN (so it is never on the `vessel run`
+# command line) and is added to the `serve` command here, so no image has to change per agent. Without it nothing changes: the server runs
+# with `--auth none`. Only a `serve` command gets it; `list`, `run` and the rest are left alone. Builtins only: the image has no other tools
+# on the path this early (tests/test_docker_entrypoint.py runs this with an empty PATH).
+if [ -n "${AGENT_AUTH_TOKEN:-}" ]; then
+  case " $* " in
+    *" serve "*) set -- "$@" --auth api-key --auth-token "$AGENT_AUTH_TOKEN" ;;
+  esac
+fi
 exec "$@"

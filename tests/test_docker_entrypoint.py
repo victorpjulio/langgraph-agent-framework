@@ -21,7 +21,7 @@ def route(dest: str, gateway: str, mask: str = "00000000") -> str:
     return f"eth0\t{dest}\t{gateway}\t0003\t0\t0\t0\t{mask}\t0\t0\t0\n"
 
 
-def _run(tmp_path: Path, *, table: str | None, dns_servers: str | None = None, command=None):
+def _run(tmp_path: Path, *, table: str | None, dns_servers: str | None = None, command=None, extra_env: dict | None = None):
     """Runs the entrypoint. `table` is the content of /proc/net/route (None: the file does not exist)."""
     table_path = tmp_path / "route"
     if table is not None:
@@ -31,6 +31,7 @@ def _run(tmp_path: Path, *, table: str | None, dns_servers: str | None = None, c
     env = {"PATH": "/nonexistent", "RESOLV_CONF": str(resolv), "ROUTE_TABLE": str(table_path)}
     if dns_servers is not None:
         env["DNS_SERVERS"] = dns_servers
+    env.update(extra_env or {})
     done = subprocess.run([SH, str(SCRIPT), *(command or [TRUE])], env=env, capture_output=True, text=True)
     return done, resolv.read_text()
 
@@ -94,3 +95,41 @@ def test_the_route_table_as_a_vessel_container_actually_prints_it(tmp_path):
         "eth0    0040A8C0        00000000        0001    0       0       0       00FFFFFF        0    00\n"
     )
     assert servers(_run(tmp_path, table=real)[1]) == ["192.168.64.1", "1.1.1.1"]
+
+
+# --- bearer-token auth for a served agent ------------------------------------------------------------------------------------------
+# Why: publishing the agents on all interfaces (2026-10-18) would otherwise let anything on the network ask about the user's library.
+
+PRINTF = shutil.which("printf")
+OK_TABLE = HEADER + route("00000000", "0140A8C0")
+
+
+def _args_seen(tmp_path: Path, command: list[str], token: str | None) -> list[str]:
+    """The arguments the entrypoint finally execs, printed one per line by printf (an absolute path: the test PATH is empty)."""
+    done, _ = _run(tmp_path, table=OK_TABLE, command=[PRINTF, "%s\n", *command], extra_env={"AGENT_AUTH_TOKEN": token} if token is not None else None)
+    assert done.returncode == 0, done.stderr
+    return done.stdout.splitlines()
+
+
+def test_a_serve_command_gets_the_token_appended_once_at_the_end(tmp_path):
+    out = _args_seen(tmp_path, ["langgraph-agent", "--agents-dir", "agents", "serve", "libby", "--host", "0.0.0.0", "--port", "8000"], "s3cret")
+    assert out[-4:] == ["--auth", "api-key", "--auth-token", "s3cret"]
+    assert out.count("--auth") == 1 and out[:-4] == ["langgraph-agent", "--agents-dir", "agents", "serve", "libby", "--host", "0.0.0.0", "--port", "8000"]
+
+
+def test_without_a_token_the_command_is_unchanged(tmp_path):
+    assert _args_seen(tmp_path, ["langgraph-agent", "serve", "libby"], None) == ["langgraph-agent", "serve", "libby"]
+
+
+def test_an_empty_token_is_treated_as_no_token(tmp_path):
+    assert _args_seen(tmp_path, ["langgraph-agent", "serve", "libby"], "") == ["langgraph-agent", "serve", "libby"]
+
+
+def test_a_command_that_is_not_serve_is_left_alone_even_with_a_token(tmp_path):
+    assert _args_seen(tmp_path, ["langgraph-agent", "list"], "s3cret") == ["langgraph-agent", "list"]
+
+
+def test_a_token_with_spaces_and_shell_characters_stays_one_argument(tmp_path):
+    out = _args_seen(tmp_path, ["langgraph-agent", "serve", "libby"], "a b $HOME `x` *")
+    assert out[-1] == "a b $HOME `x` *" and out[-2] == "--auth-token"
+
