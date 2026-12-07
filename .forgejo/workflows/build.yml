@@ -17,12 +17,8 @@ jobs:
     runs-on: ds920-deploy
     timeout-minutes: 15
     steps:
-      - name: Download source
-        run: |
-          curl -L https://git.wondernet.work/agent-platform/langgraph-agent-framework/archive/${{ github.sha }}.tar.gz -o repo.tar.gz
-          tar xzf repo.tar.gz
-          mv langgraph-agent-framework-*/* .
-          rm -rf langgraph-agent-framework-* repo.tar.gz
+      - name: Checkout
+        run: git clone https://x-access-token:${{ secrets.GIT_TOKEN }}@git.wondernet.work/agent-platform/langgraph-agent-framework.git .
 
       - name: Login to Registry
         run: echo "${{ secrets.REGISTRY_PAT }}" | docker login git.wondernet.work -u forgejo --password-stdin
