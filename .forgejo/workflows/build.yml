@@ -3,8 +3,6 @@ name: Build framework image
 on:
   push:
     branches: [main]
-    paths:
-      - "**"
   workflow_dispatch:
 
 permissions:
