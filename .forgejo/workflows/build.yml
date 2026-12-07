@@ -4,7 +4,7 @@ on:
   push:
     branches: [main]
     paths:
-      - "langgraph-agent-framework/**"
+      - "**"
       - "platform-agent-infra/scripts/vessel-build-and-run.sh"
   workflow_dispatch:
 
