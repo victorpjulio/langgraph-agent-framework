@@ -74,21 +74,10 @@ above) — this is how you'd wrap the pip package in your own image. `--agents-d
 defaults to `./agents` (relative to cwd, `framework/cli.py`), so a container built with
 `WORKDIR /app` needs no baked-in path if agents are bind-mounted to `/app/agents`:
 
-> ⚠️ This project has only ever been developed and dependency-resolved against
-> `pypi.apple.com`, not public PyPI — confirmed by hand that at least one exact pin
-> (`langchain-core==1.6.3`) doesn't exist on public PyPI at all (its own version
-> history tops out around `0.4.0.dev0`), so `pypi.apple.com` is serving something
-> other than a strict mirror for at least part of this dependency tree. Building
-> this project's own image (this repo's real `Dockerfile`) outside an Apple network
-> needs re-resolving dependencies against public PyPI from scratch, not just
-> pointing `pip`/`uv` at a different index — a real, separate piece of work, not
-> done here. This generic example below has the same exposure if you're outside
-> that network: it depends on `pip` resolving the exact same pins.
->
-> The Apple-specific parts are more than the index: the `Dockerfile`'s `docker.apple.com` base
-> image, the `pypi.apple.com` entry in `pyproject.toml`, the URLs in `uv.lock`, the `docker-wheels/`
-> wheelhouse and some `vessel`-specific notes. Removing them is planned, not done:
-> see `../platform-agent-infra/PROJECT.md`, "Plan: a public release of the framework".
+> ✅ Apple dependencies have been divested: the Dockerfile now uses `python:3.11-slim-bookworm`
+> (public Docker Hub), `pyproject.toml` uses public PyPI (no `pypi.apple.com` index), and
+> the `docker-wheels/` wheelhouse is no longer needed. Dependencies resolve from public PyPI.
+> Build images with Colima: `colima start` then `docker build -t agent-framework:local .`
 
 ```dockerfile
 FROM python:3.14-slim
@@ -1121,3 +1110,4 @@ through the real `memory-agent` A2A round trip.
 
 
 
+# retry build after secret configured
