@@ -9,7 +9,7 @@ permissions:
   packages: write
 
 env:
-  REGISTRY: git.wondernet.work
+  REGISTRY: git.wondernet.work:3000
   IMAGE: agent-platform/framework
 
 jobs:
@@ -18,13 +18,13 @@ jobs:
     timeout-minutes: 15
     steps:
       - name: Checkout
-        run: git clone https://x-access-token:${{ secrets.GIT_TOKEN }}@git.wondernet.work/agent-platform/langgraph-agent-framework.git .
+        run: git clone http://x-access-token:${{ secrets.GIT_TOKEN }}@git.wondernet.work:3000/agent-platform/langgraph-agent-framework.git .
 
       - name: Login to Registry
-        run: echo "${{ secrets.REGISTRY_PAT }}" | docker login git.wondernet.work -u forgejo --password-stdin
+        run: echo "${{ secrets.REGISTRY_PAT }}" | docker login git.wondernet.work:3000 -u forgejo --password-stdin
 
       - name: Build and push
         run: |
-          docker build -t ${{ env.REGISTRY }}/${{ env.IMAGE }}:latest -t ${{ env.REGISTRY }}/${{ env.IMAGE }}:${{ github.sha }} .
-          docker push ${{ env.REGISTRY }}/${{ env.IMAGE }}:latest
-          docker push ${{ env.REGISTRY }}/${{ env.IMAGE }}:${{ github.sha }}
+          docker build -t git.wondernet.work:3000/${{ env.IMAGE }}:latest -t git.wondernet.work:3000/${{ env.IMAGE }}:${{ github.sha }} .
+          docker push git.wondernet.work:3000/${{ env.IMAGE }}:latest
+          docker push git.wondernet.work:3000/${{ env.IMAGE }}:${{ github.sha }}
