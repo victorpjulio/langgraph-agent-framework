@@ -11,6 +11,7 @@ permissions:
 env:
   REGISTRY: git.wondernet.work:3000
   IMAGE: agent-platform/framework
+  GATUS_ENDPOINT: gatus.wondernet.work/api/v1/endpoints/forgejo_framework-ci/external
 
 jobs:
   build:
@@ -28,3 +29,17 @@ jobs:
           docker build -t git.wondernet.work:3000/${{ env.IMAGE }}:latest -t git.wondernet.work:3000/${{ env.IMAGE }}:${{ github.sha }} .
           docker push git.wondernet.work:3000/${{ env.IMAGE }}:latest
           docker push git.wondernet.work:3000/${{ env.IMAGE }}:${{ github.sha }}
+
+      - name: Report success to Gatus
+        if: success()
+        run: |
+          curl -fsS -X POST \
+            -H "Authorization: Bearer ${{ secrets.GATUS_CI_TOKEN }}" \
+            "${{ env.GATUS_ENDPOINT }}?success=true&build=${{ github.sha }}&repo=${{ github.repository }}"
+
+      - name: Report failure to Gatus
+        if: failure()
+        run: |
+          curl -fsS -X POST \
+            -H "Authorization: Bearer ${{ secrets.GATUS_CI_TOKEN }}" \
+            "${{ env.GATUS_ENDPOINT }}?success=false&error=build-failed&build=${{ github.sha }}&repo=${{ github.repository }}"
