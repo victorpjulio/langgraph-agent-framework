@@ -11,8 +11,7 @@ permissions:
 env:
   REGISTRY: git.wondernet.work:3000
   IMAGE: agent-platform/framework
-  GATUS_BASE: https://gatus.wondernet.work/api/v1/endpoints
-  GATUS_ENDPOINT: ${GATUS_BASE}/forgejo_framework-ci
+  GATUS_ENDPOINT: https://gatus.wondernet.work/api/v1/endpoints/forgejo_framework-ci
 
 jobs:
   build:

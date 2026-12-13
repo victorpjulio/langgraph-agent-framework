@@ -76,10 +76,6 @@ examples = []
 [project.scripts]
 langgraph-agent = "framework.cli:main"
 
-[[tool.uv.index]]
-url = "https://pypi.apple.com/simple"
-default = true
-
 [build-system]
 requires = ["hatchling"]
 build-backend = "hatchling.build"
