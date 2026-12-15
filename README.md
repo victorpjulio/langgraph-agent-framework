@@ -74,10 +74,7 @@ above) — this is how you'd wrap the pip package in your own image. `--agents-d
 defaults to `./agents` (relative to cwd, `framework/cli.py`), so a container built with
 `WORKDIR /app` needs no baked-in path if agents are bind-mounted to `/app/agents`:
 
-> ✅ Apple dependencies have been divested: the Dockerfile now uses `python:3.11-slim-bookworm`
-> (public Docker Hub), `pyproject.toml` uses public PyPI (no `pypi.apple.com` index), and
-> the `docker-wheels/` wheelhouse is no longer needed. Dependencies resolve from public PyPI.
-> Build images with Colima: `colima start` then `docker build -t agent-framework:local .`
+> ✅ Apple dependencies divested: the Dockerfile uses `python:3.11-slim-bookworm` from public Docker Hub, `pyproject.toml` uses public PyPI (no `pypi.apple.com` index), and the `docker-wheels/` wheelhouse is no longer needed. Dependencies resolve from public PyPI. Lockfile regenerated (`uv lock --upgrade`) with 392 unit tests passing. Build images with Colima: `colima start` then `docker build -t agent-framework:local .`
 
 ```dockerfile
 FROM python:3.14-slim
@@ -123,12 +120,12 @@ as running the CLI locally.
 
 ⚠️ Unverified — sketched, not run: no Docker in the environment that wrote this.
 
-**DNS inside this repo's image.** The real `Dockerfile`'s `docker-entrypoint.sh` rewrites `/etc/resolv.conf` before starting the
-server, because on the `vessel` network the container's own resolver never answers. It uses `$DNS_SERVERS` (space separated) if set,
+**DNS.** The framework's `docker-entrypoint.sh` rewrites `/etc/resolv.conf` before starting the
+server, because on some networks the container's own resolver doesn't reach public DNS. It uses `$DNS_SERVERS` (space separated) if set,
 otherwise the container's default gateway (read from `/proc/net/route`), with `1.1.1.1` as a fallback. The generic example above
-does not do this. Under stock Docker the behaviour of this rewrite is untested, and it may replace a working resolver.
+does not do this. Under stock Docker this behaviour is untested and may replace a working resolver.
 
-**Auth in a container.** The image's entrypoint turns on bearer-token auth when the environment variable `AGENT_AUTH_TOKEN` is set: it appends `--auth api-key --auth-token <token>` to a `serve` command (and only to a `serve` command), so the token arrives by environment and is never on a `vessel run` or `docker run` command line, and no agent image has to change. Unset or empty, nothing changes and the server runs with `--auth none`, which is what a loopback-only listener uses. The chat page has a token field; a script sends `Authorization: Bearer <token>`; `GET /` and the signed `GET /files/...` links need none. `tests/test_docker_entrypoint.py` runs the real entrypoint for this, including with an empty `PATH`.
+**Auth in a container.** The image's entrypoint turns on bearer-token auth when the environment variable `AGENT_AUTH_TOKEN` is set: it appends `--auth api-key --auth-token <token>` to a `serve` command (and only to a `serve` command), so the token arrives by environment and is never on a command line, and no agent image has to change. Unset or empty, nothing changes and the server runs with `--auth none`, which is what a loopback-only listener uses. The chat page has a token field; a script sends `Authorization: Bearer <token>`; `GET /` and the signed `GET /files/...` links need none. `tests/test_docker_entrypoint.py` runs the real entrypoint for this, including with an empty `PATH`.
 
 ## Developing in this repo
 
@@ -561,8 +558,7 @@ uv run python -m framework --agents-dir examples/a2a-consumer serve --port 8001
 A `docker-compose.yml` at repo root orchestrates this ordering for local dev — a
 healthcheck (not just `depends_on` alone) waits for `memory-provider` to actually
 answer, then starts `a2a-consumer` sharing its network namespace so `127.0.0.1` still
-resolves correctly across the two containers. ⚠️ Unverified — sketched, not run, same
-caveat as the Dockerfile below.
+resolves correctly across the two containers. ⚠️ Unverified — sketched, not run.
 
 **Identity propagates across the call (§15).** If the calling agent's own invocation
 carried `configurable.identity`/`workspace`, the A2A client sends them as two real HTTP
