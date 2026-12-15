@@ -1043,14 +1043,12 @@ uv run python -m framework --agents-dir examples/ops-triage/consumer serve --por
 ```mermaid
 flowchart TB
     subgraph Providers ["providers (port 8100)"]
-        Memory["memory-agent<br/>a2a_skills: remember, recall"]
-        Rag["rag-agent<br/>a2a_skills: retrieve"]
+        Memory["memory-demo<br/>a2a_skills: remember, recall"]
     end
     subgraph Consumer ["consumer (port 8103)"]
-        Triage["ops-triage<br/>stub tools + find_root_cause_tool<br/>+ guidebook + skills"]
+        Research["research-lookup<br/>MCP + knowledge bases<br/>+ skills + guidebooks"]
     end
-    Triage -->|"memory_recall / memory_write"| Memory
-    Triage -->|"knowledge_base"| Rag
+    Research -->|"memory_recall / memory_write"| Memory
 ```
 
 `find_root_cause` is this project's own designed interpretation of an informal
