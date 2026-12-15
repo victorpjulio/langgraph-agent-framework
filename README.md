@@ -200,7 +200,7 @@ flowchart TD
     research --> supervisor
     math -.->|"depth: fast"| END
     research -.->|"depth: fast"| END
-    supervisor -.->|"next: OUT_OF_SCOPE (scope):<br/>fixed reply, no worker"| END
+    supervisor -.->|"OUT_OF_SCOPE (scope)<br/>fixed reply, no worker"| END
     supervisor -.->|"first decision is FINISH:<br/>one retry toward a worker (require_worker)"| supervisor
 ```
 
