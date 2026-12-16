@@ -103,7 +103,7 @@ Each has no forcing function yet; none is a forgotten gap.
   interrupt even surfaces through the token stream is unverified. An agent that pauses mid-stream just stops.
 - **Chat UI extras:** markdown rendering, history across a page reload, token streaming for single-graph agents (`events` mode shows their answer whole).
 - **`graph_skill`** (v0.10), and conformance with Google's actual A2A protocol (Decision 6).
-- **Building outside Apple's network.** Mostly resolved 2026-12-15: `Dockerfile` uses `python:3.11-slim-bookworm` from Docker Hub, `pyproject.toml` uses public PyPI (no `pypi.apple.com` index), `uv.lock` re-resolved from scratch. Remaining: `docker-wheels/` directory still exists but unused. `vessel`-specific notes in the `Dockerfile` and `docker-entrypoint.sh` need scrubbing. Exact pins like `langchain-core==1.6.3` resolved successfully on public PyPI (verified by `uv lock --upgrade` and 392 unit tests passing). This framework is the only repo that will be public; its `PROJECT.md` and `CLAUDE.md` will be excluded, and the scrub is a later milestone (nothing started): see `../platform-agent-infra/PROJECT.md`, "Plan: a public release of the framework".
+- **Building outside Apple's network.** Resolved 2026-12-15: `Dockerfile` uses `python:3.11-slim-bookworm` from Docker Hub, `pyproject.toml` uses public PyPI (no `pypi.apple.com` index), `uv.lock` re-resolved from scratch. Remaining: `docker-wheels/` directory still exists but unused, `vessel` references in `Dockerfile` and `docker-entrypoint.sh` to be scrubbed for public release. Exact pins like `langchain-core==1.6.3` resolved successfully on public PyPI (verified by `uv lock --upgrade` and 392 unit tests passing). This framework is the only repo that will be public; its `PROJECT.md` and `CLAUDE.md` will be excluded, and the scrub is a later milestone (nothing started): see `../platform-agent-infra/PROJECT.md`, "Plan: a public release of the framework".
 - **`memory: true` across separate CLI runs.** The in-memory `Store` has no disk persistence and `recall` returns facts
   unranked; cross-process memory needs `--store-db` pointing at Postgres.
 
@@ -154,7 +154,7 @@ Each has no forcing function yet; none is a forgotten gap.
 - **Approval-gated agents in the chat UI.** Add `resume` to `/stream`, or send gated agents through `/chat`? Needs a check
   of whether an interrupt surfaces through `.astream()` at all.
 - **When, if ever, to conform to the real A2A protocol** (Decision 6).
-- **Whether to re-resolve dependencies against public PyPI,** so the images can be built off the internal network. Part of the plan above.
+- **Resolved 2026-12-15:** all four repos' `uv.lock` re-resolved against public PyPI (verified by `uv lock --upgrade` and 392 unit tests passing). The `docker-wheels/` directory is leftover but unused. The `vessel` references in `Dockerfile` and `docker-entrypoint.sh` are to be scrubbed.
 - Resolved: whether the config schema could be shared with `claude-agent-framework` — `extends` inheritance carried over;
   the `model:` field and anything graph-shaped were redesigned.
 - **Should the supervisor's final answer stop travelling in `task`?** A separate plain-text final-answer step would
