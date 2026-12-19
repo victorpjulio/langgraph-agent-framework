@@ -288,6 +288,10 @@ class AgentConfig(BaseModel):
     knowledge_bases: list[KnowledgeBaseConfig] = Field(default_factory=list)
     memory: bool = False
     a2a_skills: list[str] = Field(default_factory=list)
+    # §3 (v0.10): expose the whole agent graph as one A2A skill. Other agents
+    # can call this to "ask a question to Libby/Opie" without merging repos or
+    # calling individual tools — the full supervisor-mediated answer comes back.
+    graph_skill: bool = False
     port: int | None = None
     requires_approval: list[str] = Field(default_factory=list)
     # Agent card fields (v0.11): one-line purpose for discovery, tags for

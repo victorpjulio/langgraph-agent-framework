@@ -282,6 +282,12 @@ compiled graph in a `BaseTool`-shaped callable, alongside its existing per-tool
 and not a bare `agent_skill` (reads as related to the unrelated corpus `skills:`/
 `SkillRegistry` concept, §10, which this isn't).
 
+✅ **Built (v0.10):** `graph_skill: true` in `AgentConfig`. The server wraps the
+compiled graph as an A2A skill (`__graph__`) at startup. It takes `prompt: str`
+and returns the final answer text. Available alongside per-tool `a2a_skills:`
+for agents that want both. Exposed on the same `/skills/{skill}` and
+`/skills/{skill}/schema` endpoints. Also surfaced in the agent card.
+
 ⚠️ **This whole mechanism borrows the name and general idea from Google's real
 Agent2Agent protocol; it is not an implementation of that protocol** (no JSON-RPC,
 no Agent Card, no `Task` lifecycle) — a deliberate decision, not an oversight. See

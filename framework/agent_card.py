@@ -121,6 +121,13 @@ def compile_agent_card(
         for t in tools
     ]
 
+    # If graph_skill is enabled, include it in the card's skills list
+    if config.graph_skill:
+        skills.append({
+            "name": "__graph__",
+            "description": f"Ask the entire {config.name} agent a question — the full supervisor-mediated graph, not just one leaf tool.",
+        })
+
     # Scopes: full scope text (for detailed matching)
     scopes = config.scope.covers if config.scope else ""
 
@@ -146,6 +153,10 @@ def compile_agent_card(
     # workers to guide routing.
     if skills:
         card["skills"] = skills
+
+    # v0.10: graph_skill exposes the full graph as one skill.
+    if config.graph_skill:
+        card["graph_skill"] = True
 
     return card
 

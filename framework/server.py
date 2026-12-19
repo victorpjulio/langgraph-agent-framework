@@ -53,6 +53,7 @@ from langgraph.graph.state import CompiledStateGraph
 from langgraph.store.base import BaseStore
 from langgraph.types import Command
 from langchain_core.messages import AIMessageChunk, HumanMessage
+from langchain_core.runnables import RunnableConfig
 from langchain_core.tools import BaseTool
 from pydantic import BaseModel, model_validator
 from sse_starlette.sse import EventSourceResponse
@@ -341,6 +342,34 @@ def build_app(
             precomputed_tools=precomputed_tools,
             mcp_policy=mcp_policy,
         )
+
+        # §3/§17 (v0.10): if graph_skill is set, wrap the agent's own compiled
+        # graph as one A2A skill — a router can call it to "ask a question to
+        # Libby/Opie" and get the full supervisor-mediated answer back. The tool
+        # takes a prompt and returns the answer text (last AI message with no
+        # tool calls). This goes alongside the per-tool a2a_skills, not replacing them.
+        if config.graph_skill:
+            graph_for_skill = graphs[name]
+
+            async def _graph_skill_call(prompt: str, config: RunnableConfig | None = None) -> str:
+                result = await graph_for_skill.ainvoke(
+                    {"messages": [HumanMessage(prompt)]},
+                    config=config or {},
+                )
+                messages = result.get("messages", [])
+                # The answer is the last AI message content (no tool calls).
+                for msg in reversed(messages):
+                    if hasattr(msg, "content") and isinstance(msg.content, str) and msg.content.strip():
+                        return msg.content.strip()
+                return "(no answer)"
+
+            from langchain_core.tools import StructuredTool
+
+            a2a_skills[name]["__graph__"] = StructuredTool.from_function(
+                func=_graph_skill_call,
+                name="__graph__",
+                description=f"Ask the {name} agent a question and get its full answer (including tool use, supervisor decisions, etc.).",
+            )
 
     def _require_auth(authorization: str | None = Header(default=None)) -> None:
         auth.verify(authorization)
