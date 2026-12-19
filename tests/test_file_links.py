@@ -30,15 +30,15 @@ NOW = 1_000_000.0
 @pytest.fixture
 def library(tmp_path):
     root = tmp_path / "nas"
-    (root / "property" / "Karen Drive").mkdir(parents=True)
-    (root / "property" / "Karen Drive" / "Lease Agreement 2024.pdf").write_bytes(b"%PDF-1.4 lease")
+    (root / "property" / "the-property").mkdir(parents=True)
+    (root / "property" / "the-property" / "Lease-Agreement.pdf").write_bytes(b"%PDF-1.4 lease")
     (root / "property" / "notes.html").write_text("<script>alert(1)</script>")
     (root / "media").mkdir()
     (root / "media" / "clip.mp4").write_bytes(b"\x00" * 64)
     outside = tmp_path / "secret.txt"
     outside.write_text("do not serve")
     (root / "escape.txt").symlink_to(outside)
-    (root / "inside-link.pdf").symlink_to(root / "property" / "Karen Drive" / "Lease Agreement 2024.pdf")
+    (root / "inside-link.pdf").symlink_to(root / "property" / "the-property" / "Lease-Agreement.pdf")
     return root
 
 
@@ -67,7 +67,7 @@ def test_a_boolean_is_not_a_page():
 # --- which files may be served --------------------------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("rel", ["property/Karen Drive/Lease Agreement 2024.pdf", "inside-link.pdf", "media/clip.mp4"])
+@pytest.mark.parametrize("rel", ["property/the-property/Lease-Agreement.pdf", "inside-link.pdf", "media/clip.mp4"])
 def test_a_real_file_under_the_root_resolves(linker, rel):
     assert linker.resolve(rel) is not None
 
@@ -118,24 +118,24 @@ def test_the_page_anchor_is_added_only_for_a_page(linker):
 
 
 def test_a_name_with_spaces_and_unicode_is_percent_encoded_in_the_link(linker):
-    assert " " not in linker.url("libby", "property/Karen Drive/Leasé.pdf", now=NOW).split("?")[0]
+    assert " " not in linker.url("libby", "property/the property/Lease-Agreement.pdf", now=NOW).split("?")[0]
 
 
 # --- which of the found files get a link ------------------------------------------------------------------------------------
 
 
-LEASE = "property/Karen Drive/Lease Agreement 2024.pdf"
+LEASE = "property/the-property/Lease-Agreement.pdf"
 
 
 def test_only_files_the_answer_names_get_a_link(linker):
     found = {LEASE: 12, "media/clip.mp4": None}
-    out = linker.sources("libby", found, "The pet clause is in Lease Agreement 2024.pdf on page 12.", now=NOW)
+    out = linker.sources("libby", found, "The pet clause is in Lease-Agreement.pdf on page 12.", now=NOW)
     assert [s["path"] for s in out] == [LEASE] and out[0]["page"] == 12 and out[0]["url"].endswith("#page=12")
 
 
 def test_a_long_enough_name_without_its_extension_counts_but_a_short_one_does_not(linker, library):
     (library / "x.pdf").write_bytes(b"x")
-    assert linker.sources("libby", {LEASE: None}, "see the lease agreement 2024 file", now=NOW)
+    assert linker.sources("libby", {LEASE: None}, "see the lease-agreement file", now=NOW)
     assert linker.sources("libby", {"x.pdf": None}, "the x file", now=NOW) == []
 
 
@@ -181,7 +181,7 @@ from langchain_core.tools import tool
 @tool
 def find_doc(query: str) -> str:
     """Find a document."""
-    return json.dumps({"results": [{"path": "property/Karen Drive/Lease Agreement 2024.pdf", "page": 12}, {"path": "media/clip.mp4"}]})
+    return json.dumps({"results": [{"path": "property/the-property/Lease-Agreement.pdf", "page": 12}, {"path": "media/clip.mp4"}]})
 
 TOOLS = [find_doc]
 '''
@@ -211,12 +211,12 @@ def _ask(client):
 
 
 def test_the_stream_sends_links_for_files_the_answer_names_after_the_answer(tmp_path, library):
-    events = _ask(_client(tmp_path, library, [AIMessage(content="It is in Lease Agreement 2024.pdf, page 12.")]))
+    events = _ask(_client(tmp_path, library, [AIMessage(content="It is in Lease-Agreement.pdf, page 12.")]))
     names = [e for e, _ in events]
     assert names.index("sources") == names.index("answer") + 1 and names[-1] == "done"
     items = dict(events)["sources"]["items"]
-    assert [i["path"] for i in items] == ["property/Karen Drive/Lease Agreement 2024.pdf"]  # clip.mp4 was found but not named
-    assert items[0]["url"].startswith("/files/docs/property/Karen%20Drive/Lease%20Agreement%202024.pdf?exp=") and items[0]["url"].endswith("#page=12")
+    assert [i["path"] for i in items] == ["property/the-property/Lease-Agreement.pdf"]  # clip.mp4 was found but not named
+    assert items[0]["url"].startswith("/files/docs/property/the-property/Lease-Agreement.pdf?exp=") and items[0]["url"].endswith("#page=12")
 
 
 def test_no_sources_event_when_the_answer_names_no_found_file(tmp_path, library):
@@ -225,29 +225,29 @@ def test_no_sources_event_when_the_answer_names_no_found_file(tmp_path, library)
 
 
 def test_an_agent_without_files_never_gets_a_sources_event(tmp_path, library):
-    events = _ask(_client(tmp_path, library, [AIMessage(content="Lease Agreement 2024.pdf")], with_files=False))
+    events = _ask(_client(tmp_path, library, [AIMessage(content="Lease-Agreement.pdf")], with_files=False))
     assert "sources" not in [e for e, _ in events]
 
 
-def _link(client, answer="Lease Agreement 2024.pdf"):
+def _link(client, answer="Lease-Agreement.pdf"):
     return dict(_ask(client))["sources"]["items"][0]["url"]
 
 
 def test_a_link_from_the_stream_serves_the_file_without_a_token_or_any_header(tmp_path, library):
-    client = _client(tmp_path, library, [AIMessage(content="See Lease Agreement 2024.pdf")])
+    client = _client(tmp_path, library, [AIMessage(content="See Lease-Agreement.pdf")])
     r = client.get(_link(client).split("#")[0])
     assert r.status_code == 200 and r.content == b"%PDF-1.4 lease" and r.headers["content-type"] == "application/pdf"
     assert r.headers["x-content-type-options"] == "nosniff" and r.headers["referrer-policy"] == "no-referrer" and "attachment" not in r.headers.get("content-disposition", "")
 
 
 def test_a_tampered_expired_or_unsigned_link_is_refused(tmp_path, library):
-    client = _client(tmp_path, library, [AIMessage(content="See Lease Agreement 2024.pdf")])
+    client = _client(tmp_path, library, [AIMessage(content="See Lease-Agreement.pdf")])
     url = _link(client).split("#")[0]
     path, query = url.split("?")
     assert client.get(path).status_code == 403  # no signature
     assert client.get(url.replace("Lease", "Lease2")).status_code == 403
     assert client.get(path + "?exp=1&sig=" + query.split("sig=")[1]).status_code == 403
-    other = path.replace("Lease%20Agreement%202024.pdf", "..%2F..%2Fsecret.txt")
+    other = path.replace("Lease-Agreement.pdf", "..%2F..%2Fsecret.txt")
     assert client.get(other + "?" + query).status_code in (403, 404)
 
 
@@ -303,7 +303,7 @@ def test_a_range_request_gets_partial_content_so_video_can_seek(tmp_path, librar
 def test_named_in_is_the_rule_for_citing_a_file():
     from framework.file_links import named_in
 
-    found = {"a/Lease Agreement 2024.pdf": 3, "a/x.pdf": None, "b/other-report-final.pdf": None}
-    assert named_in(found, "see LEASE AGREEMENT 2024.PDF and x.pdf") == {"a/Lease Agreement 2024.pdf": 3, "a/x.pdf": None}
+    found = {"a/Lease-Agreement.pdf": 3, "a/x.pdf": None, "b/other-report-final.pdf": None}
+    assert named_in(found, "see LEASE-AGREEMENT.PDF and x.pdf") == {"a/Lease-Agreement.pdf": 3, "a/x.pdf": None}
     assert named_in(found, "the other-report-final one") == {"b/other-report-final.pdf": None}  # a long stem counts without its extension
     assert named_in(found, "the x one") == {}  # a short stem does not

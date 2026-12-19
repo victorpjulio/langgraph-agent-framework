@@ -1,7 +1,7 @@
 """Human-in-the-loop approval gates (§6) — a real pause/resume point before
 an approval-gated tool's own logic runs, via LangGraph's `interrupt()`. A
 genuine capability gap this rewrite closes, not something the original
-`claude-agent-framework` has an equivalent of.
+implementation had an equivalent of.
 
 Enforced by wrapping the resolved tool, not by a new graph node or topology
 change — the interrupt happens *inside* the tool's own call, from within

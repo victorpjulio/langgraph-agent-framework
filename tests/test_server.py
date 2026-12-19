@@ -18,10 +18,10 @@ FIXTURES_AGENTS_DIR = __import__("pathlib").Path(__file__).parent / "fixtures" /
 
 
 def test_importing_framework_server_does_not_eagerly_import_jwt():
-    """Confirmed by hand, live, against a real deployment target (a
-    `vessel`-managed container): `pyjwt[crypto]`'s own import chain reaches
+    """Confirmed by hand, live, against a real deployment target:
+    `pyjwt[crypto]`'s own import chain reaches
     into `cryptography`'s compiled OpenSSL backend, which crashed with a
-    real `Illegal instruction` (SIGILL) under that specific virtualized-
+    real `Illegal instruction` (SIGILL) under a specific virtualized-
     ARM64 environment. `OidcAuth` is the only thing that needs `jwt` at
     all; a module-level `import jwt` in `framework/server.py` made every
     `serve` invocation pay that cost and that crash risk, even ones using

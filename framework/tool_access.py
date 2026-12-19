@@ -1,16 +1,16 @@
 """Curated tool access (§16): three layers of allow/deny over resolved tools,
-modeled on claude-agent-framework's real, hard-won pattern (its
+modeled on an earlier framework's real, hard-won pattern (its
 `agent_factory.py` `MUTATING_K8S_TOOLS`/`_with_k8s_mutation_denies`,
 `AgentConfig.allowed_tools`/`disallowed_tools`) but adapted to this
 framework's config-driven positioning and its own alias-bypass finding:
 
 - **Global** (`McpPolicy`, this module): a YAML policy file, loaded once, that
   curates default-deny lists for MCP servers. Deliberately *not* a hardcoded
-  Python tuple the way claude-agent-framework's is — this framework's whole
+  Python tuple the way an earlier framework's is — this framework's whole
   positioning is config-driven, not code. Deliberately keyed on a binding's
   real connection identity (`command`+`args` for stdio, `url` for HTTP), not
   on the locally-chosen `name:` a config author picks for a binding.
-  claude-agent-framework's own alias-bypass problem (`K8S_TOOL_ALIASES`, with
+  An earlier framework's own alias-bypass problem (`K8S_TOOL_ALIASES`, with
   a dedicated test guarding it) exists specifically because its policy is
   keyed on a chosen alias, so two tool-agents fronting the same real server
   under different names can silently diverge. Keying on the real target
@@ -22,7 +22,7 @@ framework's config-driven positioning and its own alias-bypass finding:
   config_schema.py): narrows one `type: mcp` entry's own exposed tools,
   independent of the whole agent's list.
 
-All three layers share the same precedence rule as claude-agent-framework's
+All three layers share the same precedence rule as an earlier framework's
 two: **explicit allow wins over deny**, applied via `apply_allow_deny` below.
 A tool is excluded only if it's named in a deny list and *not* named in the
 allow list that pairs with it.

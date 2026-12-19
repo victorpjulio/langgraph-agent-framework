@@ -1,15 +1,21 @@
 #!/bin/sh
-# Optionally patches /etc/resolv.conf at container start if DNS_SERVERS is
-# not set: writes the default gateway resolver + 1.1.1.1 as a fallback.
-# This is harmless on standard Docker (which has working DNS by default)
-# and serves as a safety net for restricted networks.
+# Optionally patches /etc/resolv.conf at container start to fix DNS on
+# networks where the container's resolver can't reach public DNS.
+#
+# This is OPT-IN: it only runs when FIX_DNS is set (e.g. FIX_DNS=1).
+# It is not run by default because the behaviour is untested under stock
+# Docker and could overwrite a working resolver with a broken one.
+#
+# You can set the resolver addresses directly via DNS_SERVERS (space
+# separated), or let the entrypoint auto-detect the default gateway.
+#
 # The runtime must bind-mount /etc/resolv.conf fresh at start, not build
 # time — the container runtime does this, so a Dockerfile RUN step would
 # get silently overwritten. This has to happen in the entrypoint.
 resolv="${RESOLV_CONF:-/etc/resolv.conf}"
 route_table="${ROUTE_TABLE:-/proc/net/route}"
 servers="${DNS_SERVERS:-}"
-if [ -z "$servers" ]; then
+if [ -n "${FIX_DNS:-}" ] && [ -z "$servers" ]; then
   # The default gateway, read from the kernel's routing table with shell builtins only. The first version ran `ip route`,
   # but the republished base image has no `ip` (the gateway was silently skipped, so only 1.1.1.1 was written and the lookup
   # failed exactly as before), and this image has no guarantee of awk either. /proc/net/route lists the gateway as 8 hex

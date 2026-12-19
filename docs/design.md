@@ -10,7 +10,7 @@
 
 ## Why
 
-`claude-agent-framework` (Apple maps-data-sre) proved the shape: config-driven agents
+`an earlier framework` (an earlier production system) proved the shape: config-driven agents
 (YAML + Markdown, no hand-written orchestration code) wired to MCP tools, with layered
 skill/runbook injection and multi-agent composition. It's hard-locked to Anthropic
 because it's built directly on `claude-agent-sdk`, which only drives the Claude Code
@@ -24,7 +24,7 @@ nothing SRE-specific belongs in the core.
 
 ## Non-goals (for v0)
 
-- Not porting Apple-internal auth (`ac_auth`), the alert-correlation subsystem, or any
+- Not porting production auth (`auth-policy`), the alert-routing subsystem, or any
   SRE runbook *content*. Those are consumers of the framework, not part of it — the
   runbook *mechanism* (structured, section-matched guidebooks with a retrieval
   fallback) does generalize and is kept; see §10.
@@ -455,7 +455,7 @@ hit `jwks_url` over HTTP) is swapped for the real, in-memory-built JWKS document
 already use for `httpx.Client`. ⚠️ Confirmed by hand, a real environment finding, not a
 code gap: `PyJWKClient`'s actual unpatched fetch against a real public JWKS endpoint
 (`googleapis.com`) failed with a real `403` from this sandbox's own proxy — external
-domains need an allowlist entry the same way any other non-`*.apple.com` host does;
+domains need an allowlist entry the same way any other non-`*.example.com` host does;
 producing a validly-signed token from a real IdP to close the loop fully would also
 need a real login flow this sandbox has no credentials for, so the real-crypto unit
 tests are the honest ceiling of live-ness achievable here, not a shortcut taken instead
@@ -660,7 +660,7 @@ agent` minus whatever the lazy registry actually resolved.
 ⚠️ **Confirmed live against the framework's own pre-existing `research-lookup`
 example, whose `citation_style` skill had sat dormant since v0.1** ("parsed by
 config_schema but not yet loaded into the system prompt," its own config comment
-said). Running it for real (a live `apple.com` fetch — `example.com` returns a
+said). Running it for real (a live `example.org` fetch — `example.com` returns a
 sandbox-proxy 403 in this dev environment, unrelated to the framework) with a real
 model showed the citation instruction reaching the model correctly (confirmed by
 patching `BaseChatModel.invoke`, not `Runnable.invoke` — the latter is a naive
@@ -1089,7 +1089,7 @@ happened to work.
 
 ### 15. Resource authorization — identity propagation + a pluggable `Authorizer` — **built** (v0.6)
 
-Prompted by a real system's shape (Apple-internal, referred to here only generically —
+Prompted by a real system's shape (production, referred to here only generically —
 nothing in this section is specific to it beyond the interface it informed): a
 service-per-resource authorization model where every call carries an end-user
 identity, and a decision combines a **role check** (does this subject hold a role on
@@ -1401,7 +1401,7 @@ Distinct from §15's `Authorizer` above — that's a *runtime*, per-call, identi
 decision ("does this end user have this role on this resource"); this is a *static*,
 compile-time decision about which tools an agent is even allowed to have bound at all,
 independent of who's talking to it. Prompted directly by reading
-`claude-agent-framework`'s real, hard-won pattern (`agent_factory.py`'s
+`an earlier framework`'s real, hard-won pattern (`agent_factory.py`'s
 `MUTATING_K8S_TOOLS`/`_with_k8s_mutation_denies`, `AgentConfig.allowed_tools`/
 `disallowed_tools`, `input_guard.py`'s request-time lock) and asking what the
 equivalent should look like in a config-driven framework rather than a code-driven one.
@@ -1417,12 +1417,12 @@ three separate implementations):
    `graph: supervisor` worker, which builds its *own* tool registry, so the policy has
    to be passed down explicitly rather than picked up implicitly the way a single
    graph's already-built registry carries it. **Deliberately not a hardcoded Python
-   tuple the way `claude-agent-framework`'s `MUTATING_K8S_TOOLS` is** — this
+   tuple the way `an earlier framework`'s `MUTATING_K8S_TOOLS` is** — this
    framework's whole positioning is config-driven, not code (§1). **Deliberately keyed
    on a binding's real connection identity — `command`+`args` for stdio, `url` for
    HTTP — not on the config author's locally-chosen `name:`.** This is a genuine
    improvement over the reference implementation, not just a style choice:
-   `claude-agent-framework`'s policy is keyed on a chosen alias, which is *why* it has
+   `an earlier framework`'s policy is keyed on a chosen alias, which is *why* it has
    an alias-bypass problem at all (`K8S_TOOL_ALIASES`, two tool-agents fronting the
    same real MCP server under different names, each getting its own
    `mcp__<alias>__*` namespace — a deny on one doesn't cover the other, caught only by
@@ -1430,7 +1430,7 @@ three separate implementations):
    means two bindings pointing at the same server are *always* covered by the same
    rule, with nothing to keep in sync.
 2. **Agent** (`AgentConfig.allowed_tools`/`disallowed_tools`) — a direct port of
-   `claude-agent-framework`'s own field names and precedence rule. Applies across
+   `an earlier framework`'s own field names and precedence rule. Applies across
    *every* resolved tool (native, MCP, knowledge base, guidebook, memory, load_skill),
    same scope `requires_approval` (§6) already uses — filtered inside
    `resolve_agent_tools()`, right before the approval-gate stage: a denied tool is
@@ -1442,7 +1442,7 @@ three separate implementations):
    asymmetry).
 3. **Binding ("skill" level)** (`ToolBinding.allowed_tools`/`disallowed_tools`) — the
    part of this design that needed a real decision rather than a direct port, since
-   `claude-agent-framework`'s own "skill" narrows a tool-agent's *documentation*/prompt
+   `an earlier framework`'s own "skill" narrows a tool-agent's *documentation*/prompt
    content, and this framework's MCP bindings have no equivalent per-tool skill-doc
    layer to narrow. Resolved to: a single `type: mcp` entry in `tools:` gets its own
    `allowed_tools`/`disallowed_tools`, narrower than the whole agent — the direct
@@ -1511,7 +1511,7 @@ exact scenario against the real MCP fixture and fails without the fix — confir
 hand by reverting it and watching the test fail before re-applying it.
 
 **Not built, deliberately out of scope for this pass:** no `groupids`-style identity/
-group-based agent gating (`claude-agent-framework`'s AC-group field) — this framework's
+group-based agent gating (`an earlier framework`'s AC-group field) — this framework's
 only access control at the *agent* level today is `serve`'s single shared secret via
 `NoAuth`/`ApiKeyAuth` (§8), unrelated to which tools an agent has. No request-time
 override lock analogous to `input_guard.py` — moot today since `ChatRequest`/
@@ -1528,19 +1528,19 @@ verification). This section plans a minimal browser UI against the server's
 existing routes — no new backend capability beyond one new unauthenticated route to
 serve the page itself.
 
-**Reference point, not a template to copy wholesale:** `claude-agent-framework`
+**Reference point, not a template to copy wholesale:** `an earlier framework`
 (a sibling, unrelated repo) has a real, working static chat UI —
 `static/index.html`, a single self-contained HTML/CSS/JS file with no build step,
 served directly by its own FastAPI app, talking to a `/ws/chat` **WebSocket** route.
 That proves the *shape* (one static file, no separate frontend deployment) but not
 the *transport*: this framework already has a working, tested SSE streaming
 endpoint (§8's `/agents/{name}/stream`), so building a second, redundant WebSocket
-route to match `claude-agent-framework` exactly would be unnecessary duplication —
+route to match `an earlier framework` exactly would be unnecessary duplication —
 Decision 5 below.
 
 **Where the file lives, and why — confirmed by hand, not assumed:**
 `framework/static/index.html`, *inside* the `framework/` package, not a repo-root
-`static/` sibling directory (`claude-agent-framework`'s own convention). Checked
+`static/` sibling directory (`an earlier framework`'s own convention). Checked
 directly rather than assumed: `pyproject.toml`'s `[tool.hatch.build.targets.wheel]`
 only lists `packages = ["framework"]` (Decision 1) — a sibling top-level `static/`
 would never make it into the built wheel at all, and the Docker image's `ENTRYPOINT`
@@ -1553,11 +1553,11 @@ config, no separate `Dockerfile` `COPY` step needed (`pip install .` already pic
 it up). `_STATIC_DIR = Path(__file__).resolve().parent / "static"` inside
 `server.py` resolves correctly whether running from an editable dev checkout or the
 real installed wheel — same robustness property `_STATIC_DIR` needs in
-`claude-agent-framework`, confirmed here rather than copied on faith.
+`an earlier framework`, confirmed here rather than copied on faith.
 
 **New route: `GET /`, deliberately outside `_require_auth`.** The HTML page itself
 carries no secrets — only the API calls the page's own JS makes need
-authentication, the same split `claude-agent-framework` already uses (its page
+authentication, the same split `an earlier framework` already uses (its page
 loads freely; its WebSocket takes a token). Returns the static file's contents as
 `text/html`.
 
@@ -1625,7 +1625,7 @@ structured decisions, so the page showed `{"next": ..., "task": ...}` JSON, and 
 `tool_start`, `tool_end`, `worker_note`, `answer`, `interrupt`, `error`, then `done`. The page uses it to draw a
 **tool activity panel** (arguments, result, status, duration per call), inline tool pills, `→ worker` hand-off notes,
 one clean answer, and a **connection indicator** (Connected / Working / Disconnected, from polling `GET /agents`).
-The design follows `claude-agent-framework`'s layout; its data path differs (that one receives `tool_use` blocks
+The design follows `an earlier framework`'s layout; its data path differs (that one receives `tool_use` blocks
 over a WebSocket). Consequence: the answer appears whole, not word by word; token mode remains for API clients.
 "Explicitly not built" above still holds for markdown rendering and history. See `CLAUDE.md` for the failure this
 fixed and `PROJECT.md` v0.9.1 for what was and was not verified (nobody has looked at the page in a browser yet).
@@ -1986,7 +1986,7 @@ confirming real cross-thread persistence through the real `memory-agent` A2A rou
 trip, not a rehearsed answer.
 
 **`find_root_cause` — a domain-agnostic correlation algorithm, not a ported
-subsystem.** Informed by a real Apple-internal alert-correlation pipeline (Kafka
+subsystem.** Informed by a real production alert-routing pipeline (Kafka
 ingestion → TigerGraph topology → PagerDuty status), examined and confirmed to
 already separate cleanly: the actual correlation core there is pure graph analysis
 with zero PagerDuty/alert-specific logic in it — BFS a dependency adjacency to depth
@@ -1996,7 +1996,7 @@ subgraph's leaves (tie-broken by highest fan-in) as root causes, and derive a
 fan-in shape for free. Only that core is worth lifting — the real system's entity
 resolution (PagerDuty title parsing, alias lists) and its hardcoded three-state
 "active" signal are genuinely alert-specific and stay out, per the same Non-goals
-reasoning that keeps `ac_auth` and the alert-correlation subsystem itself out of
+reasoning that keeps `auth-policy` and the alert-routing subsystem itself out of
 core. `find_root_cause(active_entities: set[str], adjacency: dict[str, set[str]])`
 takes plain data — for the example, a stubbed in-memory adjacency; a real deployment
 would source it from `tigergraph_query` or any other topology-shaped tool, not a

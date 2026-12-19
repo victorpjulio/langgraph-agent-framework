@@ -74,8 +74,6 @@ above) — this is how you'd wrap the pip package in your own image. `--agents-d
 defaults to `./agents` (relative to cwd, `framework/cli.py`), so a container built with
 `WORKDIR /app` needs no baked-in path if agents are bind-mounted to `/app/agents`:
 
-> ✅ Apple dependencies divested: the Dockerfile uses `python:3.11-slim-bookworm` from public Docker Hub, `pyproject.toml` uses public PyPI (no `pypi.apple.com` index), and the `docker-wheels/` wheelhouse is no longer needed. Dependencies resolve from public PyPI. Lockfile regenerated (`uv lock --upgrade`) with 392 unit tests passing. Build images with Colima: `colima start` then `docker build -t agent-framework:local .`
-
 ```dockerfile
 FROM python:3.14-slim
 WORKDIR /app
@@ -120,10 +118,10 @@ as running the CLI locally.
 
 ⚠️ Unverified — sketched, not run: no Docker in the environment that wrote this.
 
-**DNS.** The framework's `docker-entrypoint.sh` rewrites `/etc/resolv.conf` before starting the
-server, because on some networks the container's own resolver doesn't reach public DNS. It uses `$DNS_SERVERS` (space separated) if set,
-otherwise the container's default gateway (read from `/proc/net/route`), with `1.1.1.1` as a fallback. The generic example above
-does not do this. Under stock Docker this behaviour is untested and may replace a working resolver.
+**DNS.** The framework's `docker-entrypoint.sh` can rewrite `/etc/resolv.conf` before starting the
+server, because on some networks the container's own resolver doesn't reach public DNS. Pass `FIX_DNS=1` to enable this; it will
+auto-detect the default gateway and add `1.1.1.1` as a fallback. To use custom resolvers, set `$DNS_SERVERS` (space separated) instead.
+The generic example above does not use DNS fixes. Setting `FIX_DNS` on a network with working DNS is safe but unnecessary.
 
 **Auth in a container.** The image's entrypoint turns on bearer-token auth when the environment variable `AGENT_AUTH_TOKEN` is set: it appends `--auth api-key --auth-token <token>` to a `serve` command (and only to a `serve` command), so the token arrives by environment and is never on a command line, and no agent image has to change. Unset or empty, nothing changes and the server runs with `--auth none`, which is what a loopback-only listener uses. The chat page has a token field; a script sends `Authorization: Bearer <token>`; `GET /` and the signed `GET /files/...` links need none. `tests/test_docker_entrypoint.py` runs the real entrypoint for this, including with an empty `PATH`.
 
@@ -414,7 +412,7 @@ policies:
 
 Keying the global policy on the real command/url rather than a locally-chosen alias
 means two bindings pointing at the same real MCP server are always covered by the same
-rule — see docs/design.md §16 for why this differs from `claude-agent-framework`'s own
+rule — see docs/design.md §16 for why this differs from the earlier framework's own
 alias-keyed policy (and the alias-bypass problem that comes with it), and for a real
 bug this live check found and fixed: agent-level `allowed_tools` overriding a *global*
 deny needed the agent's own allow list threaded into MCP resolution itself, not just
@@ -985,7 +983,7 @@ real `read_file` MCP tool, and the real `ChatOllama` model call.
 
 `requires_approval:` names a tool that must be approved before its real logic runs —
 LangGraph's `interrupt()` gives a genuine pause/resume point, not something the
-original `claude-agent-framework` has an equivalent of. A name here can be *any*
+original implementation has an equivalent of. A name here can be *any*
 resolved tool (native, MCP, knowledge base, memory, `load_skill`), not just a
 `tools:` entry:
 

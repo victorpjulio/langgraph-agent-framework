@@ -1,3 +1,5 @@
+# ⚠️ Unverified — this file was sketched but never run against a real Docker Compose deployment.
+# It documents the intended container orchestration for the A2A and ops-triage examples.
 # Real orchestration for the A2A example (§3/§8): a2a-demo's own tool
 # resolution does a real HTTP call to memory-demo's server *at compile
 # time* (fetching that skill's real schema, confirmed by hand — see

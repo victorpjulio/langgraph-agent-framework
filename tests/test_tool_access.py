@@ -135,7 +135,7 @@ def test_global_denies_for_binding_does_not_match_different_args():
 def test_global_denies_for_binding_matches_on_url_not_name():
     """The whole point of keying on connection identity: two bindings with
     different chosen names but the same real url both match the same rule —
-    unlike claude-agent-framework's alias-keyed policy, there's no separate
+    unlike an earlier framework's alias-keyed policy, there's no separate
     alias list to keep in sync."""
     policy = McpPolicy(
         policies=[

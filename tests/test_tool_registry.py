@@ -202,7 +202,7 @@ def test_mcp_global_policy_denies_by_real_connection_identity():
     """§16 global level: the policy is keyed on the binding's real command +
     args, not on the locally-chosen `name:` — two bindings with different
     names but the same real target both get the same policy applied, which
-    is the point (sidesteps claude-agent-framework's alias-bypass problem)."""
+    is the point (sidesteps an earlier framework's alias-bypass problem)."""
     policy = McpPolicy(
         policies=[
             McpPolicyRule(

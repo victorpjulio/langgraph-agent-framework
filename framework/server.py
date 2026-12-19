@@ -110,8 +110,7 @@ class OidcAuth:
     reaches into `cryptography`'s compiled OpenSSL backend
     (`default_backend()`, to register which algorithms are available), and
     that crashes with a real `Illegal instruction` (SIGILL) under at least
-    one real virtualized-ARM64 deployment target (a `vessel`-managed
-    container). `NoAuth`/`ApiKeyAuth` never need `jwt` at all, and neither
+    one real virtualized-ARM64 deployment target. `NoAuth`/`ApiKeyAuth` never need `jwt` at all, and neither
     does anything else `framework/server.py` builds unless someone actually
     requests `--auth oidc` — a module-level import made every `serve`
     invocation pay that cost and that crash risk regardless, even ones using

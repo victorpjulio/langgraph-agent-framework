@@ -910,7 +910,7 @@ def test_agent_level_disallowed_tools_excludes_a_resolved_tool():
 
 def test_agent_level_allowed_tools_overrides_disallowed():
     """Explicit allow wins over deny — same precedence rule as every other
-    curated-access layer and as claude-agent-framework's own convention."""
+    curated-access layer and as an earlier framework's own convention."""
 
     @tool
     def read_thing(name: str) -> str:

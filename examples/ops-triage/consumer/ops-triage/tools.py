@@ -15,8 +15,8 @@ from langchain_core.tools import tool
 def find_root_cause(
     active_entities: set[str], adjacency: dict[str, set[str]], max_depth: int = 3
 ) -> dict:
-    """Domain-agnostic correlation core, informed by a real Apple-internal
-    alert-correlation pipeline (Kafka ingestion -> TigerGraph topology ->
+    """Domain-agnostic correlation core, informed by a real production
+    alert-routing pipeline (Kafka ingestion -> TigerGraph topology ->
     PagerDuty status) but not ported from it — only the graph-analysis core
     is domain-agnostic; entity resolution and alert-specific state stay out
     (PROJECT.md's Decision 4). `adjacency[x]` is the set of nodes `x`
