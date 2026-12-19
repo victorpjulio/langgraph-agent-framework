@@ -72,7 +72,7 @@ def test_ops_triage_config_resolves_its_a2a_tools_against_a_real_providers_app(m
     )
 
     consumer_client = TestClient(consumer_app)
-    assert consumer_client.get("/agents").json() == {"agents": ["ops-triage"]}
+    assert consumer_client.get("/agents").json() == {"agents": [{"name": "ops-triage", "description": "ops-triage", "categories": []}]}
 
 
 def test_ops_triage_calls_memory_write_over_a2a_and_a_second_run_recalls_it(monkeypatch):

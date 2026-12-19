@@ -58,6 +58,7 @@ from pydantic import BaseModel, model_validator
 from sse_starlette.sse import EventSourceResponse
 
 from framework.agent_loader import build_tool_registry, load_and_compile_agent
+from framework.agent_card import compile_agent_card, compile_agent_card_summary
 from framework.cli import discover_agents
 from framework.config_schema import load_agent_config
 from framework.file_links import FileLinker, content_type
@@ -265,6 +266,11 @@ def build_app(
     reliability_tracker = ReliabilityTracker(store=memory_store)
 
     graphs: dict[str, CompiledStateGraph] = {}
+    # Agent cards (v0.11): compiled at startup from config.yaml + tool registry,
+    # served via GET /agents/{name}/card. Used by external routers (or OpenCode)
+    # to discover agent capabilities and route prompts to the right agent.
+    cards: dict[str, dict] = {}
+    card_summaries: list[dict] = []
     # Agents with a `files:` block get a linker (framework/file_links.py): the chat page shows signed links to the files an answer names.
     linkers: dict[str, FileLinker] = {}
     # What the chat page needs to know about each agent without loading its config itself: its graph kind, and for a supervisor the depth it
@@ -321,6 +327,10 @@ def build_app(
                 "tool via a2a_skills."
             )
         a2a_skills[name] = {skill: tools_by_name[skill] for skill in config.a2a_skills}
+        # §17 (v0.11): compile the agent card — read-only data for discovery
+        # and routing. Built once at startup, served on GET /agents/{name}/card.
+        cards[name] = compile_agent_card(config, precomputed_tools[0])
+        card_summaries.append(compile_agent_card_summary(config))
 
         graphs[name] = load_and_compile_agent(
             agent_dir / "config.yaml",
@@ -365,8 +375,13 @@ def build_app(
         return FileResponse(_STATIC_DIR / "index.html")
 
     @app.get("/agents", dependencies=[Depends(_require_auth)])
-    def list_agents() -> dict[str, list[str]]:
-        return {"agents": sorted(graphs)}
+    def list_agents() -> dict[str, list[dict]]:
+        return {"agents": card_summaries}
+
+    @app.get("/agents/{name}/card", dependencies=[Depends(_require_auth)])
+    def agent_card(name: str) -> dict:
+        _graph_for(name)  # the same 404 as every other per-agent route
+        return cards[name]
 
     @app.get("/agents/{name}", dependencies=[Depends(_require_auth)])
     def agent_details(name: str) -> dict:

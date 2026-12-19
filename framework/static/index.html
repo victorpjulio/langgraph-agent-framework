@@ -552,7 +552,12 @@ async function loadAgents() {
   try {
     const res = await fetch("/agents", { headers: authHeaders() });
     if (!res.ok) throw new Error(`GET /agents → ${res.status}`);
-    state.agents = (await res.json()).agents || [];
+    const data = await res.json();
+    // v0.11+: agents is an array of card summaries {name, description, categories}
+    // backward compatible: still works if it's an array of strings (old images)
+    state.agents = (Array.isArray(data.agents) && data.agents.length > 0 && typeof data.agents[0] === "object")
+      ? data.agents.map(a => a.name)
+      : data.agents || [];
     el.agentSelect.innerHTML = "";
     if (state.agents.length === 0) {
       el.agentSelect.innerHTML = '<option value="">No agents served</option>';

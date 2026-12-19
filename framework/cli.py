@@ -63,6 +63,8 @@ from langgraph.types import Command
 
 from framework.agent_loader import build_tool_registry
 from framework.config_schema import load_agent_config
+from framework.agent_card import compile_agent_card_summary
+from framework.config_schema import load_agent_config
 from framework.graph_compiler import compile_agent_graph
 from framework.observability import build_observability_callbacks
 from framework.reliability import ReliabilityTracker
@@ -271,6 +273,7 @@ def main(argv: list[str] | None = None) -> None:
     )
     subparsers = parser.add_subparsers(dest="command", required=True)
     subparsers.add_parser("list", help="list available agents")
+    subparsers.add_parser("list-cards", help="list agents with card summaries (name, description, categories)")
 
     run_parser = subparsers.add_parser("run", help="run an agent once with a prompt")
     run_parser.add_argument("agent", help="agent name")
@@ -377,6 +380,17 @@ def main(argv: list[str] | None = None) -> None:
             print(f"no agents found under {args.agents_dir}")
         for name in agents:
             print(name)
+    elif args.command == "list-cards":
+        agents = discover_agents(args.agents_dir)
+        if not agents:
+            print(f"no agents found under {args.agents_dir}")
+        for name in agents:
+            agent_dir = args.agents_dir / name
+            config = load_agent_config(agent_dir / "config.yaml")
+            summary = compile_agent_card_summary(config)
+            print(f"{summary['name']}: {summary['description']}")
+            if summary['categories']:
+                print(f"  categories: {', '.join(summary['categories'])}")
     elif args.command == "run":
         if bool(args.checkpoint_db) != bool(args.thread_id):
             print(

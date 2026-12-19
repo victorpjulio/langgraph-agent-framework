@@ -290,6 +290,11 @@ class AgentConfig(BaseModel):
     a2a_skills: list[str] = Field(default_factory=list)
     port: int | None = None
     requires_approval: list[str] = Field(default_factory=list)
+    # Agent card fields (v0.11): one-line purpose for discovery, tags for
+    # routing classification. Optional — if omitted, description falls back to
+    # the first sentence of scope.covers and categories are auto-extracted.
+    description: str | None = None
+    categories: list[str] = Field(default_factory=list)
     # §16 curated access, agent level — applies across every resolved tool
     # (native, MCP, knowledge_base, guidebook, memory, load_skill), not just
     # config.tools entries, same scope as requires_approval above. Allow wins

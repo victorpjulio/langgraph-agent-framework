@@ -59,15 +59,65 @@ def test_list_agents_returns_discovered_names():
     response = client.get("/agents")
 
     assert response.status_code == 200
-    assert response.json() == {
-        "agents": [
-            "approval-agent",
-            "authz-chat-agent",
-            "echo-agent",
-            "identity-echo-agent",
-            "memory-agent",
-        ]
-    }
+    data = response.json()
+    assert "agents" in data
+    assert len(data["agents"]) == 5
+    # v0.11+: agents is a list of card summaries
+    agent_names = {a["name"] for a in data["agents"]}
+    assert agent_names == {"approval-agent", "authz-chat-agent", "echo-agent", "identity-echo-agent", "memory-agent"}
+    # Each card summary has at least name, description, categories
+    for a in data["agents"]:
+        assert "name" in a
+        assert "description" in a
+        assert "categories" in a
+
+
+def test_agent_card_endpoint_returns_full_card():
+    app = _app()
+    client = TestClient(app)
+
+    response = client.get("/agents/echo-agent/card")
+
+    assert response.status_code == 200
+    card = response.json()
+    assert card["name"] == "echo-agent"
+    assert card["graph"] == "single"
+    # echo-agent has no description or scope, so falls back to name
+    assert card["description"] == "echo-agent"
+    # echo-agent has no tools, so skills may be absent
+    if "skills" in card:
+        assert len(card["skills"]) >= 0
+
+
+def test_agent_card_endpoint_404_for_unknown_agent():
+    app = _app()
+    client = TestClient(app)
+
+    response = client.get("/agents/nonexistent/card")
+
+    assert response.status_code == 404
+
+
+def test_agent_card_with_scope_falls_back_to_first_sentence():
+    """When no explicit description is set, the card should derive one from
+    scope.covers (first sentence). Tests via the card compiler directly."""
+    from framework.agent_card import compile_agent_card_summary
+    from framework.config_schema import AgentConfig, ScopeConfig, WorkerConfig
+
+    config = AgentConfig(
+        name="test-agent",
+        graph="supervisor",
+        model={"provider": "ollama", "model": "qwen3.8"},
+        workers=[{"name": "dummy", "config": "/dev/null"}],
+        scope=ScopeConfig(
+            covers="This is a long scope description that covers many topics and extends beyond what would fit in a short summary.",
+            reply="Not in scope.",
+        ),
+    )
+    summary = compile_agent_card_summary(config)
+    # Should take the first sentence, not the full text
+    assert "short summary" not in summary["description"]
+    assert "long scope description" in summary["description"]
 
 
 def test_index_serves_the_static_chat_ui_with_no_auth_required():
@@ -146,7 +196,7 @@ def test_only_restricts_serving_to_one_agent_same_url_shape():
     app = _app(models={"echo-agent": fake_model}, only="echo-agent")
     client = TestClient(app)
 
-    assert client.get("/agents").json() == {"agents": ["echo-agent"]}
+    assert {"agents": [{"name": "echo-agent", "description": "echo-agent", "categories": []}]} == client.get("/agents").json()
 
     served = client.post("/agents/echo-agent/chat", json={"prompt": "hi"})
     assert served.status_code == 200
