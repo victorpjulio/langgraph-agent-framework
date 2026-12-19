@@ -556,20 +556,25 @@ async function loadAgents() {
     // v0.11+: agents is an array of card summaries {name, description, categories}
     // backward compatible: still works if it's an array of strings (old images)
     state.agents = (Array.isArray(data.agents) && data.agents.length > 0 && typeof data.agents[0] === "object")
-      ? data.agents.map(a => a.name)
-      : data.agents || [];
+      ? data.agents   // full cards: {name, description, categories}
+      : data.agents.map(n => ({ name: n, description: "", categories: [] }));
     el.agentSelect.innerHTML = "";
     if (state.agents.length === 0) {
       el.agentSelect.innerHTML = '<option value="">No agents served</option>';
       return;
     }
-    for (const name of state.agents) {
+    for (const agent of state.agents) {
       const opt = document.createElement("option");
-      opt.value = name; opt.textContent = name;
+      opt.value = agent.name;
+      // Show: name — description [categories]
+      let label = agent.name;
+      if (agent.description) label += ` — ${agent.description}`;
+      if (agent.categories && agent.categories.length) label += `  [${agent.categories.join(", ")}]`;
+      opt.textContent = label;
       el.agentSelect.appendChild(opt);
     }
     state.selectedAgent = state.agents[0];
-    el.agentSelect.value = state.selectedAgent;
+    el.agentSelect.value = state.selectedAgent.name;
     await applyAgentInfo(state.selectedAgent);
     newConversation();
     setConnection("connected", "Connected");
@@ -835,7 +840,14 @@ async function sendMessage() {
   }
 }
 
-el.agentSelect.addEventListener("change", () => { state.selectedAgent = el.agentSelect.value; applyAgentInfo(state.selectedAgent); newConversation(); });
+el.agentSelect.addEventListener("change", () => {
+  const name = el.agentSelect.value;
+  // Find the full card object (not just the name string)
+  const card = state.agents.find(a => a.name === name);
+  state.selectedAgent = card || { name };
+  applyAgentInfo(state.selectedAgent);
+  newConversation();
+});
 el.tokenInput.addEventListener("change", () => { state.token = el.tokenInput.value; localStorage.setItem("lgaf-token", state.token); loadAgents(); });
 el.newBtn.addEventListener("click", newConversation);
 el.send.addEventListener("click", sendMessage);
