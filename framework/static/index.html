@@ -766,6 +766,7 @@ async function sendMessage() {
   el.prompt.value = "";
   el.send.disabled = true;
   state.running = true;
+  const agent = state.selectedAgent?.name || state.selectedAgent;
   setConnection("working", `Working with ${agent}…`);
   addMessage("user", prompt);
 
