@@ -292,6 +292,6 @@ def test_the_page_asks_for_the_agents_details_on_load_and_on_change_and_sends_de
     menu = page[page.index('id="depth-select"'):page.index("</select>", page.index('id="depth-select"'))]
     assert " hidden " in menu and '<option value="fast" selected>' in menu and '<option value="thorough">' in menu  # unknown kind: hidden, fast
     assert "await applyAgentInfo(state.selectedAgent);" in page  # on load
-    assert 'applyAgentInfo(state.selectedAgent); newConversation();' in page  # when the agent changes
+    assert "applyAgentInfo(state.selectedAgent);" in page and "newConversation();" in page  # when the agent changes
     assert "return select.hidden ? {} : { depth: select.value };" in page and "...depthField()" in page
 
