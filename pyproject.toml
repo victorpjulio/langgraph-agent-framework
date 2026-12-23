@@ -2,7 +2,7 @@
 name = "langgraph-agent-framework"
 version = "0.1.0"
 description = "A no-code, config-driven framework for building and running agents."
-requires-python = ">=3.11"
+requires-python = ">=3.11,<3.15"
 dependencies = [
     # NOTE: exact-pinned per PROJECT.md's "Engineering conventions" (avoid floating
     # ranges given LangGraph's API churn). Resolved via `uv sync` against live PyPI
