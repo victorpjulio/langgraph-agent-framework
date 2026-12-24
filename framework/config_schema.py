@@ -275,6 +275,29 @@ class FilesConfig(BaseModel):
     link_ttl_seconds: int = Field(default=28800, ge=60)  # how long a link works; 8 h, so a chat left open over lunch still opens its files
 
 
+class SecretsConfig(BaseModel):
+    """§12 (v0.14): declares which environment variables this agent needs.
+    Validates required secrets at config-load time (not at first tool call),
+    prevents duplicate env-name declarations, and exposes a status summary
+    for diagnostic reporting.
+
+    Each entry is keyed by an internal secret name (used by the agent's own
+    tools and diagnostics). The `env:` field names the actual environment
+    variable to read. A `default:` value is used when the env var is absent
+    and `required:` is false. Missing a required secret raises `ValueError`
+    at load time — same "misconfigured must not silently degrade" posture
+    as the rest of this schema.
+
+    Phase 1 only supports `source: env` (the current os.environ behavior).
+    Future phases will add `source: file` and `source: vault`.
+    """
+
+    name: str = Field(min_length=1)  # internal name used by diagnostics
+    env: str = Field(min_length=1)  # actual environment variable name
+    required: bool = True  # raises at load time if missing and True
+    default: str | None = None  # fallback value when required=False and env is absent
+
+
 class AgentConfig(BaseModel):
     name: str
     model: ModelConfig | None = None
@@ -339,6 +362,23 @@ class AgentConfig(BaseModel):
     require_worker: bool = False
     # Any graph kind. See framework/file_links.py: links are made from the tool results, never written by the model.
     files: FilesConfig | None = None
+    # §12 (v0.14): declares runtime secrets the agent needs. Validates required
+    # secrets at load time, prevents duplicate env-name declarations, and exposes
+    # status for diagnostics. Backwards compatible: if omitted, no validation runs
+    # and tools continue reading os.environ directly.
+    secrets: list[SecretsConfig] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def _check_secrets_no_duplicate_envs(self) -> "AgentConfig":
+        # §12: one env var, many tools — declared once in config, resolved once.
+        env_names = [s.env for s in self.secrets]
+        if len(env_names) != len(set(env_names)):
+            dups = [n for n in env_names if env_names.count(n) > 1]
+            raise ValueError(
+                f"secrets declares duplicate env names: {', '.join(set(dups))} "
+                f"— declare the env once and let all tools share it"
+            )
+        return self
 
     @model_validator(mode="after")
     def _check_require_tool_use_is_for_single_graphs(self) -> "AgentConfig":

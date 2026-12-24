@@ -4,7 +4,7 @@ How to install, run and configure it is in [`README.md`](README.md). Per-compone
 code comments cite) is in [`docs/design.md`](docs/design.md). Hand-confirmed gotchas are in
 [`CLAUDE.md`](CLAUDE.md). This file tracks status, milestones, decisions and open questions.
 
-**Status as of 2026-10-18: v0.9.1 shipped, plus these additions since (not tagged): the chat UI renders Markdown without `innerHTML`; a supervisor has `default_depth` (fast or thorough) and `max_hops`, and a request can set `depth`; the page's Depth menu is shown only for a supervisor and starts at that agent's default (it reads `GET /agents/<name>`); any agent can set `files` (signed, expiring links to the files an answer names, served from one root); a supervisor can set `scope` (a fixed reply for a question clearly not about what it covers) and `require_worker` (its first FINISH is retried once toward a worker); a supervisor that names a worker that does not exist is asked once more before the request fails; a single-graph agent can set `require_tool_use` (one retry when it answers without a tool) and `max_tool_calls` (a limit per question); `framework.scope_check` measures a scope. All are built and tested and are in the images running now (framework `eb5b719`, last built 2026-10-18; the framework repo has since moved only by documentation). Seen live: `scope` and `files` on Libby (the file links were opened in a browser by the user), `require_worker` on Opie (100 of 100 live runs of one DNS question called the tool) and on Libby (no measurable change at its failure rate), the retries on a wrong worker name only in unit tests. v0.10 (`graph_skill`) and v0.11 (agent card + discovery) are built. The suite is run with `uv run pytest -q`; one test is a known failure when no MCP HTTP server is listening (see Known issues). No counts are written here, because they go stale.**
+**Status as of 2026-12-23: v0.9.1 shipped, plus these additions since (not tagged): the chat UI renders Markdown without `innerHTML`; a supervisor has `default_depth` (fast or thorough) and `max_hops`, and a request can set `depth`; the page's Depth menu is shown only for a supervisor and starts at that agent's default (it reads `GET /agents/<name>`); any agent can set `files` (signed, expiring links to the files an answer names, served from one root); a supervisor can set `scope` (a fixed reply for a question clearly not about what it covers) and `require_worker` (its first FINISH is retried once toward a worker); a supervisor that names a worker that does not exist is asked once more before the request fails; a single-graph agent can set `require_tool_use` (one retry when it answers without a tool) and `max_tool_calls` (a limit per question); `framework.scope_check` measures a scope. All are built and tested and are in the images running now (framework `eb5b719`, last built 2026-10-18; the framework repo has since moved only by documentation). Seen live: `scope` and `files` on Libby (the file links were opened in a browser by the user), `require_worker` on Opie (100 of 100 live runs of one DNS question called the tool) and on Libby (no measurable change at its failure rate), the retries on a wrong worker name only in unit tests. v0.10 (`graph_skill`) and v0.11 (agent card + discovery) are built. v0.12 (2026-12-23): `GET /agents/{name}/health` endpoint for Gatus monitoring — runs a lightweight prompt through the agent chain (default: "What is the IP address of ds920.wondernet.work?" for opie, "What folders are available in Household?" for libby), returns `{ok, answer, error}`; unauthenticated. v0.13 (2026-12-23): `check_self` diagnostic tool compiled into every agent — reports name, graph type, model, workers, framework version, and secret status; no config needed, always available. v0.14 (2026-12-23): `secrets:` field in agent config — validates required env vars at compile time, prevents duplicate env-name declarations, reports status in `check_self`; backwards compatible (tools still read os.environ directly, no signature changes). v0.15 (2026-12-23): `secret_binder.py` — resolves secrets once and binds them into tool arguments at compile time; tools declare dependencies via `@_bind_secrets()` decorator; backwards compatible (unmigrated tools still read env). The suite is run with `uv run pytest -q`; one test is a known failure when no MCP HTTP server is listening (see Known issues). No counts are written here, because they go stale.**
 
 ## Scope
 
@@ -40,8 +40,14 @@ graphs are not Python objects — the job is compiling a declarative config into
 | 15 | Resource authorization: identity propagation, pluggable `Authorizer`, `authorize` node | built. "Filter a result set by access" not built | `authorization.py` |
 | 16 | Curated tool access: three static allow/deny layers | built | `tool_access.py` |
 | 17 | Static chat UI served at `GET /` | built; renders Markdown (tables, lists, code, http(s) links) by building DOM nodes, never `innerHTML` (`tests/test_markdown_render.py`, needs Node); a Depth menu, shown only for a supervisor and starting at that agent's own `default_depth` (`tests/test_supervisor_depth.py`, needs Node), sent with every request while shown; a "Files" line of same-origin `/files/` links under an answer (`tests/test_file_links.py`, needs Node); works over plain `http://<network address>`: the conversation id no longer needs a secure context (`tests/test_chat_thread_id.py`, needs Node) | `static/index.html`, `server.py` |
+| 18 | HTTP health endpoint: `GET /agents/{name}/health` — runs a lightweight prompt through the agent chain, returns `{ok, answer, error}`; unauthenticated; default prompt per agent name (opie → DNS, libby → file listing) | built (2026-12-23) | `server.py` |
+| 19 | `check_self` diagnostic tool: compiled into every agent at graph-compile time; reports name, graph type, model, workers, and framework version; no config needed | built (2026-12-23) | `check_self.py` |
+| 12 | Runtime secrets: `secrets:` field in agent config validates required env vars at compile time, prevents duplicate env-name declarations, reports status in `check_self` (v0.14); resolves secrets once and binds them into tool arguments via `secret_binder.py` — tools declare dependencies via `@_bind_secrets()` decorator (v0.15); backwards compatible (unmigrated tools still read os.environ) | built (2026-12-23) | `secrets.py`, `secret_binder.py` |
 | — | Scope measurement: `python -m framework.scope_check` asks a supervisor for its first decision only (no worker runs) on question sets whose sets carry a pass rule (`none`, `most`, `few`, `report`) | built; used on Libby and Opie | `scope_check.py` |
 | — | File links: HMAC-signed, expiring links to files a tool result named and the answer mentions; `named_in()` is the rule for "the answer cites this file" | built; live on Libby | `file_links.py` |
+
+| v0.14 | Runtime secrets (§12): `secrets:` field in agent config validates required env vars at compile time, prevents duplicate env-name declarations, reports status in `check_self`; backwards compatible (tools still read os.environ directly, no signature changes) | built (2026-12-23) | `secrets.py`, `config_schema.py` |
+| v0.15 | Secret binding (§12): `secret_binder.py` resolves secrets once and binds them into tool arguments at compile time; tools declare dependencies via `@_bind_secrets()` decorator; backwards compatible (unmigrated tools still read env) | built (2026-12-23) | `secret_binder.py`, `graph_compiler.py` |
 
 ## Milestones
 
@@ -151,6 +157,32 @@ Each has no forcing function yet; none is a forgotten gap.
 - A feature with no execution path raises `NotImplementedError` naming its milestone; it never silently no-ops.
 - A tool raises `ToolInputError` only for arguments the model can fix next turn, with a message saying what would be valid.
   Every other exception ends the run, so a real bug is never reported to the model as its own mistake.
+
+## Remediation backlog
+
+### Framework reliability (benefit all agents)
+
+| # | Issue | Impact | Fix | Status |
+|---|---|---|---|---|
+| **F-1** | **Structured output routing is prompt-dependent.** Supervisor prompt must name every worker verbatim. Any prior `AIMessage` breaks structured output for local models. `_flatten_for_supervisor()` is a presentation hack, not structural. | Routing reliability is model-specific. Qwen3.8 works; Qwen3.5-9B returns `'dns'` for `'dnswatch'` on the same prompt. | Evaluate tool-calling-based routing (registered tool list, no prompt naming). | Open |
+| **F-2** | **No framework-level routing eval for cross-model comparison.** Each agent measures routing accuracy against its own workers, but there's no shared eval set. | A prompt fix for one model might break another. No automated regression test. | Add `--model` flag to `evals/supervisor_routing.py`. Add infrastructure question set. | Open |
+| **F-3** | **Nesting depth not documented as a constraint.** `graph_compiler.py` compiles nested supervisors to any depth. Duplication bug only found at 3 levels (opie → network → dnswatch). | Future agents might build 4+ levels, repeating the duplication bug or exceeding context limits. | Document "recommended: 1–2 levels, max 3" in README and CLAUDE.md. Add a lint warning. | Open |
+| **F-4** | **No common error strategy for tools.** Each tool has its own `try/except` shape — `None` on failure, error strings, or exceptions. Agents can't distinguish auth failure from "no data" from "service down." | Agent reports "unbuilt" when the real issue is 403 auth failure. | Define a common error protocol (`{success, error, retryable}`). Document in CLAUDE.md as a tool-author convention. | Open |
+| **F-5** | **Tests don't exercise production defaults.** Every test used `checkpointer=None` but `serve` always passes `InMemorySaver()`. The checkpointer-requires-thread_id bug was invisible to 111 passing tests. | Test suite passes 100% while the real path is broken. | ✅ Fixed: test helper default updated to `InMemorySaver()`. Still no test for 2+ level nesting with a checkpointer. | Partially done |
+
+### Framework improvements (nice to have)
+
+| # | Issue | Impact | Fix | Status |
+|---|---|---|---|---|
+| **F-6** | **`scratch` state keyed by question turn is untested with `SqliteSaver`.** `turn = sum(isinstance(m, HumanMessage))` works in-memory but hasn't been validated across separate CLI calls with persistent storage. | Second question might see first question's hop count and stop routing. | Add a regression test with `SqliteSaver`. | Open |
+| **F-7** | **ReliabilityTracker read/write asymmetry is intentional but undocumented.** The tracker is fed by fallback's error-observation point and read by the router. Don't "complete" it by making the router also record success/failure. | Someone might "fix" the asymmetry and break cross-agent reliability signals. | Document in CLAUDE.md that this is intentional (done). | Done (CLAUDE.md entry added) |
+
+### Added 2026-12-23
+
+| # | Component | Description |
+|---|---|---|
+| **v0.12** | `GET /agents/{name}/health` | Lightweight health endpoint for Gatus; runs a prompt through the agent chain; unauthenticated |
+| **v0.13** | `check_self` tool | Diagnostic tool compiled into every agent; reports name, graph type, model, workers, framework version |
 
 ## Open questions
 

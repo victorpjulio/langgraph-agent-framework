@@ -7,6 +7,26 @@ in [`docs/design.md`](docs/design.md). This file is the rules for acting, so
 there's one place to change when they change — the same split this framework's own
 design reference (`claude-agent-framework`) and its parent repo use.
 
+## Nested supervisors: test at the real depth
+
+A one-level supervisor test is not a two-level supervisor test. A two-level supervisor test is not a three-level test. Every time `opie`'s streaming was tested, it was also tested through all three levels (`opie` → `network` → `dnswatch`), because a subgraph reports its entire message history to its parent at every level, and that repeats everything unless you deduplicate. The deduplication in `stream_events.py` was found by streaming Opie, not by any unit test. **When you add a worker to a supervisor, test it at the full nesting depth it will run at.** `tests/fixtures/nested_supervisor/` is the existing three-level fixture — use it, don't build a new one.
+
+## A supervisor's `next` field must be exact — prompt engineering has limits
+
+The supervisor's structured output (`SupervisorDecision`) uses a system prompt that names every valid worker verbatim. A local model that abbreviates (`'dns'` for `'dnswatch'`) or invents a worker name is caught by a retry, but the retry only asks once. A fix that works for Qwen3.8 doesn't transfer to Qwen3.5-9B. **When you change the supervisor prompt, test it against every model the agent will use.** The `evals/supervisor_routing.py` script is the measurement tool — it doesn't have `--model` yet, but add it.
+
+## Structured output breaks with any prior `AIMessage` in history
+
+A local model's structured output fails when **any** prior assistant turn exists in the message list. Isolated: `[system, human, one AIMessage]` → 6/6 failures with `qwen3.8.with_structured_output()`. The workaround (`_flatten_for_supervisor`) recasts every `AIMessage` as `HumanMessage(content="Progress so far: ...")` — presentation-only, never touching stored state. **Every new `.with_structured_output()` call needs this workaround.** Don't assume a single-turn test generalizes.
+
+## `ReliabilityTracker` read/write asymmetry is intentional
+
+The tracker is fed by fallback's error-observation point and read by the router. Don't "complete" it by making the router also record success/failure — that's not the design. One agent's fallback observing a real failure informs a different agent's router decision, if they share one tracker.
+
+## `checkpointer` is always on in `serve` — always pass `thread_id`
+
+`_invoke_config()` returned `None` when a request omitted `thread_id`. The instant a graph has any checkpointer, LangGraph requires `configurable.thread_id` on every `.invoke()` call — `config=None` raises `ValueError`. The fix is to always supply a `thread_id`, minting a fresh `uuid.uuid4()` when the caller doesn't care about continuing a conversation. **Every caller that attaches a checkpointer must always pass `thread_id` or an explicit empty dict for `configurable`.**
+
 ## Never guess a dependency version — resolve it, then pin it
 
 `PROJECT.md`'s "Engineering conventions" call for exact pins on `langgraph` and

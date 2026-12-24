@@ -173,6 +173,12 @@ class ChatResponse(BaseModel):
     thread_id: str
 
 
+class HealthResponse(BaseModel):
+    ok: bool
+    answer: str | None = None
+    error: str | None = None
+
+
 class StreamRequest(BaseModel):
     prompt: str
     thread_id: str | None = None
@@ -570,5 +576,33 @@ def build_app(
             yield {"event": "done", "data": ""}
 
         return EventSourceResponse(event_generator())
+
+    # §18 (v0.12): lightweight health check — a single prompt that runs through
+    # the agent's own model and tool chain. Designed for Gatus / synthetic
+    # monitoring: the prompt targets the agent's most-critical capability
+    # (Opie → DNS resolution, Libby → file listing, etc.). Unauthenticated,
+    # so the monitor doesn't need to carry a token.
+    @app.get("/agents/{name}/health")
+    async def health(name: str, prompt: str | None = None) -> HealthResponse:
+        graph = _graph_for(name)
+        # The default prompt for a supervisor is "resolve X" which exercises
+        # the structured-output routing path — a model-only response (FINISH)
+        # is itself a real health signal, but tool-based prompts (DNS, file
+        # listing) are more discriminating: they catch a broken tool chain,
+        # a missing env var, or a dead upstream service.
+        q = prompt or (
+            "What is the IP address of ds920.wondernet.work?"
+            if name == "opie"
+            else "What folders are available in Household?"
+        )
+        try:
+            result = await graph.ainvoke(
+                {"messages": [HumanMessage(q)]},
+                config=_invoke_config(_resolve_thread_id(None)),
+            )
+            answer = result.get("messages", [])[-1].content if result.get("messages") else ""
+            return HealthResponse(ok=True, answer=answer)
+        except Exception as exc:
+            return HealthResponse(ok=False, error=f"{type(exc).__name__}: {exc}")
 
     return app

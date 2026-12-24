@@ -32,11 +32,14 @@ from typing_extensions import TypedDict
 
 from framework.approval import apply_approval_gates
 from framework.authorization import Authorizer, build_authorize_node, load_authorizer
+from framework.check_self import build_check_self_tool
 from framework.config_schema import AgentConfig, AuthorizationConfig, ToolBinding
 from framework.guidebook import build_guidebook_tools
 from framework.inlined_skills import build_inlined_skill_message
 from framework.knowledge_base import build_knowledge_base_tools
 from framework.memory import build_memory_tools
+from framework.secrets import SecretStatus, resolve_secrets, report_secrets
+from framework.secret_binder import bind_secrets_to_tools
 from framework.model_provider import resolve_agent_model, resolve_model, wrap_with_tracked_fallback
 from framework.tool_errors import tool_input_error_message
 from framework.model_router import resolve_router_model
@@ -145,7 +148,22 @@ def resolve_agent_tools(
     are `resolve_agent_tools`'s call to make, not `_compile_single_graph`'s
     — resolving the real `Authorizer` (a dotted-ref import) is exactly the
     kind of "do it once, here" resolution work this function already does
-    for tools/knowledge bases/etc."""
+    for tools/knowledge bases/etc.
+
+    §12 (v0.15): secrets are resolved once and bound into tool arguments
+    via `secret_binder.py`. Tools declare their secret dependencies via
+    a `__secrets__` attribute. The framework injects resolved values before
+    each tool call — the model sees the original schema, secrets are
+    transparent. Backwards compatible: if `secrets:` is absent from config,
+    no resolution or binding happens and tools continue reading os.environ
+    directly.
+    """
+    # §12 (v0.15): resolve secrets (validates required, prevents dupes) and
+    # bind resolved values into tools that declare secret dependencies.
+    secret_statuses: list[SecretStatus] = []
+    secret_resolved: dict[str, str] = {}
+    if config.secrets:
+        secret_statuses, secret_resolved = resolve_secrets(config.secrets)
     # §13: every configured knowledge_bases entry is always exposed as a tool
     # to this node — unlike config.tools, it isn't opt-in-by-name, since a
     # knowledge base only exists to be retrieved from by the agent that owns it.
@@ -174,8 +192,19 @@ def resolve_agent_tools(
                 "listed in tools:"
             )
 
+    # §12 (v0.15): bind resolved secrets into tools that declare secret
+    # dependencies. Only applies to config tools — knowledge bases and
+    # guidebooks don't declare secrets (they're framework-built).
+    if secret_resolved:
+        resolved_config_tools = bind_secrets_to_tools(resolved_config_tools, secret_resolved)
+
+    # §19 (v0.13): built-in diagnostic tool — every agent gets `check_self`
+    # for "what version are you?" queries. No config, no opt-in: it's just
+    # metadata about the compiled agent, always available.
+    check_self = build_check_self_tool(config)
     tools = (
-        resolved_config_tools
+        [check_self]
+        + resolved_config_tools
         + build_knowledge_base_tools(config.knowledge_bases)
         + build_guidebook_tools(config.guidebooks)
     )
