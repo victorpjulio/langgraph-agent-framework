@@ -511,6 +511,10 @@ def _compile_supervisor_graph(
     depth: int = 0,
     _max_nesting: int | None = None,
 ) -> CompiledStateGraph:
+    # Inner functions (supervisor_node, finish, etc.) need access to the AgentConfig
+    # but supervisor_node's own `config: RunnableConfig` parameter shadows the outer
+    # `config: AgentConfig`. Capture it here so inner closures can reference it.
+    _agent_config = config
     """§F-1 (v0.19): replaces `SupervisorDecision` structured output with
     tool-calling-based routing. Each worker has a routing tool that returns
     `Command(goto=...)`, so the model must invoke a real tool to route —
@@ -650,11 +654,19 @@ def _compile_supervisor_graph(
 
     routed_key = f"routed:{config.name}"
 
-    def supervisor_node(state: AgentState) -> dict[str, Any]:
+    def supervisor_node(state: AgentState, config: RunnableConfig) -> dict[str, Any]:
         scratch = state.get("scratch", {})
         # The count is per question: scratch outlives a question when the
         # thread has a checkpointer, so it is keyed by how many questions
         # the thread has seen.
+        #
+        # Depth controls whether the supervisor chains to another worker after
+        # the first one answers ("thorough") or stops at the first worker's
+        # answer ("fast"). `configurable.depth` comes from the server's
+        # per-request override (UI toggle), falling back to the worker's own
+        # `default_depth` from its config.
+        depth = (config.get("configurable") or {}).get("depth") or _agent_config.default_depth
+        scratch = {**scratch, "depth": depth}
         turn = sum(isinstance(m, HumanMessage) for m in state["messages"])
         hops = scratch.get("hops", 0) if scratch.get("turn") == turn else 0
         capped = max_hops is not None and hops >= max_hops
@@ -687,7 +699,7 @@ def _compile_supervisor_graph(
 
         # --- OUT_OF_SCOPE handling ---
         if tool_calls and tool_calls[0]["name"] == "out_of_scope_decline":
-            if config.scope is None:
+            if _agent_config.scope is None:
                 # No scope configured — this is an invalid decision.
                 raise ValueError(
                     f"supervisor selected unknown worker 'OUT_OF_SCOPE'; "
@@ -696,7 +708,7 @@ def _compile_supervisor_graph(
             if hops == 0:
                 # Declined before any worker ran: use configured reply
                 return {
-                    "messages": [AIMessage(content=config.scope.reply)],
+                    "messages": [AIMessage(content=_agent_config.scope.reply)],
                     "scratch": {**scratch, "next": "FINISH", "turn": turn,
                                 "hops": hops, "out_of_scope": True},
                 }
@@ -704,7 +716,7 @@ def _compile_supervisor_graph(
             reports = [m.content for m in state["messages"]
                        if isinstance(m, AIMessage) and m.content]
             return {
-                "messages": [AIMessage(content=reports[-1] if reports else config.scope.reply)],
+                "messages": [AIMessage(content=reports[-1] if reports else _agent_config.scope.reply)],
                 "scratch": {**scratch, "next": "FINISH", "turn": turn,
                             "hops": hops + 1, "out_of_scope": False},
             }
@@ -718,7 +730,7 @@ def _compile_supervisor_graph(
         tried_finish = (not tool_calls) or (
             tool_calls and tool_calls[0]["name"] == "finish"
         )
-        if config.require_worker and first_decision and tried_finish and not capped:
+        if _agent_config.require_worker and first_decision and tried_finish and not capped:
             retry = supervisor_model.invoke(
                 [system_prompt, *state["messages"], SystemMessage(content=(
                     "You may not finish yet. Every question for this agent "
@@ -824,8 +836,12 @@ def _compile_supervisor_graph(
         return END if next_worker in (None, "FINISH") else next_worker
 
     def _route_from_worker(state: AgentState, config: RunnableConfig) -> str:
-        """Fast depth: the worker's closing text is the answer, so the run ends here. Otherwise the supervisor reads it."""
-        depth = (config.get("configurable") or {}).get("depth") or default_depth
+        """Fast depth: the worker's closing text is the answer, so the run ends here.
+        Otherwise the supervisor reads it."""
+        # Read depth from scratch (set by the supervisor's own supervisor_node),
+        # falling back to configurable.depth (UI override) or the config default.
+        scratch = state.get("scratch", {})
+        depth = scratch.get("depth") or (config.get("configurable") or {}).get("depth") or default_depth
         return END if depth == "fast" else "supervisor"
 
     builder = StateGraph(AgentState)
