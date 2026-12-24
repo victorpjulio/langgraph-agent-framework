@@ -1,11 +1,16 @@
 """Secrets management (§12, v0.14+): declares, validates, and resolves agent
 runtime secrets.
 
-Phase 2 (2026-12-24+): secrets are resolved once and bound into tool
-arguments. Tools declare which secrets they need; the framework injects the
-resolved values at compile time. No per-call env reads.
-All known tools (forgejo, gatus) are migrated — 6 tools use @_bind_secrets()
-pattern in langgraph-agent-opie.
+Phase 3 (2026-12-24+): all migrated tools use required (not optional) parameters.
+The framework resolves secrets once and binds them at compile time. No
+os.environ reads — not in tools, not in module-level variables.
+All known tools (forgejo, gatus) are migrated — 6 tools with required params.
+Requires `secrets:` in each worker config for actual binding.
+
+Phase 2 (v0.15): `secret_binder.py` resolves secrets once and binds them into tool
+arguments at compile time; tools declare dependencies via `@_bind_secrets()`
+decorator; backwards compatible (unmigrated tools still read env) — NOW
+deprecated: Phase 3 tools have no env fallbacks.
 
 Phase 1 (v0.14, backwards compatible):
 - `secrets:` is optional in config — if omitted, tools still read os.environ
@@ -15,8 +20,8 @@ Phase 1 (v0.14, backwards compatible):
 - Exposes status for diagnostic reporting (check_self).
 
 The config declares secrets; the framework resolves them once and binds them
-to tools. Phase 1 handled validation and diagnostics; Phase 2 wires resolved
-values into tool arguments.
+to tools. Phase 1 handled validation and diagnostics; Phase 2/3 wired resolved
+values into tool arguments with increasing strictness.
 
 See PROJECT.md §12 for the full design document.
 """
