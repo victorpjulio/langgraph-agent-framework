@@ -15,6 +15,34 @@ A one-level supervisor test is not a two-level supervisor test. A two-level supe
 
 `max_nesting` (default 3, None for unlimited) is enforced at compile time. Exceeding it raises `ValueError` naming the chain path. Recommended: 1–2 levels. The live chain `opie → network → dnswatch` is exactly 3 deep. Deeper chains accumulate repeated message history per level, hitting context limits and risking undiscovered duplication bugs. `compile_agent_graph(depth=N)` tracks depth through the recursive compile chain — never change a worker's config without checking what depth it'll reach.
 
+## Depth scope and hierarchy (v0.22, §F-4)
+
+Depth controls whether a supervisor chains to another worker after the first one answers
+(`"thorough"`) or stops at the first worker's answer (`"fast"`). It flows through three
+levels with clear precedence:
+
+| Level | Source | Controlled by |
+|-------|--------|---------------|
+| Top-level agent | `AgentConfig.default_depth` | Server config (default: `"thorough"`) |
+| Sub-supervisor | `WorkerConfig.default_depth` | Worker YAML config (e.g., `network: fast`) |
+| Per-request | `configurable.depth` | UI toggle (overrides everything) |
+
+The UI's depth toggle passes `configurable.depth` through `_invoke_config()`, which flows
+via LangChain's contextvar to every level of the nesting chain. A sub-supervisor (e.g.,
+`network` inside `opie`) reads `configurable.depth` first, falls back to its own
+`default_depth`, and writes the resolved depth into `scratch` so `_route_from_worker` can
+read it after each worker completes.
+
+**Key implication:** the network sub-supervisor's `default_depth: fast` is hardcoded in
+its worker config and invisible to the UI. Even if the user picks "thorough" in the UI,
+only the top-level `opie` supervisor's internal routing changes (it may route to libby or
+another top-level worker after network returns). The network's internal routing to catalog,
+gatus, dnswatch etc. still follows its own `default_depth: fast` unless a per-request
+override is set.
+
+The `default_depth` field only applies to `graph: supervisor` agents. Non-supervisor
+graphs reject `default_depth` at config validation time (v0.19, §F-1).
+
 ## A supervisor's routing is tool-calling based — no prompt limits on worker names (v0.19+)
 
 The supervisor's routing uses tool-calling: each worker has a `route_to_<worker>` tool returning `Command(goto=...)`. The valid worker names live in the tool schema, not just the prompt. The model must invoke the correct tool to route — there's nothing to "misread" from prose. This resolves the abbreviation issue (`'dns'` for `'dnswatch'`) structurally: the model can't guess a name it didn't see in the schema. A retry is still applied for invalid names (abbreviation, typo). **When you add a worker, test it against every model the agent will use.** The `evals/supervisor_routing.py` script is the measurement tool — it accepts `--model`
