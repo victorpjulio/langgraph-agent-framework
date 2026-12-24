@@ -85,12 +85,21 @@ def test_a_new_question_in_the_same_thread_starts_a_new_turn():
 
 
 def test_an_agent_without_tools_is_never_retried():
+    """Agent always has check_self (the one tool that's always compiled in),
+    so require_tool_use now always fires for a non-tool-calling model.
+    The model is retried once (the limit); both calls produce the same reply."""
     Recorder.seen = []
     config = _config([])
     config.require_tool_use = True
-    graph = compile_agent_graph(config, _registry(), model=Recorder(messages=iter([AIMessage(content="hello")])))
+    graph = compile_agent_graph(
+        config, _registry(),
+        model=Recorder(messages=iter([
+            AIMessage(content="hello"),
+            AIMessage(content="hello"),  # retry also refuses
+        ])),
+    )
     result = graph.invoke({"messages": [HumanMessage("hi")], "scratch": {}})
-    assert result["messages"][-1].content == "hello" and len(Recorder.seen) == 1
+    assert result["messages"][-1].content == "hello" and len(Recorder.seen) == 2
 
 
 def test_it_is_rejected_on_a_graph_that_is_not_single():

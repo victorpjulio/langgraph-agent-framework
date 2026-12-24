@@ -905,7 +905,7 @@ def test_agent_level_disallowed_tools_excludes_a_resolved_tool():
 
     tools, _, _, _ = resolve_agent_tools(config, registry, checkpointer=None)
 
-    assert [t.name for t in tools] == ["read_thing"]
+    assert [t.name for t in tools] == ["check_self", "read_thing"]
 
 
 def test_agent_level_allowed_tools_overrides_disallowed():
@@ -935,7 +935,7 @@ def test_agent_level_allowed_tools_overrides_disallowed():
 
     tools, _, _, _ = resolve_agent_tools(config, registry, checkpointer=None)
 
-    assert {t.name for t in tools} == {"read_thing", "delete_thing"}
+    assert {t.name for t in tools} == {"check_self", "read_thing", "delete_thing"}
 
 
 def test_agent_level_allowed_tools_overrides_a_global_mcp_policy_deny():
@@ -969,7 +969,7 @@ def test_agent_level_allowed_tools_overrides_a_global_mcp_policy_deny():
 
     tools, _, _, _ = resolve_agent_tools(config, registry, checkpointer=None)
 
-    assert {t.name for t in tools} == {"read_thing", "delete_thing"}
+    assert {t.name for t in tools} == {"check_self", "read_thing", "delete_thing"}
 
 
 def test_model_router_picks_candidate_per_call_through_real_compiled_graph(monkeypatch):
@@ -992,11 +992,13 @@ def test_model_router_picks_candidate_per_call_through_real_compiled_graph(monke
                 ModelCandidate(
                     provider="anthropic", model="claude-sonnet-4-6",
                     context_window=200000, speed_tier="medium", handles=["debug"],
+                    supports_tools=True,
                 ),
                 ModelCandidate(
                     provider="ollama", model="qwen3.8",
                     context_window=32000, speed_tier="fast", handles=["summarize"],
                     default=True,
+                    supports_tools=True,
                 ),
             ]
         ),
@@ -1072,10 +1074,12 @@ def test_reliability_tracker_shared_via_store_lets_a_router_agent_avoid_a_candid
                 ModelCandidate(
                     provider="ollama", model="flaky-model",  # the exact pair that just failed
                     context_window=200000, speed_tier="fast", handles=["debug"],
+                    supports_tools=True,
                 ),
                 ModelCandidate(
                     provider="anthropic", model="reliable-model",
                     context_window=200000, speed_tier="medium", default=True,
+                    supports_tools=True,
                 ),
             ]
         ),
