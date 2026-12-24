@@ -11,6 +11,10 @@ design reference (`claude-agent-framework`) and its parent repo use.
 
 A one-level supervisor test is not a two-level supervisor test. A two-level supervisor test is not a three-level test. Every time `opie`'s streaming was tested, it was also tested through all three levels (`opie` → `network` → `dnswatch`), because a subgraph reports its entire message history to its parent at every level, and that repeats everything unless you deduplicate. The deduplication in `stream_events.py` was found by streaming Opie, not by any unit test. **When you add a worker to a supervisor, test it at the full nesting depth it will run at.** `tests/fixtures/nested_supervisor/` is the existing three-level fixture — use it, don't build a new one.
 
+## Nesting depth is hard-limited (v0.21, §F-3)
+
+`max_nesting` (default 3, None for unlimited) is enforced at compile time. Exceeding it raises `ValueError` naming the chain path. Recommended: 1–2 levels. The live chain `opie → network → dnswatch` is exactly 3 deep. Deeper chains accumulate repeated message history per level, hitting context limits and risking undiscovered duplication bugs. `compile_agent_graph(depth=N)` tracks depth through the recursive compile chain — never change a worker's config without checking what depth it'll reach.
+
 ## A supervisor's routing is tool-calling based — no prompt limits on worker names (v0.19+)
 
 The supervisor's routing uses tool-calling: each worker has a `route_to_<worker>` tool returning `Command(goto=...)`. The valid worker names live in the tool schema, not just the prompt. The model must invoke the correct tool to route — there's nothing to "misread" from prose. This resolves the abbreviation issue (`'dns'` for `'dnswatch'`) structurally: the model can't guess a name it didn't see in the schema. A retry is still applied for invalid names (abbreviation, typo). **When you add a worker, test it against every model the agent will use.** The `evals/supervisor_routing.py` script is the measurement tool — it accepts `--model`

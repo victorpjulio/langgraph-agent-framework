@@ -232,12 +232,16 @@ a large supervisor model and a small worker it was most of the time a question t
 graph: supervisor
 default_depth: fast   # fast | thorough (default thorough)
 max_hops: 3           # hand-offs to a worker per question; unset means no limit
+max_nesting: 3        # max nesting depth of supervisor graphs; None means no limit
 ```
 
 - **`fast`**: the worker's closing text is the answer; the supervisor is not called again. The supervisor still chooses the worker.
   A question that needs two workers gets only the first one's answer. In the events stream the worker's text arrives as the `answer`.
 - **`thorough`**: as before. `max_hops` caps the hand-offs: at the limit the supervisor is told no more workers are available and must
   answer; if it still names a worker, the last worker report becomes the answer.
+- **`max_nesting`** (§F-3): at most this many levels of supervisor-in-supervisor nesting. The default is 3 (the live `opie → network → dnswatch` chain).
+  Deeper chains accumulate repeated message history at each level, hitting context limits and risking undiscovered duplication bugs.
+  When exceeded, `compile_agent_graph` raises `ValueError` with the chain path. Set to `None` for unlimited (not recommended).
 - **Per request**: `"depth": "fast"` or `"thorough"` in the body of `/agents/<name>/stream` and `/agents/<name>/chat` overrides
   `default_depth`; the chat page has a Depth menu, shown only for a supervisor agent and starting at that agent's own `default_depth` (the page asks `GET /agents/<name>`, which returns `{name, graph}` and, for a supervisor, `default_depth` and `max_hops`). Its labels say what each choice does and use the agent's own hop limit. Both fields apply only to `graph: supervisor`.
 

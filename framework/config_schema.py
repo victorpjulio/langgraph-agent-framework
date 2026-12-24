@@ -344,6 +344,11 @@ class AgentConfig(BaseModel):
     # `graph: supervisor` only. At most this many hand-offs to a worker per question; at the limit the supervisor is
     # told no more workers are available and must answer. None keeps the old behaviour: no limit.
     max_hops: int | None = Field(default=None, ge=1)
+    # `graph: supervisor` only. Maximum nesting depth of supervisor graphs. At 3, the chain is
+    # opie → network → dnswatch. Deeper chains accumulate repeated message history per level,
+    # hitting context limits and risking undiscovered duplication bugs. None keeps the old
+    # behaviour: no limit. Default 3.
+    max_nesting: int | None = Field(default=3, ge=1)
     # `graph: single` only. A model that is asked something its tools could answer sometimes replies from nothing ("I have no access to your
     # files") and never calls one. With this on, if the first reply of a turn has no tool call and no tool has been used yet this turn,
     # the model is called once more with a plain instruction to use one of its tools; the retry replaces the first reply only if it
@@ -388,8 +393,8 @@ class AgentConfig(BaseModel):
 
     @model_validator(mode="after")
     def _check_depth_fields_are_for_supervisors(self) -> "AgentConfig":
-        if self.graph != "supervisor" and ({"default_depth", "max_hops", "scope", "require_worker"} & self.model_fields_set):
-            raise ValueError("default_depth, max_hops, scope and require_worker only apply to graph: supervisor")
+        if self.graph != "supervisor" and ({"default_depth", "max_hops", "max_nesting", "scope", "require_worker"} & self.model_fields_set):
+            raise ValueError("default_depth, max_hops, max_nesting, scope and require_worker only apply to graph: supervisor")
         return self
 
     @model_validator(mode="after")

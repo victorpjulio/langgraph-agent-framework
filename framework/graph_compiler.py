@@ -78,6 +78,8 @@ def compile_agent_graph(
     agent_dir: Path | None = None,
     precomputed_tools: tuple[list[BaseTool], list[SystemMessage]] | None = None,
     mcp_policy: McpPolicy | None = None,
+    depth: int = 0,
+    _max_nesting: int | None = None,
 ) -> CompiledStateGraph:
     """`precomputed_tools` is a seam for a caller (`server.py`'s §3 A2A skill
     exposure) that already called `resolve_agent_tools()` itself and needs
@@ -105,6 +107,8 @@ def compile_agent_graph(
             skill_registry=skill_registry,
             memory_store=memory_store,
             mcp_policy=mcp_policy,
+            depth=depth,
+            _max_nesting=_max_nesting,
         )
     return _compile_single_graph(
         config,
@@ -116,6 +120,8 @@ def compile_agent_graph(
         memory_store=memory_store,
         agent_dir=agent_dir,
         precomputed_tools=precomputed_tools,
+        depth=depth,
+        _max_nesting=_max_nesting,
     )
 
 
@@ -334,6 +340,8 @@ def _compile_single_graph(
         list[BaseTool], list[SystemMessage], dict[str, AuthorizationConfig], Authorizer | None
     ]
     | None = None,
+    depth: int = 0,
+    _max_nesting: int | None = None,
 ) -> CompiledStateGraph:
     tools, extra_system_messages, tool_authorizations, authorizer = precomputed_tools or resolve_agent_tools(
         config,
@@ -500,6 +508,8 @@ def _compile_supervisor_graph(
     skill_registry: SkillRegistry | None = None,
     memory_store: BaseStore | None = None,
     mcp_policy: McpPolicy | None = None,
+    depth: int = 0,
+    _max_nesting: int | None = None,
 ) -> CompiledStateGraph:
     """§F-1 (v0.19): replaces `SupervisorDecision` structured output with
     tool-calling-based routing. Each worker has a routing tool that returns
@@ -513,9 +523,24 @@ def _compile_supervisor_graph(
     AIMessage, supervisor interprets as FINISH with the answer in content.
 
     OUT_OF_SCOPE is a routing tool (only when config.scope is set).
-    """
+
+    §F-3 (v0.21): `_max_nesting` threads the nesting limit from the top-level
+    config through the recursive compile chain. `depth` counts the nesting
+    level. Raises if `depth + 1 > _max_nesting`."""
     from framework.agent_loader import load_and_compile_agent  # lazy: see that
     # module's own comment — breaks the graph_compiler <-> agent_loader cycle.
+
+    # Use the threaded limit (set at top level), fall back to config default.
+    max_nesting = _max_nesting if _max_nesting is not None else config.max_nesting
+
+    # §F-3 (v0.21): enforce nesting depth limit. depth is the CURRENT level;
+    # we're about to compile this supervisor at level `depth + 1`.
+    if max_nesting is not None and depth + 1 > max_nesting:
+        raise ValueError(
+            f"graph: supervisor nesting depth ({depth + 1}) exceeds max_nesting "
+            f"({max_nesting}). Recommended: 1-2 levels. Max: 3. "
+            f"Chain: {' → '.join(['supervisor'] * (depth + 1))}."
+        )
 
     worker_names = [w.name for w in config.workers]
     worker_map = {w.name: w for w in config.workers}
@@ -815,6 +840,8 @@ def _compile_supervisor_graph(
             skill_registry=skill_registry,
             memory_store=memory_store,
             mcp_policy=mcp_policy,
+            depth=depth + 1,
+            _max_nesting=max_nesting,
         )
         builder.add_node(worker.name, worker_graph)
         builder.add_conditional_edges(worker.name, _route_from_worker, [END, "supervisor"])
