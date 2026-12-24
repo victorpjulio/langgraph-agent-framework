@@ -49,6 +49,7 @@ graphs are not Python objects — the job is compiling a declarative config into
 | v0.14 | Runtime secrets (§12): `secrets:` field in agent config validates required env vars at compile time, prevents duplicate env-name declarations, reports status in `check_self`; backwards compatible (tools still read os.environ directly, no signature changes) | built (2026-12-23) | `secrets.py`, `config_schema.py` |
 | v0.15 | Secret binding (§12): `secret_binder.py` resolves secrets once and binds them into tool arguments at compile time; tools declare dependencies via `@_bind_secrets()` decorator; backwards compatible (unmigrated tools still read env) | built (2026-12-23) | `secret_binder.py`, `graph_compiler.py` |
 | v0.16 | Test suite recovery (§19): `check_self` always compiled in broke `GenericFakeChatModel.bind_tools` in dozens of tests — `conftest.py` patches it to a no-op; 3 tests updated to expect `check_self` in tool lists; 2 model_router tests mark `supports_tools=True`; 1 `require_tool_use` test updated | built (2026-12-24) | `tests/conftest.py`, `tests/test_graph_compiler.py`, `tests/test_require_tool_use.py` |
+| v0.17 | Secrets Phase 2 tool migration (§12): all 6 forgejo tools migrated to `@_bind_secrets()` pattern (api_key + org_pat); helpers `_org_repo_list`, `_list_agent_repo_names`, `_latest_arm64_tag` accept optional PAT params for framework-bound values with env fallback | built (2026-12-24) | `agents/opie/workers/network/workers/forgejo/tools.py`, `framework/secrets.py`, `framework/secret_binder.py` |
 
 ## Milestones
 

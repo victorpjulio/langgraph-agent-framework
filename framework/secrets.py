@@ -1,9 +1,11 @@
 """Secrets management (§12, v0.14+): declares, validates, and resolves agent
 runtime secrets.
 
-Phase 2 (2026-12-23+): secrets are resolved once and bound into tool
+Phase 2 (2026-12-24+): secrets are resolved once and bound into tool
 arguments. Tools declare which secrets they need; the framework injects the
 resolved values at compile time. No per-call env reads.
+All known tools (forgejo, gatus) are migrated — 6 tools use @_bind_secrets()
+pattern in langgraph-agent-opie.
 
 Phase 1 (v0.14, backwards compatible):
 - `secrets:` is optional in config — if omitted, tools still read os.environ

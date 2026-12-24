@@ -1,21 +1,17 @@
 """Secret binding for tools (§12, v0.15): injects resolved secrets into tool
 call signatures at compile time.
 
-Phase 2: tools declare which secrets they need via a `__secrets__` class
-attribute (a dict mapping internal secret name → parameter name). The binder
-wraps tool instances to inject resolved values before invocation.
+Phase 2 (2026-12-24+): tools declare which secrets they need via `__secrets__`
+on the decorated function (a dict mapping secret_name → parameter_name).
+The binder wraps tool instances to inject resolved values before invocation.
+All known tools in the agent platform (forgejo, gatus) are migrated.
 
 Example:
-    # Tool declares it needs the "forgejo_api_key" secret,
-    # bound to the "api_key" parameter of the function.
-    class _ToolSecrets:
-        __secrets__ = {"forgejo_api_key": "api_key"}
-
+    @_bind_secrets({"forgejo_api_key": "api_key"})
     @tool
     async def check_ci_status(api_key: str) -> str:
-        _ToolSecrets.__secrets__  # declared on the class or as a module-level attr
-
-    # Binder wraps the tool so that every call gets api_key resolved from config.
+        key = api_key or os.environ.get("FORGEJO_API_KEY")
+        ...
 
 The bound secret appears in the tool's schema (so the model passes it),
 and the framework fills in the resolved value before invoking the underlying
