@@ -43,6 +43,60 @@ override is set.
 The `default_depth` field only applies to `graph: supervisor` agents. Non-supervisor
 graphs reject `default_depth` at config validation time (v0.19, §F-1).
 
+## Tool result protocol (v0.23, §F-4)
+
+All tools should return a `ToolResult` dataclass that declares success/failure and
+provides structured error information:
+
+```python
+ToolResult(
+    success=True,
+    data={"key": "value"},           # present when success=True
+    error=None,
+    error_type=None,                  # one of: auth, not_found, connectivity, timeout, internal
+    retryable=False,
+)
+# or
+ToolResult(
+    success=False,
+    data=None,
+    error="403 Forbidden",
+    error_type="auth",
+    retryable=False,
+)
+```
+
+The framework provides `@_bind_result` decorator that wraps a tool to ensure it returns
+a `ToolResult`. The decorator converts:
+- Success values → `ToolResult(success=True, data=<value>)`
+- None returns → `ToolResult(success=False, error="Tool returned no result")`
+- Existing ToolResult → passed through unchanged
+
+**Convention:** strings are treated as success data (tools return text/JSON results).
+Tools that want to return errors should explicitly return `ToolResult(success=False, ...)`.
+
+The `error_type` field lets agents distinguish between:
+- **auth** — 401/403, credential issues
+- **not_found** — requested resource doesn't exist
+- **connectivity** — network/service unreachable
+- **timeout** — request timed out
+- **internal** — unexpected error inside the tool
+
+The `retryable` field tells agents whether calling the tool again might succeed
+(typically True for connectivity/timeout errors).
+
+Usage:
+```python
+@tool
+@_bind_result
+def my_tool(...) -> str:
+    """Tool description."""
+    ...
+```
+
+Migration is gradual — existing tools keep their current behavior until explicitly
+migrated. See `tool_result_from_string()` for converting legacy error strings.
+
 ## A supervisor's routing is tool-calling based — no prompt limits on worker names (v0.19+)
 
 The supervisor's routing uses tool-calling: each worker has a `route_to_<worker>` tool returning `Command(goto=...)`. The valid worker names live in the tool schema, not just the prompt. The model must invoke the correct tool to route — there's nothing to "misread" from prose. This resolves the abbreviation issue (`'dns'` for `'dnswatch'`) structurally: the model can't guess a name it didn't see in the schema. A retry is still applied for invalid names (abbreviation, typo). **When you add a worker, test it against every model the agent will use.** The `evals/supervisor_routing.py` script is the measurement tool — it accepts `--model`
