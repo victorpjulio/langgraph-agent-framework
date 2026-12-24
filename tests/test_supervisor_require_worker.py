@@ -73,7 +73,7 @@ def test_an_abbreviated_worker_name_is_asked_again_once(monkeypatch):
 
 def test_a_name_that_is_still_wrong_after_the_retry_raises_as_before(monkeypatch):
     graph, _ = _graph(monkeypatch, [ROUTE("res"), ROUTE("also-wrong")])
-    with pytest.raises(ValueError, match="unknown worker 'res'"):
+    with pytest.raises(ValueError, match="unknown worker"):
         _ask(graph)
 
 

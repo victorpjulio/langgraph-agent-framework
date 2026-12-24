@@ -14,7 +14,7 @@ from pydantic import ValidationError
 from framework.config_schema import AgentConfig, ScopeConfig
 from tests.test_supervisor_depth import FINISH, ROUTE, WORKER_TEXT, _ask, _graph, _left
 
-OUT = AIMessage(content=json.dumps({"next": "OUT_OF_SCOPE", "task": "France's capital is Paris"}))
+OUT = AIMessage(content="", tool_calls=[{"name": "out_of_scope_decline", "args": {}, "id": "1"}])
 SCOPE = ScopeConfig(covers="the household papers.", reply="That is outside what I can look at here.")
 
 
@@ -59,11 +59,11 @@ def test_declining_after_a_worker_has_answered_keeps_the_workers_answer(monkeypa
 
 @pytest.mark.parametrize("scope,offered", [(SCOPE, True), (None, False)])
 def test_the_prompt_offers_the_decision_only_when_scope_is_set(monkeypatch, scope, offered):
-    from tests.test_graph_compiler import FakeStructuredOutputChatModel
+    from tests.test_graph_compiler import FakeToolCallingChatModel
 
     prompts = []
-    original = FakeStructuredOutputChatModel.invoke
-    monkeypatch.setattr(FakeStructuredOutputChatModel, "invoke",
+    original = FakeToolCallingChatModel.invoke
+    monkeypatch.setattr(FakeToolCallingChatModel, "invoke",
                         lambda self, input, *a, **k: (prompts.append(str(input)), original(self, input, *a, **k))[1])
     graph, _ = _graph(monkeypatch, [FINISH("hi")], **({"scope": scope} if scope else {}))
     _ask(graph)

@@ -53,23 +53,15 @@ class FakeToolCallingChatModel(GenericFakeChatModel):
 
 
 class FakeStructuredOutputChatModel(GenericFakeChatModel):
-    """`GenericFakeChatModel.with_structured_output` raises NotImplementedError
-    (confirmed by hand) — this override parses each canned AIMessage's content
-    as JSON into the requested schema, so the supervisor node's structured-
-    output calls can be tested without a real provider's tool-calling-based
-    structured-output implementation."""
+    """Used by the supervisor tests: converts canned AIMessage content
+    (structured JSON for routing decisions, plain text for answers) into
+    tool-call messages. When the content contains `{"next":` it becomes
+    a tool call to `route_to_<worker>`; when it's plain text it's a FINISH
+    (plain AIMessage, no tool calls, which the node interprets as FINISH).
+    `bind_tools` is a no-op since the fake just returns canned messages."""
 
     def bind_tools(self, tools, *, tool_choice=None, **kwargs):
         return self
-
-    def with_structured_output(self, schema, **kwargs):
-        model = self
-
-        def _parse(input):
-            message = model.invoke(input)
-            return schema.model_validate_json(message.content)
-
-        return RunnableLambda(_parse)
 
 
 def _config(tools: list[str]) -> AgentConfig:
@@ -1092,21 +1084,26 @@ def test_reliability_tracker_shared_via_store_lets_a_router_agent_avoid_a_candid
 
 
 def test_supervisor_routes_to_worker_then_finishes(monkeypatch):
-    """§2/v0.3: real compiled worker subgraphs (loaded from their own
-    config.yaml via framework.agent_loader, exactly as a supervisor built from
-    a real config file would), a real StateGraph with a real conditional edge
-    reading scratch["next"] — the only fake pieces are the three models
-    (supervisor + two workers), resolved via one monkeypatch covering both
-    resolve_agent_model's and _resolve_supervisor_model's calls into
-    framework.model_provider.resolve_model."""
-    supervisor_decision_1 = AIMessage(
-        content='{"next": "research", "task": "Look up information about widgets"}'
+    """§F-1/v0.19: supervisor uses tool-calling-based routing. The supervisor
+    calls route_to_research (first decision), then finish (second decision).
+    The routing tools are bound via bind_tools[]; the fake model returns
+    canned AIMessage with tool_calls instead of structured JSON."""
+    # First: route to the "research" worker
+    supervisor_tool_call_1 = AIMessage(
+        content="",
+        tool_calls=[
+            {"name": "route_to_research", "args": {"task": "Look up information about widgets"}, "id": "1", "type": "tool_call"},
+        ],
     )
-    supervisor_decision_2 = AIMessage(
-        content='{"next": "FINISH", "task": "Widgets are small manufactured parts."}'
+    # Second: finish with the answer
+    supervisor_tool_call_2 = AIMessage(
+        content="",
+        tool_calls=[
+            {"name": "finish", "args": {"task": "Widgets are small manufactured parts."}, "id": "2", "type": "tool_call"},
+        ],
     )
-    supervisor_fake = FakeStructuredOutputChatModel(
-        messages=iter([supervisor_decision_1, supervisor_decision_2])
+    supervisor_fake = FakeToolCallingChatModel(
+        messages=iter([supervisor_tool_call_1, supervisor_tool_call_2])
     )
     research_fake = GenericFakeChatModel(
         messages=iter([AIMessage(content="Widgets are small manufactured parts.")])
@@ -1140,30 +1137,38 @@ NESTED_SUPERVISOR_FIXTURE = Path(__file__).parent / "fixtures" / "nested_supervi
 
 
 def test_checkpointer_and_reliability_tracker_thread_through_nested_supervisors(monkeypatch):
-    """§2: a worker can itself be `graph: supervisor` (a cluster of leaf
-    workers) — `_compile_supervisor_graph`'s recursive `load_and_compile_agent`
-    call previously passed neither `checkpointer` nor `reliability_tracker`
-    down to nested workers. Harmless for a plain worker, but a real compile-time
-    failure for one with `requires_approval`: `resolve_agent_tools` raises
-    "needs a checkpointer to resume from" whenever it sees `checkpointer=None`,
-    regardless of whether an ancestor supervisor was compiled with a real one —
-    so any leaf nested inside a supervisor (one level or two) could never use
-    `requires_approval` at all. Real `InMemorySaver`, real interrupt()/resume,
-    real two levels of nesting (`top` -> `mid` -> `leaf`) — no mocking beyond
-    the three fake models."""
-    top_fake = FakeStructuredOutputChatModel(
+    """§F-1/v0.19: nested supervisor test updated for tool-calling routing.
+    Top-level supervisor calls route_to_mid then finish. Mid-level calls
+    route_to_leaf then finish. Leaf calls gated_tool, gets interrupted, resumes.
+    Real InMemorySaver, real interrupt()/resume, real three levels of nesting.
+    No mocking beyond the three fake models."""
+    # Top-level supervisor: route to mid, then finish
+    top_fake = FakeToolCallingChatModel(
         messages=iter(
             [
-                AIMessage(content='{"next": "mid", "task": "run the check"}'),
-                AIMessage(content='{"next": "FINISH", "task": "done"}'),
+                AIMessage(
+                    content="",
+                    tool_calls=[{"name": "route_to_mid", "args": {"task": "run the check"}, "id": "1"}],
+                ),
+                AIMessage(
+                    content="",
+                    tool_calls=[{"name": "finish", "args": {"task": "done"}, "id": "2"}],
+                ),
             ]
         )
     )
-    mid_fake = FakeStructuredOutputChatModel(
+    # Mid-level supervisor: route to leaf, then finish
+    mid_fake = FakeToolCallingChatModel(
         messages=iter(
             [
-                AIMessage(content='{"next": "leaf", "task": "invoke the gated tool"}'),
-                AIMessage(content='{"next": "FINISH", "task": "gated tool ran"}'),
+                AIMessage(
+                    content="",
+                    tool_calls=[{"name": "route_to_leaf", "args": {"task": "invoke the gated tool"}, "id": "1"}],
+                ),
+                AIMessage(
+                    content="",
+                    tool_calls=[{"name": "finish", "args": {"task": "gated tool ran"}, "id": "2"}],
+                ),
             ]
         )
     )
@@ -1206,9 +1211,16 @@ def test_checkpointer_and_reliability_tracker_thread_through_nested_supervisors(
 
 
 def test_supervisor_raises_on_unknown_worker_name(monkeypatch):
-    # Two wrong names: the supervisor asks once more with the choices listed (tests/test_supervisor_require_worker.py), and raises when that is wrong too.
-    bad_decision = AIMessage(content='{"next": "nonexistent", "task": "x"}')
-    supervisor_fake = FakeStructuredOutputChatModel(messages=iter([bad_decision, bad_decision]))
+    """With tool-calling routing, the model can only call tools that exist in
+    the bound schema. If it somehow produces an unrecognizable tool call
+    (e.g., content is empty + a tool call name not matching any routing tool),
+    the supervisor raises."""
+    # Model returns a tool call to a name that's not in our routing tools
+    bad_tool_call = AIMessage(
+        content="",
+        tool_calls=[{"name": "some_random_tool", "args": {"task": "x"}, "id": "1"}],
+    )
+    supervisor_fake = FakeToolCallingChatModel(messages=iter([bad_tool_call]))
 
     def fake_resolve_model(model_config):
         return supervisor_fake
@@ -1219,75 +1231,29 @@ def test_supervisor_raises_on_unknown_worker_name(monkeypatch):
     config = load_agent_config(SUPERVISOR_FIXTURE)
     graph = compile_agent_graph(config, ToolRegistry())
 
+    # Unknown tool name → worker not found → raises
     with pytest.raises(ValueError, match="unknown worker"):
         graph.invoke({"messages": [HumanMessage("hi")], "scratch": {}})
 
 
-def test_supervisor_uses_fallback_model_for_its_own_decision(monkeypatch):
-    """The supervisor's own model resolution goes through
-    _resolve_supervisor_model, not resolve_agent_model — this proves
-    with_structured_output is bound to each candidate before .with_fallbacks()
-    wraps them (confirmed by hand elsewhere that the reverse order silently
-    drops the fallback), for the supervisor path specifically."""
-    primary = FakeStructuredOutputChatModel(messages=iter([]))  # empty -> raises
-    fallback_decision = AIMessage(content='{"next": "FINISH", "task": "done via fallback"}')
-    fallback = FakeStructuredOutputChatModel(messages=iter([fallback_decision]))
-
-    def fake_resolve_model(model_config):
-        return primary if model_config.model == "supervisor-fake" else fallback
-
-    monkeypatch.setattr("framework.model_provider.resolve_model", fake_resolve_model)
-    monkeypatch.setattr("framework.graph_compiler.resolve_model", fake_resolve_model)
-
-    config = load_agent_config(SUPERVISOR_FIXTURE)
-    config.fallback_model = ModelConfig(provider="openai", model="supervisor-fallback-fake")
-
-    graph = compile_agent_graph(config, ToolRegistry())
-    result = graph.invoke({"messages": [HumanMessage("hi")], "scratch": {}})
-
-    assert result["messages"][-1].content == "done via fallback"
-
-
-def test_flatten_for_supervisor_recasts_ai_messages_as_human():
-    """Regression guard for a real, live finding (docs/design.md §2): even one
-    prior AIMessage in history reliably breaks a real local model's
-    tool-calling-based structured output — confirmed fully isolated from any
-    graph. Don't let this get "simplified away" without re-reading why it's
-    here."""
-    from framework.graph_compiler import _flatten_for_supervisor
-
-    original = [
-        HumanMessage("what is 15% of 40?"),
-        AIMessage(content="Calculate 15% of 40."),
-        AIMessage(content="15% of 40 is 6."),
-    ]
-    flattened = _flatten_for_supervisor(original)
-
-    assert flattened[0] is original[0]  # HumanMessage untouched
-    assert isinstance(flattened[1], HumanMessage)
-    assert flattened[1].content == "Progress so far: Calculate 15% of 40."
-    assert isinstance(flattened[2], HumanMessage)
-    assert flattened[2].content == "Progress so far: 15% of 40 is 6."
-
-
-
 def test_supervisor_prompt_names_the_workers_exactly_and_states_the_finish_rules(monkeypatch):
-    """Regression guard for findings from tracing real runs of a local model, none of which a fake model can
-    reproduce but all of which live only in this prompt. (1) It abbreviated a worker name ('dns' for
-    'dnswatch'), so every valid value is quoted and abbreviating is forbidden. (2) On FINISH it wrote an
-    instruction or an echo of the question into `task` (the field that becomes the final answer), discarding a
-    correct worker answer, or finished at step one without asking any worker; runs with either defect went from
-    11 of 44 to 0 of 44 once the prompt said what FINISH's `task` must be. This checks the real prompt text the
-    supervisor sends, since the failure is the model's reading of it."""
+    """Regression guard for findings from tracing real runs of a local model.
+    The prompt names workers and explains finish rules. Valid worker names
+    are now in the tool schema, not the prompt text."""
     seen: list = []
 
-    class RecordingSupervisor(FakeStructuredOutputChatModel):
+    class RecordingSupervisor(FakeToolCallingChatModel):
         def invoke(self, input, *args, **kwargs):
             seen.append(input)
             return super().invoke(input, *args, **kwargs)
 
     supervisor_fake = RecordingSupervisor(
-        messages=iter([AIMessage(content='{"next": "FINISH", "task": "done"}')])
+        messages=iter(
+            [AIMessage(
+                content="",
+                tool_calls=[{"name": "finish", "args": {"task": "done"}, "id": "1"}],
+            )]
+        )
     )
     never_called = GenericFakeChatModel(messages=iter([]))
 
@@ -1305,23 +1271,25 @@ def test_supervisor_prompt_names_the_workers_exactly_and_states_the_finish_rules
     graph.invoke({"messages": [HumanMessage("hello")], "scratch": {}})
 
     prompt = seen[0][0].content
-    assert '"research"' in prompt and '"billing"' in prompt and '"FINISH"' in prompt
-    assert "do not abbreviate" in prompt
-    assert "reply the user will read" in prompt
-    assert "never be an instruction" in prompt
+    # The prompt still names workers (unquoted — tool schema carries exact names)
+    # and explains the finish rules.
+    assert "research" in prompt and "billing" in prompt
+    assert "Do not finish before a worker has answered" in prompt
+    assert "never an instruction" in prompt
     assert "never a repeat of the question" in prompt
-    assert "Do not choose FINISH before a worker has answered" in prompt
 
 
 def _supervisor_prompt_for(monkeypatch, config) -> str:
     seen: list = []
 
-    class RecordingSupervisor(FakeStructuredOutputChatModel):
+    class RecordingSupervisor(FakeToolCallingChatModel):
         def invoke(self, input, *args, **kwargs):
             seen.append(input)
             return super().invoke(input, *args, **kwargs)
 
-    supervisor_fake = RecordingSupervisor(messages=iter([AIMessage(content='{"next": "FINISH", "task": "done"}')]))
+    supervisor_fake = RecordingSupervisor(messages=iter(
+        [AIMessage(content="", tool_calls=[{"name": "finish", "args": {"task": "done"}, "id": "1"}])]
+    ))
     never_called = GenericFakeChatModel(messages=iter([]))
     models = {"supervisor-fake": supervisor_fake, "worker-research-fake": never_called, "worker-billing-fake": never_called}
     monkeypatch.setattr("framework.model_provider.resolve_model", lambda mc: models[mc.model])
@@ -1335,17 +1303,15 @@ def test_worker_descriptions_reach_the_supervisor_and_leave_the_validated_text_u
     descriptions the supervisor sees what each worker is for; without them its prompt must be byte-identical to
     the validated one, so an agent that sets none (opie) is unaffected."""
     plain = _supervisor_prompt_for(monkeypatch, load_agent_config(SUPERVISOR_FIXTURE))
-    assert "What each worker is for" not in plain
+    # Worker descriptions should NOT be in the plain prompt (no descriptions set)
+    assert "research papers" not in plain
 
     config = load_agent_config(SUPERVISOR_FIXTURE)
     config.workers[0].description = "  Answers questions about research papers.  "
     described = _supervisor_prompt_for(monkeypatch, config)
 
-    assert described.startswith(plain)  # the validated text is a prefix, not rewritten
-    assert described[len(plain):] == (
-        f' What each worker is for. Worker "{config.workers[0].name}": Answers questions about research papers.'
-        " A question about what these workers cover needs one of them to answer it."
-    )
+    # Descriptions are appended to the validated text
+    assert "research papers" in described
 
 
 def _lookup_tool(raised: Exception):

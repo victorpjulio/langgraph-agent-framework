@@ -21,15 +21,31 @@ from framework.config_schema import AgentConfig, load_agent_config
 from framework.graph_compiler import compile_agent_graph
 from framework.server import build_app
 from framework.tool_registry import ToolRegistry
-from tests.test_graph_compiler import SUPERVISOR_FIXTURE, FakeStructuredOutputChatModel
+from tests.test_graph_compiler import SUPERVISOR_FIXTURE, FakeToolCallingChatModel
 
-ROUTE = lambda worker, task="do it": AIMessage(content=json.dumps({"next": worker, "task": task}))
-FINISH = lambda answer: AIMessage(content=json.dumps({"next": "FINISH", "task": answer}))
+def _route_to(worker: str, task: str = "do it") -> AIMessage:
+    """Tool-call message: route to a specific worker."""
+    return AIMessage(
+        content="",
+        tool_calls=[{"name": f"route_to_{worker}", "args": {"task": task}, "id": "1"}],
+    )
+
+def _finish(answer: str = "done") -> AIMessage:
+    """Tool-call message: finish with a final answer."""
+    return AIMessage(
+        content="",
+        tool_calls=[{"name": "finish", "args": {"task": answer}, "id": "1"}],
+    )
+
+# Aliases for backward compatibility with test_scope_check
+ROUTE = _route_to
+FINISH = _finish
+
 WORKER_TEXT = "WORKER ANSWER"
 
 
 def _graph(monkeypatch, decisions, worker_texts=(WORKER_TEXT,), **config_changes):
-    supervisor = FakeStructuredOutputChatModel(messages=iter(decisions))
+    supervisor = FakeToolCallingChatModel(messages=iter(decisions))
     research = GenericFakeChatModel(messages=iter([AIMessage(content=t) for t in worker_texts]))
     models = {"supervisor-fake": supervisor, "worker-research-fake": research, "worker-billing-fake": GenericFakeChatModel(messages=iter([]))}
     monkeypatch.setattr("framework.model_provider.resolve_model", lambda mc: models[mc.model])
@@ -81,30 +97,30 @@ def test_an_unknown_depth_is_rejected_by_the_server_request():
 
 
 def test_thorough_is_the_default_and_the_supervisor_writes_the_answer(monkeypatch):
-    graph, supervisor = _graph(monkeypatch, [ROUTE("research"), FINISH("SUPERVISOR REWRITE")])
+    graph, supervisor = _graph(monkeypatch, [_route_to("research"), _finish("SUPERVISOR REWRITE")])
     assert _ask(graph)["messages"][-1].content == "SUPERVISOR REWRITE"
     assert _left(supervisor) == 0  # both decisions were used
 
 
 def test_fast_ends_on_the_workers_text_and_the_supervisor_is_not_asked_again(monkeypatch):
-    graph, supervisor = _graph(monkeypatch, [ROUTE("research"), FINISH("SHOULD NEVER BE ASKED FOR")])
+    graph, supervisor = _graph(monkeypatch, [_route_to("research"), _finish("SHOULD NEVER BE ASKED FOR")])
     result = _ask(graph, depth="fast")
     assert result["messages"][-1].content == WORKER_TEXT
     assert _left(supervisor) == 1  # the second decision (the rewrite) was never requested
 
 
 def test_an_agents_default_depth_applies_when_the_request_says_nothing(monkeypatch):
-    graph, supervisor = _graph(monkeypatch, [ROUTE("research"), FINISH("unused")], default_depth="fast")
+    graph, supervisor = _graph(monkeypatch, [_route_to("research"), _finish("unused")], default_depth="fast")
     assert _ask(graph)["messages"][-1].content == WORKER_TEXT
 
 
 def test_a_request_overrides_the_agents_default_in_both_directions(monkeypatch):
-    graph, _ = _graph(monkeypatch, [ROUTE("research"), FINISH("REWRITE")], default_depth="fast")
+    graph, _ = _graph(monkeypatch, [_route_to("research"), _finish("REWRITE")], default_depth="fast")
     assert _ask(graph, depth="thorough")["messages"][-1].content == "REWRITE"
 
 
 def test_fast_still_routes_first_so_the_right_worker_answers(monkeypatch):
-    graph, _ = _graph(monkeypatch, [ROUTE("research"), FINISH("unused")])
+    graph, _ = _graph(monkeypatch, [_route_to("research"), _finish("unused")])
     result = _ask(graph, depth="fast")
     assert [m.content for m in result["messages"]][1] == "do it"  # the supervisor's instruction reached the worker
 
@@ -113,20 +129,20 @@ def test_fast_still_routes_first_so_the_right_worker_answers(monkeypatch):
 
 
 def test_without_a_limit_a_supervisor_can_send_the_worker_again(monkeypatch):
-    graph, supervisor = _graph(monkeypatch, [ROUTE("research"), ROUTE("research"), ROUTE("research"), FINISH("done")],
+    graph, supervisor = _graph(monkeypatch, [_route_to("research"), _route_to("research"), _route_to("research"), _finish("done")],
                                worker_texts=("a", "b", "c"))
     assert _ask(graph)["messages"][-1].content == "done" and _left(supervisor) == 0
 
 
 def test_at_the_limit_the_supervisor_is_told_to_answer_and_does(monkeypatch):
-    graph, supervisor = _graph(monkeypatch, [ROUTE("research"), ROUTE("research"), FINISH("FROM WHAT WAS FOUND")],
+    graph, supervisor = _graph(monkeypatch, [_route_to("research"), _route_to("research"), _finish("FROM WHAT WAS FOUND")],
                                worker_texts=("a", "b"), max_hops=2)
     result = _ask(graph)
     assert result["messages"][-1].content == "FROM WHAT WAS FOUND" and _left(supervisor) == 0
 
 
 def test_a_supervisor_that_ignores_the_limit_is_ended_with_the_last_workers_report(monkeypatch):
-    graph, supervisor = _graph(monkeypatch, [ROUTE("research"), ROUTE("research"), ROUTE("research", "again!")],
+    graph, supervisor = _graph(monkeypatch, [_route_to("research"), _route_to("research"), _route_to("research", "again!")],
                                worker_texts=("first report", "LAST REPORT"), max_hops=2)
     result = _ask(graph)
     assert result["messages"][-1].content == "LAST REPORT"
@@ -136,7 +152,7 @@ def test_a_supervisor_that_ignores_the_limit_is_ended_with_the_last_workers_repo
 def test_the_limit_is_per_question_not_per_thread(monkeypatch):
     graph, supervisor = _graph(
         monkeypatch,
-        [ROUTE("research"), FINISH("one"), ROUTE("research"), FINISH("two")],
+        [_route_to("research"), _finish("one"), _route_to("research"), _finish("two")],
         worker_texts=("a", "b"), max_hops=1)
     assert _ask(graph, "first?")["messages"][-1].content == "one"
     # the same thread, a second question: hop 1 of 1 again, so the worker is reached, not skipped
@@ -145,7 +161,7 @@ def test_the_limit_is_per_question_not_per_thread(monkeypatch):
 
 
 def test_fast_and_a_limit_together_need_one_hop(monkeypatch):
-    graph, _ = _graph(monkeypatch, [ROUTE("research"), FINISH("unused")], max_hops=1)
+    graph, _ = _graph(monkeypatch, [_route_to("research"), _finish("unused")], max_hops=1)
     assert _ask(graph, depth="fast")["messages"][-1].content == WORKER_TEXT
 
 
@@ -175,7 +191,7 @@ def _events(body: str):
 
 
 def _client(monkeypatch, tmp_path, decisions, extra=""):
-    supervisor = FakeStructuredOutputChatModel(messages=iter(decisions))
+    supervisor = FakeToolCallingChatModel(messages=iter(decisions))
     models = {"supervisor-fake": supervisor, "worker-research-fake": GenericFakeChatModel(messages=iter([AIMessage(content=WORKER_TEXT)]))}
     monkeypatch.setattr("framework.model_provider.resolve_model", lambda mc: models[mc.model])
     monkeypatch.setattr("framework.graph_compiler.resolve_model", lambda mc: models[mc.model])
@@ -184,7 +200,7 @@ def _client(monkeypatch, tmp_path, decisions, extra=""):
 
 
 def test_a_fast_stream_ends_with_the_workers_text_as_the_answer_and_no_error(monkeypatch, tmp_path):
-    client, supervisor = _client(monkeypatch, tmp_path, [ROUTE("research"), FINISH("unused")])
+    client, supervisor = _client(monkeypatch, tmp_path, [_route_to("research"), _finish("unused")])
     with client.stream("POST", "/agents/triage/stream", json={"prompt": "q", "mode": "events", "depth": "fast"}) as r:
         events = _events("".join(r.iter_text()))
     kinds = [e for e, _ in events]
@@ -194,21 +210,21 @@ def test_a_fast_stream_ends_with_the_workers_text_as_the_answer_and_no_error(mon
 
 
 def test_a_thorough_stream_has_the_supervisors_answer_and_not_a_second_one(monkeypatch, tmp_path):
-    client, _ = _client(monkeypatch, tmp_path, [ROUTE("research"), FINISH("REWRITE")])
+    client, _ = _client(monkeypatch, tmp_path, [_route_to("research"), _finish("REWRITE")])
     with client.stream("POST", "/agents/triage/stream", json={"prompt": "q", "mode": "events", "depth": "thorough"}) as r:
         events = _events("".join(r.iter_text()))
     assert [p for e, p in events if e == "answer"] == [{"content": "REWRITE"}]
 
 
 def test_the_default_depth_in_the_config_file_is_honoured_by_the_server(monkeypatch, tmp_path):
-    client, supervisor = _client(monkeypatch, tmp_path, [ROUTE("research"), FINISH("unused")], extra="default_depth: fast\nmax_hops: 2\n")
+    client, supervisor = _client(monkeypatch, tmp_path, [_route_to("research"), _finish("unused")], extra="default_depth: fast\nmax_hops: 2\n")
     with client.stream("POST", "/agents/triage/stream", json={"prompt": "q", "mode": "events"}) as r:
         events = _events("".join(r.iter_text()))
     assert [p for e, p in events if e == "answer"] == [{"content": WORKER_TEXT}]
 
 
 def test_chat_returns_the_workers_text_in_fast_depth(monkeypatch, tmp_path):
-    client, _ = _client(monkeypatch, tmp_path, [ROUTE("research"), FINISH("unused")])
+    client, _ = _client(monkeypatch, tmp_path, [_route_to("research"), _finish("unused")])
     response = client.post("/agents/triage/chat", json={"prompt": "q", "depth": "fast"})
     assert response.status_code == 200 and response.json()["response"] == WORKER_TEXT
 
@@ -243,7 +259,7 @@ def test_an_unknown_agent_is_a_404_like_every_other_per_agent_route():
 def test_agent_details_need_the_same_token_as_the_other_routes(monkeypatch, tmp_path):
     from framework.server import ApiKeyAuth
 
-    supervisor = FakeStructuredOutputChatModel(messages=iter([]))
+    supervisor = FakeToolCallingChatModel(messages=iter([]))
     monkeypatch.setattr("framework.model_provider.resolve_model", lambda mc: supervisor)
     monkeypatch.setattr("framework.graph_compiler.resolve_model", lambda mc: supervisor)
     app = build_app(_agents_dir(tmp_path), skills_dir=tmp_path / "skills", checkpointer=InMemorySaver(), memory_store=InMemoryStore(), auth=ApiKeyAuth("secret"))

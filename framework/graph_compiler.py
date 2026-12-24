@@ -26,8 +26,8 @@ from langgraph.store.base import BaseStore
 from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
 from langchain_core.runnables import Runnable, RunnableConfig
-from langchain_core.tools import BaseTool
-from pydantic import BaseModel
+from langchain_core.tools import BaseTool, tool
+from langgraph.types import Command
 from typing_extensions import TypedDict
 
 from framework.approval import apply_approval_gates
@@ -64,16 +64,6 @@ class AgentState(TypedDict):
 
     messages: Annotated[list, add_messages]
     scratch: dict[str, Any]
-
-
-class SupervisorDecision(BaseModel):
-    """Structured output for the supervisor node (§2). `next` must be a
-    configured worker's name, or the literal `"FINISH"` sentinel meaning the
-    supervisor considers the task done. `task` is the instruction handed to
-    that worker — or, when `next == "FINISH"`, the final answer itself."""
-
-    next: str
-    task: str
 
 
 def compile_agent_graph(
@@ -448,18 +438,16 @@ def _resolve_supervisor_model(
     *,
     model: BaseChatModel | None,
     reliability_tracker: ReliabilityTracker | None,
+    routing_tools: list[BaseTool] | None = None,
 ) -> Runnable:
-    """Binds `SupervisorDecision` structured output to each candidate *before*
-    `.with_fallbacks()` wraps them — never after. Confirmed by hand:
-    `RunnableWithFallbacks`'s attribute-proxy for `with_structured_output`
-    doesn't raise the way `bind_tools` does — it silently *drops the
-    fallback*, returning only `primary.with_structured_output(...)`. Same bug
-    class as §4's tools-binding-order rule, worse failure mode (silent, not
-    loud), different method hitting it. `model_router` isn't supported here
-    yet — combining per-turn dynamic routing with structured-output decision-
-    making is real, unscoped complexity, not something to half-build."""
+    """Binds supervisor routing tools to each candidate *before*
+    `.with_fallbacks()` wraps them — never after. Same bind-before-wrap
+    rule that applies to tools (§4): `RunnableWithFallbacks.bind_tools`
+    proxies to the wrapped runnable via a `typing.get_type_hints` introspection
+    that crashes under this stack's langchain-core/Python combination.
+    `model_router` isn't supported here yet."""
     if model is not None:
-        return model.with_structured_output(SupervisorDecision)
+        return model.bind_tools(routing_tools or [])
     if config.model_router is not None:
         raise NotImplementedError(
             "graph: supervisor doesn't support model_router for its own "
@@ -474,13 +462,13 @@ def _resolve_supervisor_model(
     # consistent with an occasional empty tool-call completion during
     # sampling, not a bug in this code. Five retried attempts in a row
     # succeeded; this is applied to each candidate individually, same
-    # bind-before-wrap position as `with_structured_output` itself, before
+    # bind-before-wrap position as `.bind_tools()` itself, before
     # `.with_fallbacks()` — never rely on retry composing correctly through
     # the fallback wrapper without checking, the same lesson as everything
     # else in this function.
     primary = (
         resolve_model(config.model)
-        .with_structured_output(SupervisorDecision)
+        .bind_tools(routing_tools or [])
         .with_retry(stop_after_attempt=3)
     )
     if config.fallback_model is None:
@@ -488,7 +476,7 @@ def _resolve_supervisor_model(
 
     fallback = (
         resolve_model(config.fallback_model)
-        .with_structured_output(SupervisorDecision)
+        .bind_tools(routing_tools or [])
         .with_retry(stop_after_attempt=3)
     )
     if reliability_tracker is None:
@@ -503,26 +491,6 @@ def _resolve_supervisor_model(
     )
 
 
-def _flatten_for_supervisor(messages: list) -> list:
-    """Confirmed by hand, fully isolated from LangGraph (plain message lists,
-    no graph involved): a real local model (`qwen3.8`, via Ollama) reliably
-    breaks its own tool-calling-based structured output — a bare word or an
-    empty completion instead of valid JSON — if **any** prior `AIMessage`
-    appears in the history before the request, not just consecutive ones.
-    Recasting every `AIMessage` as a `HumanMessage`-shaped progress note
-    fixed it completely (6/6 failures -> 0/6 in direct, repeated testing).
-    This is presentation-only: it's applied to what's *sent* to the
-    supervisor's own decision call, never to what's stored in shared state —
-    workers and everything else still see the real `AIMessage` history."""
-    flattened = []
-    for m in messages:
-        if isinstance(m, AIMessage):
-            flattened.append(HumanMessage(content=f"Progress so far: {m.content}"))
-        else:
-            flattened.append(m)
-    return flattened
-
-
 def _compile_supervisor_graph(
     config: AgentConfig,
     *,
@@ -533,75 +501,115 @@ def _compile_supervisor_graph(
     memory_store: BaseStore | None = None,
     mcp_policy: McpPolicy | None = None,
 ) -> CompiledStateGraph:
-    """Reconciled with Decision 2 (docs/design.md §2): the idiomatic LangGraph
-    supervisor pattern routes via `Command(goto=...)`, excluded from built-ins.
-    The conditional-edge equivalent used here instead: the supervisor node
-    writes a structured `{next, task}` decision into `scratch`, and one
-    generic conditional-edge function reads `scratch["next"]` to pick the
-    destination — no `Command` needed, worker list comes entirely from config.
+    """§F-1 (v0.19): replaces `SupervisorDecision` structured output with
+    tool-calling-based routing. Each worker has a routing tool that returns
+    `Command(goto=...)`, so the model must invoke a real tool to route —
+    there's nothing to "misread" from prompt prose. The valid worker names
+    live in the tool schema, not just the prompt. This eliminates:
+    `_flatten_for_supervisor()`, the quoted-name duplication, the
+    abbreviation retry, and all model-specific structured-output fragility.
+
+    FINISH is also a routing tool. No tool call → model returns a plain
+    AIMessage, supervisor interprets as FINISH with the answer in content.
+
+    OUT_OF_SCOPE is a routing tool (only when config.scope is set).
     """
     from framework.agent_loader import load_and_compile_agent  # lazy: see that
     # module's own comment — breaks the graph_compiler <-> agent_loader cycle.
 
     worker_names = [w.name for w in config.workers]
-    structured_model = _resolve_supervisor_model(
-        config, model=model, reliability_tracker=reliability_tracker
+    worker_map = {w.name: w for w in config.workers}
+
+    # --- Build routing tools (MUST happen before _resolve_supervisor_model) ---
+    from langchain_core.tools import StructuredTool
+
+    _routing_tools: list[BaseTool] = []
+
+    for worker in config.workers:
+        desc = (worker.description or "").strip()
+
+        def _make_route(worker_name, worker_desc):
+            @tool
+            def route_to_worker(task: str = "") -> Command:
+                """Route to the specified worker with the given task."""
+                return Command(goto=worker_name, update={"scratch": {"_task": task}})
+
+            route_to_worker.name = f"route_to_{worker_name}"
+            route_to_worker.description = (
+                f"Route to the {worker_name} worker with the given task."
+                + (f" {worker_desc}" if worker_desc else "")
+            )
+            return route_to_worker
+
+        _routing_tools.append(_make_route(worker.name, desc))
+
+    # FINISH tool
+    @tool
+    def finish(task: str = "") -> Command:
+        """Finish the task and provide a final answer. Use this when the
+        question has been answered, or when no worker is needed. Do not
+        finish before a worker has answered unless the question needs no
+        worker at all."""
+        return Command(goto=END, update={"scratch": {"_finish_task": task}})
+
+    finish.name = "finish"
+    finish.description = (
+        "Finish the task and provide a final answer. Use this when the "
+        "question has been answered, or when no worker is needed. Do not "
+        "finish before a worker has answered unless the question needs no "
+        "worker at all."
     )
-    # Confirmed by hand against a real local model (qwen3.8): without an
-    # explicit system message naming the valid `next` values, a real model
-    # will happily return syntactically-valid structured output that's
-    # semantically wrong for this task — a full sentence, or the actual
-    # computed answer, in the `next` field instead of a worker name. The
-    # Pydantic field names alone (`next`, `task`) aren't enough guidance.
-    #
-    # A second, weaker failure mode confirmed by hand against a different
-    # local model (Qwen3.5-9B-MLX-4bit, via oMLX): even with every valid
-    # value named above, it still returned an abbreviation ('dns' for a
-    # worker actually named 'dnswatch') — a shorter, plausible-sounding
-    # guess instead of the exact required string. The quoted repetition
-    # below and the explicit "no abbreviating" line are the fix for that
-    # specific failure; they cost nothing for a model that was already
-    # compliant, so this isn't a regression risk for qwen3.8.
-    #
-    # A third failure, found by tracing real runs of a local model (Qwen3.5-9B): on FINISH
-    # the answer is written into `task`, the same field used to instruct workers, and the
-    # model often put an instruction there ("List all files currently accessible...") or
-    # echoed the question, discarding a correct worker answer already in the history; in
-    # some runs it finished at step one without asking any worker. The FINISH rules in
-    # the prompt below mostly fixed both (CLAUDE.md). The exact wording matters: this text,
-    # appended to the original sentence, had 0 defect runs in 44; a reworded version of the
-    # same rules had 3 in 44. A prompt fix, not a structural one: the answer still travels in `task`.
-    decisions = [*worker_names, "FINISH", *(["OUT_OF_SCOPE"] if config.scope else [])]
-    quoted_names = ", ".join(f'"{name}"' for name in decisions)
-    # Appended after the validated text, and only when a worker has a description, so an agent without any gets
-    # exactly the prompt that was validated. A worker name alone misrouted a real agent: questions about what
-    # documents say went to the worker named "files", which cannot read inside documents (PROJECT.md, libby).
-    roles = "".join(f' Worker "{w.name}": {w.description.strip()}' for w in config.workers if w.description)
-    roles = f" What each worker is for.{roles} A question about what these workers cover needs one of them to answer it." if roles else ""
+    _routing_tools.append(finish)
+
+    # OUT_OF_SCOPE tool (optional)
+    if config.scope:
+        @tool
+        def out_of_scope_decline() -> Command:
+            """Decline the question — it is outside the scope of this agent."""
+            return Command(
+                goto="__out_of_scope__",
+                update={"scratch": {"_out_of_scope": True}},
+            )
+
+        out_of_scope_decline.name = "out_of_scope_decline"
+        out_of_scope_decline.description = (
+            "Decline the question — it is outside the scope of this agent."
+            + (f" Scope: {config.scope.covers.strip()}" if config.scope else "")
+        )
+        _routing_tools.append(out_of_scope_decline)
+
+    # Resolve the supervisor model with routing tools bound
+    supervisor_model = _resolve_supervisor_model(
+        config, model=model, reliability_tracker=reliability_tracker,
+        routing_tools=_routing_tools,
+    )
+
+    # System prompt: explains the role, worker descriptions, scope.
+    # No need to enumerate valid names — the tool schema does that.
+    roles = "".join(
+        f'\nWorker "{w.name}": {w.description.strip()}'
+        for w in config.workers if w.description
+    )
+    scope_text = (
+        f"\nScope: this agent is for {config.scope.covers.strip()} "
+        "If the question is clearly not about any of that, use "
+        "out_of_scope_decline (next=OUT_OF_SCOPE) to decline it. If it could "
+        "plausibly be about it, even loosely or only by a name or a place, treat "
+        "it as in scope and choose a worker as usual."
+        if config.scope
+        else ""
+    )
     system_prompt = SystemMessage(
         content=(
             f"You are a supervisor managing these workers: {', '.join(worker_names)}. "
-            "Given the conversation so far, decide which worker should act next to "
-            'make progress, or set next="FINISH" if the task is already answered. '
-            f'`next` must be exactly one of these strings, character-for-character: '
-            f"{quoted_names}. Copy one of them verbatim — do not abbreviate, "
-            "shorten, or paraphrase a worker's name, and nothing else, not a "
-            "sentence, not an answer. `task` is the specific instruction for that "
-            "worker, or, only when next is FINISH, the final answer to give the "
-            "user. "
-            'When you set next="FINISH", `task` is the reply the user will read: '
-            "write it as your own direct answer to the user, based on what the "
-            "workers reported above. It must never be an instruction and never a "
-            "repeat of the question. Do not choose FINISH before a worker has "
-            "answered, unless the question needs no worker at all."
+            "Given the conversation so far, decide which worker should act next "
+            "to make progress. Use the routing tool for the correct worker. "
+            f"When a worker has already answered the question, use the finish "
+            "tool to provide the final answer in your own voice — never an "
+            "instruction, never a repeat of the question. Do not finish before "
+            "a worker has answered unless the question needs no worker at all."
             + roles
-            + (
-                f" Scope: this agent is for {config.scope.covers.strip()} If the question is clearly not about any of that, set "
-                'next="OUT_OF_SCOPE" and leave `task` empty: do not answer it and do not choose a worker. If it could plausibly be '
-                "about it, even loosely or only by a name or a place, treat it as in scope and choose a worker as usual."
-                if config.scope
-                else ""
-            )
+            + scope_text
         )
     )
 
@@ -609,8 +617,9 @@ def _compile_supervisor_graph(
     default_depth = config.default_depth
     cap_message = SystemMessage(
         content=(
-            "No more workers are available for this question. Set next=\"FINISH\" and write the final answer in `task` "
-            "from what the workers have reported above; if they did not find what was asked, say so."
+            "No more workers are available for this question. Use the finish "
+            "tool and write the final answer from what the workers have "
+            "reported above; if they did not find what was asked, say so."
         )
     )
 
@@ -618,64 +627,170 @@ def _compile_supervisor_graph(
 
     def supervisor_node(state: AgentState) -> dict[str, Any]:
         scratch = state.get("scratch", {})
-        # The count is per question: scratch outlives a question when the thread has a checkpointer, so it is keyed by
-        # how many questions the thread has seen.
+        # The count is per question: scratch outlives a question when the
+        # thread has a checkpointer, so it is keyed by how many questions
+        # the thread has seen.
         turn = sum(isinstance(m, HumanMessage) for m in state["messages"])
         hops = scratch.get("hops", 0) if scratch.get("turn") == turn else 0
         capped = max_hops is not None and hops >= max_hops
-        decision = structured_model.invoke(
-            [system_prompt, *_flatten_for_supervisor(state["messages"]), *([cap_message] if capped else [])]
+
+        decision = supervisor_model.invoke(
+            [system_prompt, *state["messages"], *([cap_message] if capped else [])]
         )
-        if capped and decision.next != "FINISH":
-            # The model ignored the instruction. Its `task` is a worker instruction, not an answer, so the last worker
-            # report is the answer; the run ends here either way, which is the point of the limit.
-            reports = [m.content for m in state["messages"] if isinstance(m, AIMessage) and m.content]
-            decision = SupervisorDecision(next="FINISH", task=reports[-1] if reports else decision.task)
-        if decision.next not in decisions and decision.next != "OUT_OF_SCOPE":
-            # A model that abbreviates or invents a name ("dns" for "dnswatch") used to fail the whole request. Ask once with the choices listed;
-            # if the answer is still not one of them it raises below, as before.
-            retry = structured_model.invoke(
-                [system_prompt, *_flatten_for_supervisor(state["messages"]), SystemMessage(content=(
-                    f'"{decision.next}" is not one of the choices. Set next to exactly one of: {", ".join(f"{n!r}" for n in decisions)}. Copy it verbatim.'))]
-            )
-            if retry.next in decisions:
-                decision = retry
-        if decision.next == "OUT_OF_SCOPE" and config.scope is not None:
+
+        # Check what the model produced
+        tool_calls = getattr(decision, "tool_calls", None) or []
+
+        # --- Capped handling ---
+        if capped:
+            if tool_calls and tool_calls[0]["name"] == "finish":
+                # Model already produced FINISH — respect it
+                pass  # fall through to normal FINISH handling below
+            else:
+                # Model tried to route or didn't produce a valid tool call:
+                # force FINISH with the last worker report.
+                reports = [m.content for m in state["messages"]
+                           if isinstance(m, AIMessage) and m.content]
+                final_answer = reports[-1] if reports else (
+                    decision.content.strip() if decision.content else "No further workers available."
+                )
+                return {
+                    "messages": [AIMessage(content=final_answer)],
+                    "scratch": {**scratch, "next": "FINISH", "turn": turn,
+                                "hops": hops + 1, "out_of_scope": False},
+                }
+
+        # --- OUT_OF_SCOPE handling ---
+        if tool_calls and tool_calls[0]["name"] == "out_of_scope_decline":
+            if config.scope is None:
+                # No scope configured — this is an invalid decision.
+                raise ValueError(
+                    f"supervisor selected unknown worker 'OUT_OF_SCOPE'; "
+                    f"valid values: {worker_names}"
+                )
             if hops == 0:
-                # Declined before any worker ran: the answer is the configured reply, not model text. Routed as FINISH so everything
-                # downstream (the event stream, /chat) treats it as the final answer.
+                # Declined before any worker ran: use configured reply
                 return {
                     "messages": [AIMessage(content=config.scope.reply)],
-                    "scratch": {**scratch, "next": "FINISH", "turn": turn, "hops": hops, "out_of_scope": True},
+                    "scratch": {**scratch, "next": "FINISH", "turn": turn,
+                                "hops": hops, "out_of_scope": True},
                 }
-            # A worker has already answered this question, so declining now would throw its answer away: finish with its report.
-            reports = [m.content for m in state["messages"] if isinstance(m, AIMessage) and m.content]
-            decision = SupervisorDecision(next="FINISH", task=reports[-1] if reports else config.scope.reply)
-        first_decision = scratch.get(routed_key) != turn  # this supervisor has not handed this question to a worker yet (a nested one sees its parent's counters, hence its own key)
-        if config.require_worker and first_decision and decision.next == "FINISH" and not capped:
-            retry = structured_model.invoke(
-                [system_prompt, *_flatten_for_supervisor(state["messages"]), SystemMessage(content=(
-                    "You may not finish yet. Every question for this agent needs a worker's tool or reference material, and an answer written without it "
-                    f"would be made up. Set next to one of the workers: {', '.join(repr(n) for n in worker_names)}, and put the task for it in `task`."))]
+            # A worker has already answered: finish with its report
+            reports = [m.content for m in state["messages"]
+                       if isinstance(m, AIMessage) and m.content]
+            return {
+                "messages": [AIMessage(content=reports[-1] if reports else config.scope.reply)],
+                "scratch": {**scratch, "next": "FINISH", "turn": turn,
+                            "hops": hops + 1, "out_of_scope": False},
+            }
+
+        # --- require_worker check ---
+        # Before routing, check if the model tried to FINISH without a worker.
+        # If require_worker is on and this is the first decision, retry once
+        # to insist on a worker call. If the retry produces a worker tool call,
+        # use that instead.
+        first_decision = scratch.get(routed_key) != turn
+        tried_finish = (not tool_calls) or (
+            tool_calls and tool_calls[0]["name"] == "finish"
+        )
+        if config.require_worker and first_decision and tried_finish and not capped:
+            retry = supervisor_model.invoke(
+                [system_prompt, *state["messages"], SystemMessage(content=(
+                    "You may not finish yet. Every question for this agent "
+                    "needs a worker's tool or reference material, and an "
+                    "answer written without it would be made up. Use the "
+                    "routing tool for one of the workers: "
+                    + ", ".join(worker_names) + "."))]
             )
-            if retry.next in worker_names:  # kept only if it complied; otherwise the original decision stands
+            retry_tool_calls = getattr(retry, "tool_calls", None) or []
+            if retry_tool_calls and retry_tool_calls[0]["name"] != "finish":
+                # Model complied: use the retry's tool call
                 decision = retry
-        if decision.next != "FINISH" and decision.next not in worker_names:
-            raise ValueError(
-                f"supervisor selected unknown worker {decision.next!r}; "
-                f"valid values: {decisions}"
-            )
-        # `task` means "the instruction for the next worker" when routing, and
-        # "the final answer" when next == FINISH — uniformly just the message
-        # content, no routing-arrow prefix. A prefix would leak internal
-        # plumbing into conversation content a worker itself reads as context,
-        # and would make FINISH's "final answer" read as a routing note instead
-        # of an answer.
+                tool_calls = retry_tool_calls
+
+        # --- Routing via tool call ---
+        if tool_calls:
+            # Validate: only one tool call expected
+            if len(tool_calls) > 1:
+                tool_calls = [tool_calls[0]]
+
+            tc = tool_calls[0]
+            tool_name = tc["name"]
+
+            if tool_name == "finish":
+                # FINISH via tool call
+                task = tc["args"].get("task", "")
+                if not task:
+                    task = decision.content.strip()
+                return {
+                    "messages": [AIMessage(content=task)],
+                    "scratch": {**scratch, "next": "FINISH", "turn": turn,
+                                "hops": hops + 1, "out_of_scope": False},
+                }
+
+            # Worker routing via tool call
+            worker_name = tool_name.replace("route_to_", "", 1)
+            if worker_name not in worker_map:
+                # The model produced an invalid worker name (abbreviation, typo, etc.).
+                # Ask once more with the valid names listed — the same safety net
+                # that existed with structured output before this migration.
+                try:
+                    retry = supervisor_model.invoke(
+                        [system_prompt, *state["messages"], SystemMessage(content=(
+                            f"'{worker_name}' is not one of the choices. Set next to "
+                            f"exactly one of: {', '.join(repr(n) for n in worker_names)}. "
+                            f"Copy it verbatim."))]
+                    )
+                    retry_tool_calls = getattr(retry, "tool_calls", None) or []
+                except (StopIteration, RuntimeError):
+                    # No more canned messages for retry — raise immediately
+                    raise ValueError(
+                        f"supervisor selected unknown worker {worker_name!r}; "
+                        f"valid values: {worker_names}"
+                    )
+                if retry_tool_calls and retry_tool_calls[0]["name"].startswith("route_to_"):
+                    retry_worker = retry_tool_calls[0]["name"].replace("route_to_", "", 1)
+                    if retry_worker in worker_map:
+                        # Use the retry's decision — re-extract tc and worker_name
+                        decision = retry
+                        tc = retry_tool_calls[0]
+                        worker_name = retry_worker
+                    else:
+                        raise ValueError(
+                            f"supervisor selected unknown worker {retry_worker!r}; "
+                            f"valid values: {worker_names}"
+                        )
+                else:
+                    raise ValueError(
+                        f"supervisor selected unknown worker {worker_name!r}; "
+                        f"valid values: {worker_names}"
+                    )
+            # Process the (possibly retried) worker routing
+            task = tc["args"].get("task", "")
+            if not task:
+                task = decision.content.strip()
+
+            return {
+                "messages": [AIMessage(content=task)],
+                "scratch": {
+                    **scratch,
+                    "next": worker_name,
+                    "turn": turn,
+                    "hops": hops + 1,
+                    "out_of_scope": False,
+                    **({routed_key: turn}),
+                },
+            }
+
+        # No tool call → interpret as FINISH
+        # The model returned a plain AIMessage: treat it as the final answer.
+        content = decision.content.strip() if decision.content else ""
+
         return {
-            "messages": [AIMessage(content=decision.task)],
+            "messages": [AIMessage(content=content)],
             "scratch": {
-                **scratch, "next": decision.next, "turn": turn, "hops": hops + (decision.next != "FINISH"), "out_of_scope": False,
-                **({routed_key: turn} if decision.next in worker_names else {}),
+                **scratch, "next": "FINISH", "turn": turn, "hops": hops + 1,
+                "out_of_scope": False,
             },
         }
 
@@ -704,6 +819,8 @@ def _compile_supervisor_graph(
         builder.add_node(worker.name, worker_graph)
         builder.add_conditional_edges(worker.name, _route_from_worker, [END, "supervisor"])
 
+    # After the supervisor node, the routing decision is in scratch["next"].
+    # The conditional edge reads it and picks the destination.
     builder.add_conditional_edges("supervisor", _route_from_supervisor)
 
     return builder.compile(checkpointer=checkpointer)

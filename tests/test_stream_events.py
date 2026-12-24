@@ -129,15 +129,21 @@ def test_events_mode_reports_a_failed_run_as_an_error_event():
 
 
 def test_events_mode_shows_the_route_and_the_answer_of_a_real_supervisor_and_never_its_json(monkeypatch):
-    """The reason this exists: the supervisor's decisions are JSON, and its FINISH `task` is the answer."""
-    from tests.test_graph_compiler import SUPERVISOR_FIXTURE, FakeStructuredOutputChatModel
+    """The reason this exists: the supervisor's routing decisions were JSON,
+    and its FINISH `task` was the answer. Now routing uses tool calls instead.
+    The event translator still produces the same event shapes."""
+    from tests.test_graph_compiler import SUPERVISOR_FIXTURE, FakeToolCallingChatModel
     from framework.config_schema import load_agent_config
     from framework.graph_compiler import compile_agent_graph
     from framework.tool_registry import ToolRegistry
 
-    supervisor = FakeStructuredOutputChatModel(messages=iter([
-        AIMessage(content='{"next": "research", "task": "Look up widgets"}'),
-        AIMessage(content='{"next": "FINISH", "task": "Widgets are small parts."}'),
+    supervisor = FakeToolCallingChatModel(messages=iter([
+        AIMessage(content="", tool_calls=[
+            {"name": "route_to_research", "args": {"task": "Look up widgets"}, "id": "1"},
+        ]),
+        AIMessage(content="", tool_calls=[
+            {"name": "finish", "args": {"task": "Widgets are small parts."}, "id": "2"},
+        ]),
     ]))
     research = GenericFakeChatModel(messages=iter([AIMessage(content="Widgets are small parts.")]))
     models = {"supervisor-fake": supervisor, "worker-research-fake": research,
@@ -171,15 +177,15 @@ def _nested_graph(monkeypatch):
     from framework.config_schema import load_agent_config
     from framework.graph_compiler import compile_agent_graph
     from framework.tool_registry import ToolRegistry
-    from tests.test_graph_compiler import NESTED_SUPERVISOR_FIXTURE, FakeStructuredOutputChatModel, FakeToolCallingChatModel
+    from tests.test_graph_compiler import NESTED_SUPERVISOR_FIXTURE, FakeToolCallingChatModel
 
     models = {
-        "top-fake": FakeStructuredOutputChatModel(messages=iter([
-            AIMessage(content='{"next": "mid", "task": "run the check"}'),
-            AIMessage(content='{"next": "FINISH", "task": "all done"}')])),
-        "mid-fake": FakeStructuredOutputChatModel(messages=iter([
-            AIMessage(content='{"next": "leaf", "task": "invoke the gated tool"}'),
-            AIMessage(content='{"next": "FINISH", "task": "gated tool ran"}')])),
+        "top-fake": FakeToolCallingChatModel(messages=iter([
+            AIMessage(content="", tool_calls=[{"name": "route_to_mid", "args": {"task": "run the check"}, "id": "1"}]),
+            AIMessage(content="", tool_calls=[{"name": "finish", "args": {"task": "all done"}, "id": "2"}])])),
+        "mid-fake": FakeToolCallingChatModel(messages=iter([
+            AIMessage(content="", tool_calls=[{"name": "route_to_leaf", "args": {"task": "invoke the gated tool"}, "id": "1"}]),
+            AIMessage(content="", tool_calls=[{"name": "finish", "args": {"task": "gated tool ran"}, "id": "2"}])])),
         "leaf-fake": FakeToolCallingChatModel(messages=iter([
             AIMessage(content="", tool_calls=[{"name": "gated_tool", "args": {"value": "x"}, "id": "1"}]),
             AIMessage(content="gated tool result relayed")])),
