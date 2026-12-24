@@ -13,7 +13,12 @@ A one-level supervisor test is not a two-level supervisor test. A two-level supe
 
 ## A supervisor's routing is tool-calling based — no prompt limits on worker names (v0.19+)
 
-The supervisor's routing uses tool-calling: each worker has a `route_to_<worker>` tool returning `Command(goto=...)`. The valid worker names live in the tool schema, not just the prompt. The model must invoke the correct tool to route — there's nothing to "misread" from prose. This resolves the abbreviation issue (`'dns'` for `'dnswatch'`) structurally: the model can't guess a name it didn't see in the schema. A retry is still applied for invalid names (abbreviation, typo). **When you add a worker, test it against every model the agent will use.** The `evals/supervisor_routing.py` script is the measurement tool — it doesn't have `--model` yet, but add it.
+The supervisor's routing uses tool-calling: each worker has a `route_to_<worker>` tool returning `Command(goto=...)`. The valid worker names live in the tool schema, not just the prompt. The model must invoke the correct tool to route — there's nothing to "misread" from prose. This resolves the abbreviation issue (`'dns'` for `'dnswatch'`) structurally: the model can't guess a name it didn't see in the schema. A retry is still applied for invalid names (abbreviation, typo). **When you add a worker, test it against every model the agent will use.** The `evals/supervisor_routing.py` script is the measurement tool — it accepts `--model`
+to override the supervisor's model, enabling cross-model comparison. The framework-level
+`scripts/eval/supervisor_routing_eval.py` (v0.20, F-2) is a self-contained harness that
+creates a minimal supervisor with synthetic workers, mocks the workers' internal logic,
+and isolates the supervisor's routing model for direct comparison. The shared question set
+in `evals/questions.json` provides a common baseline.
 
 ## Structured output is no longer used for supervisor routing (v0.19+)
 

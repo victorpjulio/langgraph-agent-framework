@@ -1,0 +1,16 @@
+{
+  "questions": [
+    {"q": "How do I check the status of a DNS zone using the Forgejo API?", "expect": "network", "set": "tuning"},
+    {"q": "What's the safest way to rotate API tokens across multiple services?", "expect": "security", "set": "tuning"},
+    {"q": "How do I configure a firewall rule to allow only HTTPS traffic?", "expect": "network", "set": "tuning"},
+    {"q": "A deployment failed with a 403 error on a repository endpoint — what should I check?", "expect": "security", "set": "tuning"},
+    {"q": "How do I set up DNS failover between two datacenters?", "expect": "network", "set": "heldout"},
+    {"q": "What's the difference between TLS and mTLS, and when should I use each?", "expect": "security", "set": "heldout"},
+    {"q": "How do I list all active sessions for a user in the Forgejo API?", "expect": "network", "set": "heldout"},
+    {"q": "An employee reported suspicious login activity — what's my first step?", "expect": "security", "set": "heldout"},
+    {"q": "How do I configure rate limiting on a reverse proxy?", "expect": "network", "set": "heldout"},
+    {"q": "What encryption standards should I use for data at rest?", "expect": "security", "set": "heldout"},
+    {"q": "How do I check which services are running on my infrastructure?", "expect": "network", "set": "heldout"},
+    {"q": "A service account key was exposed in a git commit — what do I do?", "expect": "security", "set": "heldout"}
+  ]
+}

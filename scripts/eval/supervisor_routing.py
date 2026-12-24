@@ -54,6 +54,12 @@ def main() -> int:
     p.add_argument("--questions", required=True, type=Path)
     p.add_argument("--set", dest="which", help="only questions with this \"set\" value (e.g. heldout)")
     p.add_argument("-n", type=int, default=3, help="runs per question (default 3)")
+    p.add_argument(
+        "--model",
+        default=None,
+        help="Supervisor model config as JSON string "
+             '(e.g. \'{"provider":"ollama","model":"qwen3.8","kwargs":{"base_url":"http://localhost:11434/v1"}}\')',
+    )
     args = p.parse_args()
 
     questions = json.loads(args.questions.read_text())["questions"]
@@ -62,8 +68,10 @@ def main() -> int:
     if not questions:
         sys.exit("no questions selected")
     agent_dir = args.agents_dir / args.agent
+    supervisor_model = json.loads(args.model) if args.model else None
     graph = compile_agent_graph(
-        load_agent_config(agent_dir / "config.yaml"), build_tool_registry(agent_dir, None), agent_dir=agent_dir
+        load_agent_config(agent_dir / "config.yaml"), build_tool_registry(agent_dir, None),
+        agent_dir=agent_dir, model=supervisor_model,
     )
 
     right = total = finish = 0
