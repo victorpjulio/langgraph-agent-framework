@@ -28,10 +28,16 @@ from langchain_core.tools import BaseTool, StructuredTool
 def _find_secret_decl(target: Any) -> dict[str, str] | None:
     """Find the __secrets__ declaration on a tool or its wrapped function.
 
-    Looks for __secrets__ on the target itself, or on __func__ (for StructuredTool).
+    Looks for __secrets__ on the target itself, or on __func__ / func / coroutine
+    (for StructuredTool — async tools store the original function on .coroutine).
     Returns the dict mapping secret_name → parameter_name, or None.
     """
-    for obj in (target, getattr(target, "__func__", None), target.func if hasattr(target, "func") else None):
+    for obj in (
+        target,
+        getattr(target, "__func__", None),
+        target.func if hasattr(target, "func") else None,
+        target.coroutine if hasattr(target, "coroutine") else None,
+    ):
         if obj is not None:
             secrets = getattr(obj, "__secrets__", None)
             if secrets is not None:
@@ -65,12 +71,14 @@ def bind_tool_secrets(tool: BaseTool, resolved: dict[str, str]) -> BaseTool:
     is_async = hasattr(tool, "coroutine") and tool.coroutine is not None
 
     def _inject_kwargs(**kwargs: Any) -> Any:
-        """Inject resolved secrets into kwargs before calling the tool."""
+        """Inject resolved secrets into kwargs before calling the tool.
+
+        Always overrides — if the model passed a parameter (e.g. an empty
+        string), the resolved value wins. This ensures the secret is never
+        visible to or overridable by the model.
+        """
         for secret_name, param_name in needed.items():
-            resolved_value = resolved[secret_name]
-            # Only inject if the parameter isn't already present
-            if param_name not in kwargs:
-                kwargs[param_name] = resolved_value
+            kwargs[param_name] = resolved[secret_name]
         return kwargs
 
     # Wrap the tool to inject secrets before invocation
