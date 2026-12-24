@@ -11,13 +11,13 @@ design reference (`claude-agent-framework`) and its parent repo use.
 
 A one-level supervisor test is not a two-level supervisor test. A two-level supervisor test is not a three-level test. Every time `opie`'s streaming was tested, it was also tested through all three levels (`opie` → `network` → `dnswatch`), because a subgraph reports its entire message history to its parent at every level, and that repeats everything unless you deduplicate. The deduplication in `stream_events.py` was found by streaming Opie, not by any unit test. **When you add a worker to a supervisor, test it at the full nesting depth it will run at.** `tests/fixtures/nested_supervisor/` is the existing three-level fixture — use it, don't build a new one.
 
-## A supervisor's `next` field must be exact — prompt engineering has limits
+## A supervisor's routing is tool-calling based — no prompt limits on worker names (v0.19+)
 
-The supervisor's structured output (`SupervisorDecision`) uses a system prompt that names every valid worker verbatim. A local model that abbreviates (`'dns'` for `'dnswatch'`) or invents a worker name is caught by a retry, but the retry only asks once. A fix that works for Qwen3.8 doesn't transfer to Qwen3.5-9B. **When you change the supervisor prompt, test it against every model the agent will use.** The `evals/supervisor_routing.py` script is the measurement tool — it doesn't have `--model` yet, but add it.
+The supervisor's routing uses tool-calling: each worker has a `route_to_<worker>` tool returning `Command(goto=...)`. The valid worker names live in the tool schema, not just the prompt. The model must invoke the correct tool to route — there's nothing to "misread" from prose. This resolves the abbreviation issue (`'dns'` for `'dnswatch'`) structurally: the model can't guess a name it didn't see in the schema. A retry is still applied for invalid names (abbreviation, typo). **When you add a worker, test it against every model the agent will use.** The `evals/supervisor_routing.py` script is the measurement tool — it doesn't have `--model` yet, but add it.
 
-## Structured output breaks with any prior `AIMessage` in history
+## Structured output is no longer used for supervisor routing (v0.19+)
 
-A local model's structured output fails when **any** prior assistant turn exists in the message list. Isolated: `[system, human, one AIMessage]` → 6/6 failures with `qwen3.8.with_structured_output()`. The workaround (`_flatten_for_supervisor`) recasts every `AIMessage` as `HumanMessage(content="Progress so far: ...")` — presentation-only, never touching stored state. **Every new `.with_structured_output()` call needs this workaround.** Don't assume a single-turn test generalizes.
+`_flatten_for_supervisor()` was removed — the tool-calling pattern doesn't have the "any prior AIMessage breaks output" issue that structured output had. If a new supervisor-like node uses `.with_structured_output()`, it would need the workaround. Supervisor routing uses `.bind_tools()` instead.
 
 ## `ReliabilityTracker` read/write asymmetry is intentional
 
