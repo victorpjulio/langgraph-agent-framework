@@ -67,7 +67,18 @@ ToolResult(
 ```
 
 The framework provides `@_bind_result` decorator that wraps a tool to ensure it returns
-a `ToolResult`. The decorator converts:
+a `ToolResult`. **Decorator order: `@_bind_result` goes AFTER `@tool`** (outermost):
+
+```python
+@_bind_result           ← wraps the StructuredTool
+@tool                   ← creates the StructuredTool
+async def my_tool(...): # the function
+```
+
+This is the opposite of `@_bind_secrets` (which goes BEFORE `@tool`). The reason:
+`@tool` creates a `StructuredTool` whose return value we want to wrap.
+
+The decorator converts:
 - Success values → `ToolResult(success=True, data=<value>)`
 - None returns → `ToolResult(success=False, error="Tool returned no result")`
 - Existing ToolResult → passed through unchanged
@@ -85,17 +96,26 @@ The `error_type` field lets agents distinguish between:
 The `retryable` field tells agents whether calling the tool again might succeed
 (typically True for connectivity/timeout errors).
 
-Usage:
-```python
-@tool
-@_bind_result
-def my_tool(...) -> str:
-    """Tool description."""
-    ...
-```
+**Agent consumption of ToolResult (§F-4):** When an agent receives a tool result
+(whether as `ToolMessage.content` string or directly as a `ToolResult` object):
+
+1. **`success=True`** — process the data normally, no special handling needed
+2. **`success=False` with `retryable=True`** — retry the same tool call (same arguments)
+   once before giving up; common for connectivity/timeout errors
+3. **`success=False` with `retryable=False` and `error_type="auth"`** — report to user
+   immediately; no retry will fix authentication failures
+4. **`success=False` with `retryable=False` and `error_type="not_found"`** — try an
+   alternative approach or report the missing resource to the user
+5. **`success=False` with `retryable=False` and `error_type="internal"`** — do not
+   retry (will fail again); report the error to the user
+
+The `tool_result_to_content()` converter produces a human-readable string from
+`ToolResult` for `ToolMessage.content`: `"Failed [auth]: 403 Forbidden"` or
+`"Failed [connectivity]: timeout (retryable)"`.
 
 Migration is gradual — existing tools keep their current behavior until explicitly
 migrated. See `tool_result_from_string()` for converting legacy error strings.
+Call `validate_tool_results(tools)` at compile time to detect unmigrated tools.
 
 ## A supervisor's routing is tool-calling based — no prompt limits on worker names (v0.19+)
 

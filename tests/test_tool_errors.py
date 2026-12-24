@@ -6,6 +6,7 @@ work correctly, and that agents can distinguish error types.
 
 import asyncio
 import json
+import logging
 import pytest
 from langchain_core.tools import tool
 
@@ -15,6 +16,7 @@ from framework.tool_errors import (
     tool_result_from_string,
     _bind_result,
     _ensure_tool_result,
+    validate_tool_results,
 )
 
 
@@ -246,3 +248,39 @@ class TestEnsureToolResult:
         result = _ensure_tool_result("all good")
         assert result.success is True
         assert result.data == "all good"
+
+
+class TestValidateToolResults:
+    """Test compile-time validation detects unmigrated tools."""
+
+    def test_validates_migrated_sync_tool(self):
+        @_bind_result
+        @tool
+        def good_tool() -> str:
+            """A migrated tool."""
+            return "ok"
+
+        result = validate_tool_results([good_tool])
+        assert result == [good_tool]
+
+    def test_validates_migrated_async_tool(self):
+        @_bind_result
+        @tool
+        async def good_async_tool() -> str:
+            """A migrated async tool."""
+            return "ok"
+
+        result = validate_tool_results([good_async_tool])
+        assert result == [good_async_tool]
+
+    def test_detects_unmigrated_tool(self, caplog):
+        @tool
+        def unmigrated_tool() -> str:
+            """An unmigrated tool."""
+            return "ok"
+
+        with caplog.at_level(logging.WARNING):
+            result = validate_tool_results([unmigrated_tool])
+        assert result == [unmigrated_tool]
+        assert "unmigrated_tool" in caplog.text
+        assert "not decorated with @_bind_result" in caplog.text

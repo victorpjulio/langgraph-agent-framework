@@ -17,8 +17,18 @@ Tool result protocol (§F-4, v0.23):
       - None returns → `ToolResult(success=False, error="Tool returned no result")`
       - Existing ToolResult → passed through unchanged
 
+    **Decorator order: `@_bind_result` goes AFTER `@tool`**
+        @_bind_result           ← wraps the StructuredTool
+        @tool                   ← creates the StructuredTool
+        async def my_tool(...): ← the function
+
+    This is opposite of `@_bind_secrets` (which goes BEFORE `@tool`). The reason:
+    `@tool` creates a `StructuredTool` whose return value we want to wrap.
+    If `@_bind_result` goes before `@tool`, it wraps the raw function, then `@tool`
+    wraps the wrapper into a StructuredTool, and the marker gets lost.
+
     Migration checklist (per tool):
-        1. Add `@_bind_result` above `@tool` (or above async function).
+        1. Add `@_bind_result` **after** `@tool` (outermost decorator).
         2. Update error strings to use explicit error types where possible.
         3. For `None` returns, replace with explicit `ToolResult(success=False, ...)`.
 """
@@ -133,34 +143,35 @@ def tool_input_error_message(error: ToolInputError) -> str:
 # ---------------------------------------------------------------------------
 # Decorator: @_bind_result — wraps a tool to ensure ToolResult returns
 # ---------------------------------------------------------------------------
+# Correct order (preferred): @_bind_result AFTER @tool
+#     @_bind_result           ← wraps the StructuredTool
+#     @tool                   ← creates the StructuredTool
+#     async def my_tool(...):
+#
+# Also supports reverse order for backwards compatibility:
+#     @tool                   ← creates the StructuredTool
+#     @_bind_result           ← wraps the raw function (then @tool wraps it)
+#     async def my_tool(...):
+# In the reverse case, the marker is on the wrapper function and the
+# validation function checks all tools by traversing func/coroutine.
 
 def _bind_result(func):
     """Decorator that wraps a tool function to convert its return value to ToolResult.
 
-    Works both as a function wrapper (applied before @tool) and as a StructuredTool
-    wrapper (applied after @tool). When applied to a StructuredTool, it wraps the
-    underlying func/coroutine to ensure ToolResult returns.
+    Works both ways:
+    - After @tool (preferred): wraps the StructuredTool, marking its coroutine
+    - Before @tool (backwards compat): wraps the raw function, @tool wraps the wrapper
 
-    Usage (preferred — wrap function before @tool):
-        @tool
-        @_bind_result
-        def my_tool(...) -> str:
-            ...
-
-    Usage (also works — wrap tool after @tool):
-        @_bind_result
-        @tool
-        def my_tool(...) -> str:
-            ...
+    Returns the tool with __tool_result_bound__ = True on the internal func/coroutine.
     """
     from langchain_core.tools import BaseTool
 
-    # Check if wrapping a StructuredTool (has .func or .coroutine)
+    # Case 1: applied AFTER @tool — func is a StructuredTool/BaseTool
     if isinstance(func, BaseTool):
-        result = _wrap_structured_tool(func)
-        return result
+        return _wrap_structured_tool(func)
 
-    # Otherwise wrap a function
+    # Case 2: applied BEFORE @tool — func is a raw function
+    # Wrap it, add marker, let @tool pick it up
     import inspect
     is_async = inspect.iscoroutinefunction(func)
 
@@ -248,20 +259,64 @@ def _ensure_tool_result(result: Any) -> ToolResult:
 # Compile-time validation: check that all tools return ToolResult
 # ---------------------------------------------------------------------------
 
-def validate_tool_results(tools: list[BaseTool]) -> list[BaseTool]:
+def validate_tool_results(tools: list[BaseTool], *, warn: bool = True) -> list[BaseTool]:
     """Validate that all tools are decorated with @_bind_result.
 
-    Returns the tools unchanged. Raises ValueError if any tool is not
-    decorated with @_bind_result (i.e., doesn't have the __tool_result_bound__ marker).
+    Checks every tool for the __tool_result_bound__ marker on func or coroutine.
+    If a tool lacks the marker, it will NOT return ToolResult from .invoke() —
+    its original return value (string, JSON, None) will be passed through as-is.
 
-    This is called at compile time to catch unmigrated tools early.
+    Args:
+        tools: List of tools to validate (from ToolRegistry or manual list).
+        warn: If True, prints a warning for unmigrated tools. If False,
+              returns silently. In production, pass warn=True so issues are visible.
+
+    Returns:
+        The tools list unchanged.
+
+    Usage:
+        # Called from graph_compiler.py after building each node's tool list
+        from framework.tool_errors import validate_tool_results
+        tools = validate_tool_results(my_tools)
     """
+    import logging
+    logger = logging.getLogger(__name__)
+
+    unmigrated = []
     for tool in tools:
-        # Check if the tool has been migrated (has the marker attribute)
-        func = getattr(tool, "func", None) or getattr(tool, "coroutine", None)
-        if func is not None:
-            if not hasattr(func, "__tool_result_bound__"):
-                # Not migrated yet — this is a warning, not an error during migration
-                # In production, this would raise; for now we just log
-                pass
+        name = getattr(tool, 'name', str(tool))
+        has_marker = False
+
+        # Check func (sync tool)
+        func = getattr(tool, 'func', None)
+        if func is not None and hasattr(func, '__tool_result_bound__'):
+            has_marker = True
+
+        # Check coroutine (async tool)
+        if not has_marker:
+            coro = getattr(tool, 'coroutine', None)
+            if coro is not None and hasattr(coro, '__tool_result_bound__'):
+                has_marker = True
+
+        # Check if the raw function itself has the marker (backwards compat case)
+        if not has_marker and func is not None:
+            # Check the __wrapped__ chain in case @tool or another decorator
+            # wrapped the function and the marker is on an inner function
+            inner = func
+            while hasattr(inner, '__wrapped__'):
+                inner = inner.__wrapped__
+                if hasattr(inner, '__tool_result_bound__'):
+                    has_marker = True
+                    break
+
+        if not has_marker:
+            unmigrated.append(name)
+
+    if unmigrated and warn:
+        logger.warning(
+            "F-4: %d tool(s) not decorated with @_bind_result — "
+            "they will return their original type (string/None) instead of ToolResult: %s",
+            len(unmigrated), ", ".join(sorted(unmigrated))
+        )
+
     return tools
