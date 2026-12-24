@@ -21,7 +21,7 @@ import importlib.metadata
 from langchain_core.tools import StructuredTool
 
 from framework.config_schema import AgentConfig
-from framework.secrets import report_secrets, validate_secrets
+from framework.secrets import resolve_secrets, report_secrets
 
 
 def _meta(check_self_prompt: str | None = None) -> str:
