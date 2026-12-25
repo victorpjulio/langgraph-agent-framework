@@ -377,6 +377,22 @@ def build_app(
                 description=f"Ask the {name} agent a question and get its full answer (including tool use, supervisor decisions, etc.).",
             )
 
+    # v0.26: also discover Lian (router agent) from its known URL.
+    # Lian is a separate serve process; we fetch its card at startup and
+    # merge it into the agents list so the UI shows it in the dropdown.
+    try:
+        with httpx.Client(timeout=3.0) as c:
+            r = c.get("http://127.0.0.1:8003/agents/lian", follow_redirects=True)
+            if r.ok:
+                lian_card = r.json()
+                card_summaries.append({
+                    "name": lian_card.get("name", "lian"),
+                    "description": lian_card.get("description", lian_card.get("graph", "router")),
+                    "categories": lian_card.get("categories", []),
+                })
+    except Exception:
+        pass  # Lian may not be running or reachable; not fatal
+
     def _require_auth(authorization: str | None = Header(default=None)) -> None:
         auth.verify(authorization)
 
@@ -410,29 +426,7 @@ def build_app(
 
     @app.get("/agents", dependencies=[Depends(_require_auth)])
     def list_agents() -> dict[str, list[dict]]:
-        # v0.26: also include Lian (router agent) from its known URL.
-        # This avoids network calls per-request — Lian's card is fetched once
-        # at startup and merged into the summary list below.
-        import httpx, asyncio
-        lian_card = None
-        try:
-            with httpx.Client(timeout=3.0) as c:
-                r = c.get("http://127.0.0.1:8003/agents/lian", follow_redirects=True)
-                if r.ok:
-                    lian_card = r.json()
-        except Exception:
-            pass
-        cards = list(card_summaries)
-        if lian_card and lian_card.get("name") == "lian":
-            # Merge any extra fields the central UI displays
-            summary = {
-                "name": lian_card.get("name", "lian"),
-                "description": lian_card.get("description", lian_card.get("graph", "router")),
-                "categories": lian_card.get("categories", []),
-            }
-            if not any(c.get("name") == summary["name"] for c in cards):
-                cards.append(summary)
-        return {"agents": cards}
+        return {"agents": card_summaries}
 
     @app.get("/agents/{name}/card", dependencies=[Depends(_require_auth)])
     def agent_card(name: str) -> dict:
