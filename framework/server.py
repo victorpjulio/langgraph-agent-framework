@@ -382,23 +382,12 @@ def build_app(
     # merge it into the agents list so the UI shows it in the dropdown.
     try:
         with httpx.Client(timeout=3.0) as c:
-            # From inside a container, use host.docker.internal to reach the host.
-            # When running on the host directly, localhost also works.
-            urls = ["http://host.docker.internal:8003/agents/lian", "http://127.0.0.1:8003/agents/lian"]
-            lian_card = None
-            for url in urls:
-                try:
-                    r = c.get(url, follow_redirects=True)
-                    if r.ok:
-                        lian_card = r.json()
-                        break
-                except Exception:
-                    continue
-            if lian_card:
+            r = c.get("http://host.docker.internal:8003/agents/lian", follow_redirects=True)
+            if r.ok:
                 card_summaries.append({
-                    "name": lian_card.get("name", "lian"),
-                    "description": lian_card.get("description", lian_card.get("graph", "router")),
-                    "categories": lian_card.get("categories", []),
+                    "name": r.json().get("name", "lian"),
+                    "description": r.json().get("description", r.json().get("graph", "router")),
+                    "categories": r.json().get("categories", []),
                 })
     except Exception:
         pass  # Lian may not be running or reachable; not fatal
