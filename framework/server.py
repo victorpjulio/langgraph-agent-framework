@@ -378,24 +378,26 @@ def build_app(
                 description=f"Ask the {name} agent a question and get its full answer (including tool use, supervisor decisions, etc.).",
             )
 
-    # v0.26: also discover Lian (router agent) from its known URL.
-    # Lian is a separate serve process; we fetch its card at startup and
-    # merge it into the agents list so the UI shows it in the dropdown.
-    try:
-        with httpx.Client(timeout=3.0) as c:
-            r = c.get("http://host.docker.internal:8003/agents/lian", follow_redirects=True)
-            print(f"[lian] status={r.status_code} is_success={r.is_success}")
-            if r.is_success:
-                data = r.json()
-                print(f"[lian] data={data}")
-                card_summaries.append({
-                    "name": data.get("name", "lian"),
-                    "description": data.get("description", data.get("graph", "router")),
-                    "categories": data.get("categories", []),
-                })
-                print(f"[lian] appended, total={len(card_summaries)}")
-    except Exception:
-        pass  # Lian may not be running or reachable; not fatal
+    # v0.26: optionally discover Lian (router agent) from its known URL.
+    # Only enabled when DISCOVER_LIAN=1 (set on opie/central-UI container).
+    # Individual agent UIs (libby, etc.) don't include Lian so users
+    # don't accidentally select an agent that can't be served locally.
+    if os.environ.get("DISCOVER_LIAN") == "1":
+        try:
+            with httpx.Client(timeout=3.0) as c:
+                r = c.get("http://host.docker.internal:8003/agents/lian", follow_redirects=True)
+                print(f"[lian] status={r.status_code} is_success={r.is_success}")
+                if r.is_success:
+                    data = r.json()
+                    print(f"[lian] data={data}")
+                    card_summaries.append({
+                        "name": data.get("name", "lian"),
+                        "description": data.get("description", data.get("graph", "router")),
+                        "categories": data.get("categories", []),
+                    })
+                    print(f"[lian] appended, total={len(card_summaries)}")
+        except Exception:
+            pass  # Lian may not be running or reachable; not fatal
 
     def _require_auth(authorization: str | None = Header(default=None)) -> None:
         auth.verify(authorization)
