@@ -41,6 +41,7 @@ token's own header, so this class never hand-manages key rotation).
 
 from __future__ import annotations
 
+import httpx
 import json
 import uuid
 from pathlib import Path
