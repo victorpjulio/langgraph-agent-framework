@@ -383,13 +383,16 @@ def build_app(
     try:
         with httpx.Client(timeout=3.0) as c:
             r = c.get("http://host.docker.internal:8003/agents/lian", follow_redirects=True)
+            print(f"[lian] status={r.status_code} is_success={r.is_success}")
             if r.is_success:
                 data = r.json()
+                print(f"[lian] data={data}")
                 card_summaries.append({
                     "name": data.get("name", "lian"),
                     "description": data.get("description", data.get("graph", "router")),
                     "categories": data.get("categories", []),
                 })
+                print(f"[lian] appended, total={len(card_summaries)}")
     except Exception:
         pass  # Lian may not be running or reachable; not fatal
 
