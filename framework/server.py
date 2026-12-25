@@ -571,7 +571,22 @@ def build_app(
                 elif not translator.answered and not translator.interrupted:
                     yield sse("error", {"message": "The agent finished without producing an answer."})
             except Exception as exc:  # the page must learn the run failed, not sit on a cursor
-                yield sse("error", {"message": f"{type(exc).__name__}: {exc}"})
+                # Stream may fail when target agent's SSE is truncated
+                # (Docker bridge, chunked encoding). Retry non-streaming chat.
+                try:
+                    result = await graph.ainvoke(
+                        {"messages": [HumanMessage(body.prompt)]},
+                        config=_invoke_config(
+                            _resolve_thread_id(body.thread_id), identity=body.identity, workspace=body.workspace, depth=body.depth
+                        ),
+                    )
+                    last_ai = result["messages"][-1] if result.get("messages") else None
+                    if last_ai and hasattr(last_ai, "content") and last_ai.content:
+                        yield sse("answer", {"content": last_ai.content})
+                    else:
+                        yield sse("error", {"message": f"{type(exc).__name__}: {exc}"})
+                except Exception:
+                    yield sse("error", {"message": f"{type(exc).__name__}: {exc}"})
             yield {"event": "done", "data": ""}
 
         if body.mode == "events":
