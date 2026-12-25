@@ -586,7 +586,7 @@ async function loadAgents() {
       opt.textContent = label;
       el.agentSelect.appendChild(opt);
     }
-    state.selectedAgent = state.agents[0];
+    state.selectedAgent = state.agents.find(a => a.name === "lian") || state.agents[0];
     el.agentSelect.value = state.selectedAgent.name;
     await applyAgentInfo(state.selectedAgent);
     newConversation();
