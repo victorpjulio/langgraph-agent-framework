@@ -1063,11 +1063,9 @@ Algorithm, in order — deterministic and declarative, no model call before the 
   conditional-edge-driven instead of code.
 - **`strategy: custom`** + `custom_router: <dotted path to a function
   (list[BaseMessage]) -> ModelConfig>` — the escape hatch, mirroring §2's custom
-  graph-builder reference exactly. This is where an LLM-based classifier router
-  belongs (real semantic task classification, not keyword-tag matching) — deliberately
-  **not** a v0 built-in, since it means a whole extra model call before the real one on
-  every turn. Real value, real added cost/latency; buildable later without needing a
-  built-in for it now.
+  graph-builder reference exactly. Allows LLM-based task classification (a real semantic
+  classifier router) without baking it into the built-in. Built (v0.25): `resolve_router_model()`
+  loads and calls the custom function per turn.
 - **Mutually exclusive with `model`/`fallback_model`.** One agent, one model-selection
   strategy — config validation should reject setting both `model_router` and `model` on
   the same agent, rather than defining a precedence rule between two overlapping

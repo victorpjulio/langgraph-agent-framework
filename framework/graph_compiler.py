@@ -41,7 +41,7 @@ from framework.memory import build_memory_tools
 from framework.secrets import SecretStatus, resolve_secrets, report_secrets
 from framework.secret_binder import bind_secrets_to_tools
 from framework.model_provider import resolve_agent_model, resolve_model, wrap_with_tracked_fallback
-from framework.tool_errors import tool_input_error_message
+from framework.tool_errors import tool_input_error_message, validate_tool_results
 from framework.model_router import resolve_router_model
 from framework.reliability import ReliabilityTracker
 from framework.skill_registry import SkillRegistry, build_load_skill_tool, build_skill_listing
@@ -351,6 +351,9 @@ def _compile_single_graph(
         memory_store=memory_store,
         agent_dir=agent_dir,
     )
+    # §F-4/v0.23: warn about tools not yet migrated to the ToolResult protocol.
+    # Does not raise — migration is gradual, and agents ship with mixed states.
+    validate_tool_results(tools)
 
     def _with_extra_system_messages(messages: list) -> list:
         return [*extra_system_messages, *messages] if extra_system_messages else messages

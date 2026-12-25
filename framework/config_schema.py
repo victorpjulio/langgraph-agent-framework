@@ -226,7 +226,7 @@ class ModelCandidate(BaseModel):
 
 class ModelRouterConfig(BaseModel):
     """§14: pick a provider per model-call based on task criteria, instead of
-    one fixed `model`. `strategy: criteria` is the only built-in — declarative,
+    one fixed `model`. `strategy: criteria` is the built-in — declarative,
     no LLM classifier call. `strategy: custom` is the escape hatch, mirroring
     `graph:`'s custom-builder-function pattern (§2)."""
 

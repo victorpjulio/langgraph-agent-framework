@@ -1,8 +1,10 @@
+from unittest.mock import patch
+
 import pytest
 from langchain_core.messages import HumanMessage
 
-from framework.config_schema import ModelCandidate, ModelRouterConfig
-from framework.model_router import select_candidate
+from framework.config_schema import ModelCandidate, ModelConfig, ModelRouterConfig
+from framework.model_router import resolve_router_model, select_candidate
 from framework.reliability import ReliabilityTracker
 
 SMALL_LOCAL = ModelCandidate(
@@ -100,3 +102,46 @@ def test_reliability_filter_falls_through_if_everyone_is_open():
     # both candidates are "open" -- must not raise/leave the agent with nothing
     chosen = select_candidate(router, messages, has_tools=False, tracker=tracker)
     assert chosen in (SMALL_LOCAL, BIG_CLOUD)
+
+
+# ---- strategy: custom tests ----
+
+def my_router(messages):
+    """Module-level custom router — findable by importlib.import_module."""
+    return ModelConfig(provider="ollama", model="qwen3.8")
+
+
+def smart_router(messages):
+    """Module-level custom router with conditional logic."""
+    text = messages[-1].content if messages else ""
+    if "urgent" in text:
+        return ModelConfig(provider="anthropic", model="claude-sonnet-4-6")
+    return ModelConfig(provider="ollama", model="qwen3.8")
+
+
+def test_custom_router_receives_messages():
+    """Custom router function receives the full message list and returns a ModelConfig."""
+
+    router = ModelRouterConfig(strategy="custom", custom_router="tests.test_model_router:my_router")
+
+    with patch("framework.model_router.resolve_model") as mock_resolve:
+        mock_resolve.return_value = "fake-model"
+        resolve_router_model(router, [HumanMessage("hello")])
+        mock_resolve.assert_called_once_with(ModelConfig(provider="ollama", model="qwen3.8"))
+
+
+def test_custom_router_can_conditionally_pick_model():
+    """Custom router can make decisions based on message content."""
+
+    router = ModelRouterConfig(strategy="custom", custom_router="tests.test_model_router:smart_router")
+
+    with patch("framework.model_router.resolve_model") as mock_resolve:
+        mock_resolve.return_value = "fake-model"
+
+        # Urgent → anthropic
+        resolve_router_model(router, [HumanMessage("urgent fix needed")])
+        assert mock_resolve.call_args[0][0].model == "claude-sonnet-4-6"
+
+        # Normal → ollama
+        resolve_router_model(router, [HumanMessage("hello world")])
+        assert mock_resolve.call_args[0][0].model == "qwen3.8"
