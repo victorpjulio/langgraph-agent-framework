@@ -43,6 +43,7 @@ from __future__ import annotations
 
 import httpx
 import json
+import os
 import uuid
 from pathlib import Path
 from typing import Literal, Protocol
