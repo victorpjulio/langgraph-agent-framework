@@ -795,7 +795,9 @@ async function sendMessage() {
     await streamEvents(prompt, (event, p) => {
       if (event === "route") {
         const note = make("div", "route-note");
-        note.appendChild(make("b", "", `→ ${p.worker}`));
+        // Accept both "worker" (native framework) and "agent" (Lian router) keys
+        const worker = p.worker ?? p.agent ?? "?";
+        note.appendChild(make("b", "", `→ ${worker}`));
         note.appendChild(document.createTextNode(p.task ? `  ${p.task}` : ""));
         put(note);
       } else if (event === "tool_start") {
