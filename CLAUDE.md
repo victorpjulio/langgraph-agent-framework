@@ -126,6 +126,8 @@ creates a minimal supervisor with synthetic workers, mocks the workers' internal
 and isolates the supervisor's routing model for direct comparison. The shared question set
 in `evals/questions.json` provides a common baseline.
 
+**Measured (2026-12-24):** Qwen3.6-35B-A3B (oMLX) on heldout set (8 questions × 3 runs): 24/24 routing correct, 0 step-one FINISH. Qwen3.8-27B (oMLX) measured separately for Libby/Opie.
+
 ## Structured output is no longer used for supervisor routing (v0.19+)
 
 `_flatten_for_supervisor()` was removed — the tool-calling pattern doesn't have the "any prior AIMessage breaks output" issue that structured output had. If a new supervisor-like node uses `.with_structured_output()`, it would need the workaround. Supervisor routing uses `.bind_tools()` instead.

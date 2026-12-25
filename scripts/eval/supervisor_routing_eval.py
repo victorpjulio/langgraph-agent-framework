@@ -73,7 +73,7 @@ INFRASTRUCTURE_QUESTIONS: list[dict[str, str]] = [
 
 def _get_questions_file() -> Path:
     """Return the path to the shared infrastructure question set."""
-    root = Path(__file__).resolve().parent.parent  # framework root
+    root = Path(__file__).resolve().parent.parent.parent  # framework root
     return root / "evals" / "questions.json"
 
 
@@ -102,11 +102,16 @@ def _build_eval_config(
     workers_dir.mkdir(parents=True)
 
     mc = supervisor_model or {"provider": "ollama", "model": "qwen3.8"}
+    kw = mc.get("kwargs", {})
+    kw_block = ""
+    if kw:
+        kw_lines = "\n".join(f"    {k}: {v}" for k, v in kw.items())
+        kw_block = f"\n  kwargs:\n{kw_lines}"
     (agents_dir / "config.yaml").write_text(
         f"name: eval-supervisor\ngraph: supervisor\n"
         f"model:\n"
         f"  provider: {mc['provider']}\n"
-        f"  model: {mc['model']}\n"
+        f"  model: {mc['model']}{kw_block}\n"
         f"workers:\n"
         f"  - name: network\n    config: workers/network.yaml\n"
         f"  - name: security\n    config: workers/security.yaml\n"
@@ -119,7 +124,7 @@ def _build_eval_config(
             f"tools: []\n"
             f"model:\n"
             f"  provider: {mc['provider']}\n"
-            f"  model: {mc['model']}\n"
+            f"  model: {mc['model']}{kw_block}\n"
         )
 
     return load_agent_config(agents_dir / "config.yaml")
