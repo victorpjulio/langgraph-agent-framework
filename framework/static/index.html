@@ -566,10 +566,23 @@ async function loadAgents() {
     for (const agent of state.agents) {
       const opt = document.createElement("option");
       opt.value = agent.name;
-      // Show: name — description [categories]
+      // Compact label: name — first 40 chars of description [up to 2 categories]
       let label = agent.name;
-      if (agent.description) label += ` — ${agent.description}`;
-      if (agent.categories && agent.categories.length) label += `  [${agent.categories.join(", ")}]`;
+      if (agent.description) {
+        const short = agent.description.length > 40
+          ? agent.description.slice(0, 37) + "..."
+          : agent.description;
+        label += ` — ${short}`;
+      }
+      if (agent.categories && agent.categories.length) {
+        const top = agent.categories.slice(0, 2);
+        label += ` [${top.join(", ")}]`;
+      }
+      // Full label for tooltip
+      let fullLabel = agent.name;
+      if (agent.description) fullLabel += ` — ${agent.description}`;
+      if (agent.categories && agent.categories.length) fullLabel += ` [${agent.categories.join(", ")}]`;
+      opt.title = fullLabel;
       opt.textContent = label;
       el.agentSelect.appendChild(opt);
     }
