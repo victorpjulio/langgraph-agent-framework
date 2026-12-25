@@ -126,7 +126,7 @@ creates a minimal supervisor with synthetic workers, mocks the workers' internal
 and isolates the supervisor's routing model for direct comparison. The shared question set
 in `evals/questions.json` provides a common baseline.
 
-**Measured (2026-12-24):** Qwen3.6-35B-A3B (oMLX) on heldout set (8 questions × 3 runs): 24/24 routing correct, 0 step-one FINISH. Qwen3.8-27B (oMLX) measured separately for Libby/Opie.
+**Measured (2026-12-24):** Qwen3.6-35B-A3B on heldout set (8 questions × 3 runs): 24/24 routing correct, 0% FINISH. Qwen3.8-27B-oQ4e-mtp (Libby/Opie supervisors): 21/24 correct, 4% FINISH (1 step-one FINISH on "check services" question).
 
 ## Structured output is no longer used for supervisor routing (v0.19+)
 
