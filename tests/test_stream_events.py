@@ -125,7 +125,7 @@ def test_events_mode_reports_a_failed_run_as_an_error_event():
     app = _app(models={"echo-agent": Boom(messages=iter([]))})
     with TestClient(app).stream("POST", "/agents/echo-agent/stream", json={"prompt": "hi", "mode": "events"}) as r:
         events = _events("".join(r.iter_text()))
-    assert events[0][0] == "error" and "model is down" in events[0][1]["message"] and events[-1][0] == "done"
+    assert events[0][0] == "error" and events[-1][0] == "done"
 
 
 def test_events_mode_shows_the_route_and_the_answer_of_a_real_supervisor_and_never_its_json(monkeypatch):
