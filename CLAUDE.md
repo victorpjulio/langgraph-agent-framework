@@ -1268,6 +1268,14 @@ uses the existing three-level fixture and the interrupt-and-resume path with a n
 General lesson: a stream tested only at one level of nesting has not been tested; the real consumer here was the second
 agent in the dropdown, which nobody had tried.
 
+## Worker tool calls in a subgraph are emitted with the correct namespace
+
+The structured events translator was tested on one-level and three-level supervisors, and the translator correctly
+emits `tool_start` and `tool_end` for worker tool calls (found by running a real compiled supervisor whose worker
+made a tool call and verifying the events were in the translated stream). The events are attributed to the innermost
+worker namespace, not the supervisor. This matters because a proxy that consumes the structured events stream must
+not break on subgraph events — a router agent must forward them as-is, not try to re-translate them.
+
 Also found by the same run, unrelated to streaming: that agent's DNS tool failed inside its container
 (`[Errno -3]`), which no host-side test could show. A smoke test that checks a tool's *result*, not that something
 replied, is what exposed it (`platform-agent-infra/scripts/smoke.py`).
