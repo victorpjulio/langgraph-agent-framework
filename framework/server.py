@@ -584,9 +584,9 @@ def build_app(
                     if last_ai and hasattr(last_ai, "content") and last_ai.content:
                         yield sse("answer", {"content": last_ai.content})
                     else:
-                        yield sse("error", {"message": f"{type(exc).__name__}: {exc}"})
+                        yield sse("error", {"message": "The agent returned no answer. Please try again."})
                 except Exception:
-                    yield sse("error", {"message": f"{type(exc).__name__}: {exc}"})
+                    yield sse("error", {"message": "The agent returned an error. Please try again."})
             yield {"event": "done", "data": ""}
 
         if body.mode == "events":
