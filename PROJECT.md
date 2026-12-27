@@ -4,7 +4,7 @@ How to install, run and configure it is in [`README.md`](README.md). Per-compone
 code comments cite) is in [`docs/design.md`](docs/design.md). Hand-confirmed gotchas are in
 [`CLAUDE.md`](CLAUDE.md). This file tracks status, milestones, decisions and open questions.
 
-**Status as of 2026-12-28: v0.29 shipped. Static chat UI now serves a framework logo (`logo-default.jpg`) via `StaticFiles` mount — opie and libby inherit this automatically. L.I.A.N. uses its own copy with a branded header. All 455 tests pass (36 skipped). Routing eval: Qwen3.6-35B on heldout set (8 questions × 3 runs): 21/24 routing correct, 0% FINISH.**
+**Status as of 2026-12-28: v0.31 shipped. Static chat UI serves LGF logo via `StaticFiles` mount. Source links now work — `stream_events.py` unwraps `ToolResult` string representation before `candidates_from()` parses tool results for file paths. All 455 tests pass (36 skipped). Routing eval: Qwen3.6-35B on heldout set (8 questions × 3 runs): 21/24 routing correct, 0% FINISH.**
 
 ## Scope
 
@@ -63,6 +63,7 @@ graphs are not Python objects — the job is compiling a declarative config into
 | v0.28 | Entrypoint DNS fix: `docker-entrypoint.sh` no longer unconditionally overwrites `/etc/resolv.conf`. The write block `{...}>$resolv` was accidentally outside the outer `if [ -n "${FIX_DNS:-}" ]` conditional — when `FIX_DNS` was unset and `DNS_SERVERS` was empty, it wrote only `options timeout:2 attempts:2` with zero nameservers, destroying Docker's injected DNS. Fixed: outer `if` wraps the entire block. | built (2026-12-27) | `docker-entrypoint.sh`, `tests/test_docker_entrypoint.py` |
 | v0.29 | EventTranslator `agent` field in route events: the translator now includes `"agent"` in all route events when created with an agent name. The proxy no longer needs manual namespace tagging. Backward compatible — route events without `agent` still match existing test assertions. | built (2026-12-28) | `framework/stream_events.py`, `framework/server.py` |
 | v0.30 | Static assets organization: `logo-default.jpg` moved into `static/`, served via `StaticFiles` mount at `/logo-default.jpg` (replaces per-file `FileResponse` route). The framework default UI now includes the framework logo in the header. Opie and Libby inherit this automatically from the framework image. L.I.A.N. has its own copy with a branded header. Static files use `app.mount("/static", StaticFiles(...))` — scales cleanly for additional assets. | built (2026-12-28) | `framework/static/`, `framework/server.py` |
+| v0.31 | Source links fix (§17): `stream_events.py` now unwraps `ToolResult` string representation before passing to `candidates_from()`. Previously `ToolMessage.content` was the string form `ToolResult(success=True, data='...')` which candidates_from() failed to parse as JSON, leaving `found_paths` empty. Added regex extraction of the `data` field. All source links now render as clickable in the chat UI. | built (2026-12-28) | `framework/stream_events.py` |
 
 ## Milestones
 
