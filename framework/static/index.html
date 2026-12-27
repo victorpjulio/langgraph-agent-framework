@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>langgraph-agent-framework</title>
+<title>L.I.A.N.</title>
 <style>
   :root {
     --bg: #f6f6f8;
@@ -63,6 +63,7 @@
   .status-dot.connected { background: var(--success); }
   .status-dot.working { background: var(--accent); animation: pulse 1s infinite; }
   .status-dot.disconnected { background: var(--error); }
+  .logo { height: 28px; width: auto; display: block; margin: 2px 12px 2px 0; }
   @keyframes pulse { 50% { opacity: 0.4; } }
   #panel-toggle { display: none; }
 
@@ -229,7 +230,7 @@
 </head>
 <body>
   <header>
-    <h1>L.I.A.N.</h1>
+    <svg class="logo" viewBox="0 0 160 36" xmlns="http://www.w3.org/2000/svg"><text x="0" y="30" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="32" font-weight="700" fill="#2563eb" letter-spacing="0">L<circle cx="26" cy="18" r="3.5" fill="#2563eb"/></text><text x="46" y="30" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="32" font-weight="700" fill="#2563eb">I<circle cx="66" cy="18" r="3.5" fill="#2563eb"/></text><text x="82" y="30" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="32" font-weight="700" fill="#2563eb">A<circle cx="108" cy="18" r="3.5" fill="#2563eb"/></text><text x="118" y="30" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="32" font-weight="700" fill="#2563eb">N</text></svg>
     <select id="agent-select"><option value="">Loading agents…</option></select>
     <select id="depth-select" hidden title="What happens after a worker answers. Fast: its answer is final. Thorough: the supervisor reads it, may ask again, and writes the answer. Shown only for a supervisor agent.">
       <option value="fast" selected>Fast</option><option value="thorough">Thorough</option>
