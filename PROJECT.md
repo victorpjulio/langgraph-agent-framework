@@ -4,7 +4,7 @@ How to install, run and configure it is in [`README.md`](README.md). Per-compone
 code comments cite) is in [`docs/design.md`](docs/design.md). Hand-confirmed gotchas are in
 [`CLAUDE.md`](CLAUDE.md). This file tracks status, milestones, decisions and open questions.
 
-**Status as of 2026-12-28: v0.29 shipped. Static chat UI now serves a framework logo (`logo-default.jpg`) via `StaticFiles` mount — opague and libby inherit this automatically. L.I.A.N. uses its own copy with a branded header. All 455 tests pass (36 skipped). Routing eval: Qwen3.6-35B on heldout set (8 questions × 3 runs): 21/24 routing correct, 0% FINISH.**
+**Status as of 2026-12-28: v0.29 shipped. Static chat UI now serves a framework logo (`logo-default.jpg`) via `StaticFiles` mount — opie and libby inherit this automatically. L.I.A.N. uses its own copy with a branded header. All 455 tests pass (36 skipped). Routing eval: Qwen3.6-35B on heldout set (8 questions × 3 runs): 21/24 routing correct, 0% FINISH.**
 
 ## Scope
 
