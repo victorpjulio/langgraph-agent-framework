@@ -1311,3 +1311,25 @@ script works when the tool exists; for a script that runs in a minimal image, te
 
 Each of the four sibling repos has an `origin` on Forgejo (`git.wondernet.work/agent-platform/<repo>`); `git status -sb` shows how far `main` is ahead, and nothing pushes automatically. Commits push directly to `main` — no review, but CI runs on every push (the monolithic `build.yml` in `platform-agent-infra` tests ~392 unit tests then builds all three images). **All four repos are private.** This repo is the one planned to go public eventually, **but not this repository or its history**: the git history contains Apple-internal hostnames (`pypi.apple.com`, `docker.apple.com`) and a personal folder name used in a test fixture. The public version is a fresh-history export with the internal references removed (`../platform-agent-infra/PROJECT.md`, "Plan: a public release of the framework"); never change this repo's visibility.
 
+## Entrypoint DNS fix (v0.28, 2026-12-27)
+
+`docker-entrypoint.sh` must only touch `/etc/resolv.conf` when `FIX_DNS` is explicitly set. The buggy version had the write block `{echo "nameserver $server"; ...} > "$resolv"` inside the `if [ -z "$servers" ]` conditional (which checks if DNS_SERVERS is empty), but outside the outer `if [ -n "${FIX_DNS:-}" ]`. When `FIX_DNS` was unset and `DNS_SERVERS` was empty, the for loop wrote nothing but `echo "options timeout:2 attempts:2"` still ran, overwriting Docker's injected resolv.conf with only `options timeout:2 attempts:2` and zero nameservers. Every container start destroyed DNS.
+
+The fix moves the write block outside the inner `if [ -z "$servers" ]` but keeps it inside the outer `if [ -n "${FIX_DNS:-}" ]`. The correct nesting:
+
+```sh
+if [ -n "${FIX_DNS:-}" ]; then          # outer gate
+  servers="${DNS_SERVERS:-}"
+  if [ -z "$servers" ]; then             # inner gate — gateway detection
+    # ... read /proc/net/route ...
+    servers="${gateway:+$gateway }1.1.1.1"
+  fi
+  {                                       # write — inside outer, outside inner
+    for server in $servers; do echo "nameserver $server"; done
+    echo "options timeout:2 attempts:2"
+  } > "$resolv"
+fi
+```
+
+When `FIX_DNS` is unset (the normal case in deploy.sh), the entire block is skipped and Docker's injected DNS is preserved. When `FIX_DNS=1` is set, DNS_SERVERS overrides are used if provided, otherwise the gateway is auto-detected and written.
+
