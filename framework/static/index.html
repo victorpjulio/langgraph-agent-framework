@@ -40,7 +40,7 @@
     display: flex;
     align-items: center;
     gap: 10px;
-    padding: 10px 16px 10px 235px;
+    padding: 10px 16px;
     background: var(--surface);
     border-bottom: 1px solid var(--border);
     flex-shrink: 0;
@@ -64,15 +64,10 @@
   .status-dot.working { background: var(--accent); animation: pulse 1s infinite; }
   .status-dot.disconnected { background: var(--error); }
   header {
-    background: url("/header.jpg") left top no-repeat;
-    min-height: 128px;
-    background-size: 128px auto;
-    color: #fff;
-    text-shadow: 0 1px 3px rgba(0,0,0,0.6);
     border-bottom: none;
   }
-  header h1 { color: #fff; }
-  header select { color: #fff; }
+  .header-logo { height: 128px; width: auto; }
+  header select { color: var(--text); }
   header select option { color: #1a1a1f; }
   @keyframes pulse { 50% { opacity: 0.4; } }
   #panel-toggle { display: none; }
@@ -180,7 +175,6 @@
     flex: 1; resize: none; font-family: var(--sans); font-size: 14px;
     padding: 8px 10px; border: 1px solid var(--border); border-radius: 8px; height: 40px; max-height: 120px;
   }
-  footer button { padding: 0 18px; border: none; border-radius: 8px; background: var(--accent); color: #fff; font-size: 14px; cursor: pointer; }
   footer button:disabled { opacity: 0.5; cursor: default; }
 
   /* Tool activity panel */
@@ -240,6 +234,7 @@
 </head>
 <body>
   <header>
+    <img src="/header.jpg" alt="L.I.A.N." class="header-logo">
 
     <select id="agent-select"><option value="">Loading agents…</option></select>
     <select id="depth-select" hidden title="What happens after a worker answers. Fast: its answer is final. Thorough: the supervisor reads it, may ask again, and writes the answer. Shown only for a supervisor agent.">
