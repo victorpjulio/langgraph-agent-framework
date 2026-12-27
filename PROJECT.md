@@ -30,7 +30,7 @@ graphs are not Python objects — the job is compiling a declarative config into
 | 5 | Persistence: SQLite and Postgres checkpointers | built | `cli.py` |
 | 6 | Human-in-the-loop approval gates (`requires_approval`) | built over `/chat` and the CLI; **not over `/stream` or the chat UI** | `approval.py` |
 | 7 | CLI: `list`, `run`, `serve`, standalone `serve <agent>` | built. **`run -i` not built** | `cli.py` |
-| 8 | HTTP server: chat, SSE streaming, skills; `NoAuth`, `ApiKeyAuth`, `OidcAuth`; `depth` on `/chat` and `/stream`; `GET /agents/<name>` (graph kind and depth settings); `GET /agents/<name>/card` (structured agent card: name, description, categories, graph, skills list with tool descriptions, scopes from config.yaml — **planned v0.11**); for an agent with `files:`, `GET /files/<agent>/<path>` (outside `--auth`: the signed, expiring query string is the authorisation) and a `sources` event after the answer | built (card: planned) | `server.py`, `file_links.py` |
+| 8 | HTTP server: chat, SSE streaming, skills; `NoAuth`, `ApiKeyAuth`, `OidcAuth`; `depth` on `/chat` and `/stream`; `GET /agents/<name>` (graph kind and depth settings); `GET /agents/<name>/card` (structured agent card: name, description, categories, graph, skills list with tool descriptions, scopes from config.yaml — **built v0.10**); for an agent with `files:`, `GET /files/<agent>/<path>` (outside `--auth`: the signed, expiring query string is the authorisation) and a `sources` event after the answer | built | `server.py`, `file_links.py` |
 | 9 | Observability: LangSmith, with an OpenTelemetry fallback | built | `observability.py` |
 | 10 | Corpus: lazy skills, inlined skills, guidebooks. **Plugins tier not built**; per-tool skills tier deliberately not built | built (as noted) | `skill_registry.py`, `inlined_skills.py`, `guidebook.py` |
 | 11 | Testing: fake models and embeddings, no real provider calls | in place | `tests/` |
@@ -82,7 +82,8 @@ graphs are not Python objects — the job is compiling a declarative config into
 | v0.10 | `graph_skill`: expose a whole agent's compiled graph as one A2A skill (design in `docs/design.md` §3) | ✅ built (config field `graph_skill: true`, server wraps graph as `__graph__` A2A skill, surfaced in agent card) |
 | v0.11 | Agent card + discovery: `GET /agents` returns card summaries (name, description, categories); `GET /agents/{name}/card` returns full card (name, description, graph, categories, skills list with tool descriptions, scopes). Card data compiled at startup from each agent's `config.yaml` (`scope.covers`, worker descriptions, tool docstrings). Enables external routers to discover what agents exist, read their capabilities, and route prompts to the right one without reading YAML. Matches the agent card pattern in Google's A2A spec (simplified: structured JSON over REST, no JSON-RPC/Task lifecycle). | planned |
 | v0.27 | Subgraph worker tool call events verified — a real compiled supervisor's worker tool calls are emitted as `tool_start`/`tool_end` in the structured event stream, attributed to the innermost worker namespace. Added `test_subgraph_tool_calls.py` to verify with a real compiled graph. | built (2026-12-26) | `framework/stream_events.py`, `tests/test_subgraph_tool_calls.py` |
-| quality-performance-improvements | **Framework's part:** `require_worker` (one retry on a supervisor's first FINISH) and the wrong-worker-name retry are built (2026-10-15, `eb5b719`) and used by Opie (confirmed live: 100/100 smoke-question runs called the tool) and by Libby (A/B on 336 routing decisions: no measurable change, kept as insurance) | built; nothing further planned for the framework |
+| v0.28 | Entrypoint DNS fix: `docker-entrypoint.sh` no longer unconditionally overwrites `/etc/resolv.conf`. The write block `{...}>$resolv` was accidentally outside the outer `if [ -n "${FIX_DNS:-}" ]` conditional — when `FIX_DNS` was unset and `DNS_SERVERS` was empty, it wrote only `options timeout:2 attempts:2` with zero nameservers, destroying Docker's injected DNS. Fixed: outer `if` wraps the entire block. | built (2026-12-27) | `docker-entrypoint.sh`, `tests/test_docker_entrypoint.py` |
+| v0.29 | EventTranslator `agent` field in route events: the translator now includes `"agent"` in all route events when created with an agent name. The proxy no longer needs manual namespace tagging. Backward compatible — route events without `agent` still match existing test assertions. | built (2026-12-28) | `framework/stream_events.py`, `framework/server.py` |
 
 **Bugs that live runs caught but unit tests could not:** a missing `thread_id`
 with an always-attached checkpointer raised on every request (v0.5); a bare-`**kwargs` tool schema silently
@@ -128,7 +129,7 @@ Each has no forcing function yet; none is a forgotten gap.
   interrupt even surfaces through the token stream is unverified. An agent that pauses mid-stream just stops.
 - **Chat UI extras:** markdown rendering, history across a page reload, token streaming for single-graph agents (`events` mode shows their answer whole).
 - **`graph_skill`** (v0.10), **agent card / discovery** (v0.11), and conformance with Google's actual A2A protocol (Decision 6).
-- **Building outside Apple's network.** Resolved 2026-12-15: `Dockerfile` uses `python:3.11-slim-bookworm` from Docker Hub, `pyproject.toml` uses public PyPI (no `pypi.apple.com` index), `uv.lock` re-resolved from scratch. Remaining: `docker-wheels/` directory still exists but unused, `vessel` references in `Dockerfile` and `docker-entrypoint.sh` to be scrubbed for public release. Exact pins like `langchain-core==1.6.3` resolved successfully on public PyPI (verified by `uv lock --upgrade` and 392 unit tests passing). This framework is the only repo that will be public; its `PROJECT.md` and `CLAUDE.md` will be excluded, and the scrub is a later milestone (nothing started): see `../platform-agent-infra/PROJECT.md`, "Plan: a public release of the framework".
+- **Building outside Apple's network.** Resolved 2026-12-15: `Dockerfile` uses `python:3.11-slim-bookworm` from Docker Hub, `pyproject.toml` uses public PyPI (no `pypi.apple.com` index), `uv.lock` re-resolved from scratch. Remaining for public release: `docker-wheels/` directory still exists but unused, `vessel` references in `Dockerfile` and `docker-entrypoint.sh` to be scrubbed. Exact pins like `langchain-core==1.6.3` resolved successfully on public PyPI (verified by `uv lock --upgrade` and 392 unit tests passing). This framework is the only repo that will be public; its `PROJECT.md` and `CLAUDE.md` will be excluded, and the scrub is a later milestone (nothing started): see `../platform-agent-infra/PROJECT.md`, "Plan: a public release of the framework".
 - **`memory: true` across separate CLI runs.** The in-memory `Store` has no disk persistence and `recall` returns facts
   unranked; cross-process memory needs `--store-db` pointing at Postgres.
 
@@ -203,16 +204,11 @@ Each has no forcing function yet; none is a forgotten gap.
 ## Open questions
 
 - **Exact semantics of `graph_skill`.** The name and the config field (`graph_skill: true`, alongside `a2a_skills:`)
-  are settled; what it exposes and how a caller addresses it are not. Waits on a real router agent. **Lian is now deployed**
+  are settled; what it exposes and how a caller addresses it are not. **Lian is deployed** (pipeline #681)
   and is the planned home for `graph_skill` (each agent's compiled graph exposed as one A2A skill).
-- **Agent card schema and data source.** Should the card auto-generate from `scope.covers` + tool descriptions, or
-  let authors declare `categories:` and a short `description:` in config? Should `GET /agents` return a summary list
-  of cards or just names? Waits on routing: **OpenCode** (uses OpenCode's own session management + subagent spawning
-  to route, calls agent cards over HTTP, delegates to subagents for agent interaction — immediate, no new infra) and
-  **Lian** (a dedicated `serve`d router endpoint that reads cards at startup, matches prompts against agent descriptions
-  via pattern matching or a small model, and proxies requests to the right agent — persistent, transparent to clients)
-  are both planned. Both share the same dependency: agent cards. Lian would also be the home for `graph_skill` when it
-  ships (each agent's compiled graph exposed as one A2A skill, not just individual tools).
+- **Agent card schema** — built (v0.10). `GET /agents/{name}/card` returns a structured card compiled at startup
+  from the agent's config (`scope.covers`, worker descriptions, tool docstrings). Lian reads cards at startup
+  for routing decisions.
 - **Approval-gated agents in the chat UI.** Add `resume` to `/stream`, or send gated agents through `/chat`? Needs a check
   of whether an interrupt surfaces through `.astream()` at all.
 - **When, if ever, to conform to the real A2A protocol** (Decision 6).
