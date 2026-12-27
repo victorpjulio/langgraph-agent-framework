@@ -62,13 +62,13 @@ class EventTranslator:
     agent: str = ""  # top-level agent name; set in translate() from namespace[0] if not provided
     linker: Any = None  # FileLinker instance (optional; passed from the server)
 
-    def _compute_sources(self, answer_text: str) -> list[dict]:
+    def _compute_sources(self, answer_text: str) -> list[tuple[str, dict]]:
         """Compute sources events from found_paths and answer text. Never raises."""
         if self.linker is None:
             return []
         try:
             items = self.linker.sources(self.agent, self.found_paths, answer_text)
-            return [{"event": "sources", "data": json.dumps({"items": items})}] if items else []
+            return [("sources", {"items": items})] if items else []
         except Exception:
             return []
 
