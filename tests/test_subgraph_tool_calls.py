@@ -41,8 +41,8 @@ def test_subgraph_worker_tool_calls_are_emitted(monkeypatch):
 
     import framework.model_provider as mp
     import framework.graph_compiler as gc
-    mp.resolve_model = lambda mc: models[mc.model]
-    gc.resolve_model = lambda mc: models[mc.model]
+    monkeypatch.setattr(mp, 'resolve_model', lambda mc: models[mc.model])
+    monkeypatch.setattr(gc, 'resolve_model', lambda mc: models[mc.model])
 
     graph = compile_agent_graph(load_agent_config(SUPERVISOR_FIXTURE), ToolRegistry())
 
