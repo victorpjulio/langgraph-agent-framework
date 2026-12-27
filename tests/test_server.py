@@ -133,7 +133,7 @@ def test_index_serves_the_static_chat_ui_with_no_auth_required():
 
     assert response.status_code == 200
     assert response.headers["content-type"].startswith("text/html")
-    assert "langgraph-agent-framework" in response.text
+    assert "L.I.A.N." in response.text
     # the page must ask for structured events: `tokens` mode forwards a supervisor's JSON decisions as text
     assert '"events"' in response.text and 'id="tool-feed"' in response.text and 'id="status-dot"' in response.text
     # the actual API calls the page's own JS makes still require the token —
