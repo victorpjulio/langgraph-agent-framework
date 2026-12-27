@@ -548,7 +548,7 @@ def build_app(
         async def events_generator():
             # The chat UI's mode: structured events (route, tool_start, tool_end, answer) instead of model tokens,
             # which for a supervisor are JSON decisions, not text a person should read (framework/stream_events.py).
-            translator = EventTranslator()
+            translator = EventTranslator(agent=name)
             try:
                 async for namespace, chunk in graph.astream(
                     {"messages": [HumanMessage(body.prompt)]},

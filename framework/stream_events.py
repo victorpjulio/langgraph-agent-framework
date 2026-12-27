@@ -58,10 +58,14 @@ class EventTranslator:
     interrupted: bool = False  # a paused run is a complete stream even though it gave no answer
     last_note: str = ""
     found_paths: dict[str, int | None] = field(default_factory=dict)  # {path: page} from every tool result seen, for file links
+    agent: str = ""  # top-level agent name; set in translate() from namespace[0] if not provided
 
     def translate(self, namespace: tuple[str, ...], update: dict[str, Any]) -> Iterator[tuple[str, dict]]:
         names = [part.split(":", 1)[0] for part in namespace]
         self.subgraphs_seen.update(names)
+        # namespace[0] is the top-level agent name; propagate it to route events
+        # so callers can distinguish agent-level routing from nested supervisor decisions
+        self.agent = self.agent or (names[0] if names else "")
         worker = names[-1] if names else None  # the innermost worker; None at the top level
         for node, value in update.items():
             if node == "__interrupt__":
@@ -114,7 +118,7 @@ class EventTranslator:
                 if node == "supervisor" and scratch is not None:
                     chosen = scratch.get("next")
                     if chosen not in (None, "FINISH"):
-                        yield "route", {"worker": chosen, "task": text}  # a hand-off, at any depth
+                        yield "route", {"worker": chosen, "task": text, "agent": self.agent}  # a hand-off, at any depth
                     elif worker is None:
                         self.answered = True
                         yield "answer", {"content": text}
