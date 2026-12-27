@@ -94,7 +94,7 @@ compile time (v0.8); the chat UI's SSE parser searched for `"\n\n"` but `sse_sta
 `"\r\n"`, so nothing ever rendered despite a clean 200 (v0.9). Most have regression tests; the chat-UI parser
 bug does not, because it lives in browser JS with no automated test. The general lessons are in `CLAUDE.md`.
 A router proxy that only checked for `"token"` events to detect a successful stream silently dropped all
-structured events (no `tool_start`, `tool_end`, or `route` were relayed through Lian); the `seen_tokens` check
+structured events (no `tool_start`, `tool_end`, or `route` were relayed through L.I.A.N.); the `seen_tokens` check
 was replaced with `seen_events` that sets True on any non-empty SSE block.
 
 ## Examples
@@ -204,10 +204,10 @@ Each has no forcing function yet; none is a forgotten gap.
 ## Open questions
 
 - **Exact semantics of `graph_skill`.** The name and the config field (`graph_skill: true`, alongside `a2a_skills:`)
-  are settled; what it exposes and how a caller addresses it are not. **Lian is deployed** (pipeline #681)
+  are settled; what it exposes and how a caller addresses it are not. **L.I.A.N. is deployed** (pipeline #681)
   and is the planned home for `graph_skill` (each agent's compiled graph exposed as one A2A skill).
 - **Agent card schema** — built (v0.10). `GET /agents/{name}/card` returns a structured card compiled at startup
-  from the agent's config (`scope.covers`, worker descriptions, tool docstrings). Lian reads cards at startup
+  from the agent's config (`scope.covers`, worker descriptions, tool docstrings). L.I.A.N. reads cards at startup
   for routing decisions.
 - **Approval-gated agents in the chat UI.** Add `resume` to `/stream`, or send gated agents through `/chat`? Needs a check
   of whether an interrupt surfaces through `.astream()` at all.
