@@ -14,29 +14,31 @@
 # get silently overwritten. This has to happen in the entrypoint.
 resolv="${RESOLV_CONF:-/etc/resolv.conf}"
 route_table="${ROUTE_TABLE:-/proc/net/route}"
-servers="${DNS_SERVERS:-}"
-if [ -n "${FIX_DNS:-}" ] && [ -z "$servers" ]; then
-  # The default gateway, read from the kernel's routing table with shell builtins only. The first version ran `ip route`,
-  # but the republished base image has no `ip` (the gateway was silently skipped, so only 1.1.1.1 was written and the lookup
-  # failed exactly as before), and this image has no guarantee of awk either. /proc/net/route lists the gateway as 8 hex
-  # digits, byte-reversed (192.168.64.1 is 0140A8C0); a default route has destination 00000000, and a gateway of 00000000
-  # means "no gateway, on-link", which is not a server.
-  gateway=""
-  if [ -r "$route_table" ]; then
-    while read -r _iface destination hexgw _rest; do
-      if [ "$destination" = "00000000" ] && [ "$hexgw" != "00000000" ] && [ "${#hexgw}" = 8 ]; then
-        rest=${hexgw#??}; b2=${rest%????}; rest=${rest#??}; b3=${rest%??}; b4=${rest#??}; b1=${hexgw%??????}
-        gateway=$(printf '%d.%d.%d.%d' "0x$b4" "0x$b3" "0x$b2" "0x$b1" 2>/dev/null) || gateway=""
-        break
-      fi
-    done < "$route_table"
-  fi
-  servers="${gateway:+$gateway }1.1.1.1"
+if [ -n "${FIX_DNS:-}" ]; then
+  servers="${DNS_SERVERS:-}"
+  if [ -z "$servers" ]; then
+    # The default gateway, read from the kernel's routing table with shell builtins only. The first version ran `ip route`,
+    # but the republished base image has no `ip` (the gateway was silently skipped, so only 1.1.1.1 was written and the lookup
+    # failed exactly as before), and this image has no guarantee of awk either. /proc/net/route lists the gateway as 8 hex
+    # digits, byte-reversed (192.168.64.1 is 0140A8C0); a default route has destination 00000000, and a gateway of 00000000
+    # means "no gateway, on-link", which is not a server.
+    gateway=""
+    if [ -r "$route_table" ]; then
+      while read -r _iface destination hexgw _rest; do
+        if [ "$destination" = "00000000" ] && [ "$hexgw" != "00000000" ] && [ "${#hexgw}" = 8 ]; then
+          rest=${hexgw#??}; b2=${rest%????}; rest=${rest#??}; b3=${rest%??}; b4=${rest#??}; b1=${hexgw%??????}
+          gateway=$(printf '%d.%d.%d.%d' "0x$b4" "0x$b3" "0x$b2" "0x$b1" 2>/dev/null) || gateway=""
+          break
+        fi
+      done < "$route_table"
+    fi
+    servers="${gateway:+$gateway }1.1.1.1"
   fi
   {
     for server in $servers; do echo "nameserver $server"; done
     echo "options timeout:2 attempts:2"
   } > "$resolv"
+fi
 # Bearer-token auth for a served agent. The token arrives as the environment variable AGENT_AUTH_TOKEN (so it is never on the `docker run`
 # command line) and is added to the `serve` command here, so no image has to change per agent. Without it nothing changes: the server runs
 # with `--auth none`. Only a `serve` command gets it; `list`, `run` and the rest are left alone. Builtins only: the image has no other tools
