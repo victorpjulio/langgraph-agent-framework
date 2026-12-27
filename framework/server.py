@@ -431,6 +431,10 @@ def build_app(
     def index() -> FileResponse:
         return FileResponse(_STATIC_DIR / "index.html")
 
+    @app.get("/logo-default.jpg", responses={200: {"content": {"image/jpeg": {}}, "description": "The framework logo."}})
+    def logo() -> FileResponse:
+        return FileResponse(_STATIC_DIR / "logo-default.jpg")
+
     @app.get("/agents", dependencies=[Depends(_require_auth)])
     def list_agents() -> dict[str, list[dict]]:
         return {"agents": card_summaries}
