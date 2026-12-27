@@ -118,7 +118,10 @@ class EventTranslator:
                 if node == "supervisor" and scratch is not None:
                     chosen = scratch.get("next")
                     if chosen not in (None, "FINISH"):
-                        yield "route", {"worker": chosen, "task": text, "agent": self.agent}  # a hand-off, at any depth
+                        route_event = {"worker": chosen, "task": text}
+                        if self.agent:  # only include agent when set (non-empty)
+                            route_event["agent"] = self.agent
+                        yield "route", route_event  # a hand-off, at any depth
                     elif worker is None:
                         self.answered = True
                         yield "answer", {"content": text}
