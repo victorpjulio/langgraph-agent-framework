@@ -692,9 +692,9 @@ function newThreadId(cryptoObj = (typeof crypto !== "undefined" ? crypto : undef
 function sourceLinks(items) {
   const out = [];
   for (const it of Array.isArray(items) ? items : []) {
-    if (!it || typeof it.href !== "string" || !/^\/files\/[^/\s]+\//.test(it.href)) continue;
+    if (!it || typeof it.url !== "string" || !/^\/files\/[^/\s]+\//.test(it.url)) continue;
     const page = Number.isInteger(it.page) && it.page > 0 ? ` · page ${it.page}` : "";
-    out.push({ href: it.href, text: `${String(it.path || it.name || "file")}${page}` });
+    out.push({ href: it.url, text: `${String(it.path || it.name || "file")}${page}` });
   }
   return out;
 }
