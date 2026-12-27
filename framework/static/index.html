@@ -229,13 +229,11 @@
 </head>
 <body>
   <header>
-    <h1>langgraph-agent-framework</h1>
+    <h1>L.I.A.N.</h1>
     <select id="agent-select"><option value="">Loading agents…</option></select>
-    <input id="token-input" type="password" placeholder="Bearer token (optional)">
     <select id="depth-select" hidden title="What happens after a worker answers. Fast: its answer is final. Thorough: the supervisor reads it, may ask again, and writes the answer. Shown only for a supervisor agent.">
       <option value="fast" selected>Fast</option><option value="thorough">Thorough</option>
     </select>
-    <button id="new-conversation">New conversation</button>
     <span class="spacer"></span>
     <button id="panel-toggle">Tools</button>
     <span id="connection"><span class="status-dot" id="status-dot"></span><span id="status-text">Connecting…</span></span>
@@ -270,13 +268,12 @@ let emptyNote = null;     // the "no tool calls yet" placeholder, held directly 
 
 const $ = (id) => document.getElementById(id);
 const el = {
-  agentSelect: $("agent-select"), tokenInput: $("token-input"), newBtn: $("new-conversation"),
+  agentSelect: $("agent-select"),
   messages: $("messages"), prompt: $("prompt-input"), send: $("send-button"),
   dot: $("status-dot"), statusText: $("status-text"),
   feed: $("tool-feed"), count: $("tool-count"), clear: $("clear-tools"),
   panel: $("panel-tools"), toggle: $("panel-toggle"),
 };
-el.tokenInput.value = state.token;
 
 const authHeaders = () => (state.token ? { Authorization: `Bearer ${state.token}` } : {});
 
@@ -566,24 +563,12 @@ async function loadAgents() {
     for (const agent of state.agents) {
       const opt = document.createElement("option");
       opt.value = agent.name;
-      // Compact label: name — first 40 chars of description [up to 2 categories]
-      let label = agent.name;
-      if (agent.description) {
-        const short = agent.description.length > 40
-          ? agent.description.slice(0, 37) + "..."
-          : agent.description;
-        label += ` — ${short}`;
-      }
-      if (agent.categories && agent.categories.length) {
-        const top = agent.categories.slice(0, 2);
-        label += ` [${top.join(", ")}]`;
-      }
-      // Full label for tooltip
+      opt.textContent = agent.name;
+      // Full description in tooltip for hover
       let fullLabel = agent.name;
       if (agent.description) fullLabel += ` — ${agent.description}`;
       if (agent.categories && agent.categories.length) fullLabel += ` [${agent.categories.join(", ")}]`;
       opt.title = fullLabel;
-      opt.textContent = label;
       el.agentSelect.appendChild(opt);
     }
     state.selectedAgent = state.agents.find(a => a.name === "lian") || state.agents[0];
@@ -865,8 +850,6 @@ el.agentSelect.addEventListener("change", () => {
   applyAgentInfo(state.selectedAgent);
   newConversation();
 });
-el.tokenInput.addEventListener("change", () => { state.token = el.tokenInput.value; localStorage.setItem("lgaf-token", state.token); loadAgents(); });
-el.newBtn.addEventListener("click", newConversation);
 el.send.addEventListener("click", sendMessage);
 el.clear.addEventListener("click", clearTools);
 el.toggle.addEventListener("click", () => el.panel.classList.toggle("visible"));
