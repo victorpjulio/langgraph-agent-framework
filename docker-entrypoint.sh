@@ -32,11 +32,11 @@ if [ -n "${FIX_DNS:-}" ] && [ -z "$servers" ]; then
     done < "$route_table"
   fi
   servers="${gateway:+$gateway }1.1.1.1"
+  fi
   {
     for server in $servers; do echo "nameserver $server"; done
     echo "options timeout:2 attempts:2"
   } > "$resolv"
-fi
 # Bearer-token auth for a served agent. The token arrives as the environment variable AGENT_AUTH_TOKEN (so it is never on the `docker run`
 # command line) and is added to the `serve` command here, so no image has to change per agent. Without it nothing changes: the server runs
 # with `--auth none`. Only a `serve` command gets it; `list`, `run` and the rest are left alone. Builtins only: the image has no other tools
