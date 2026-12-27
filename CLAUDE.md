@@ -1333,3 +1333,7 @@ fi
 
 When `FIX_DNS` is unset (the normal case in deploy.sh), the entire block is skipped and Docker's injected DNS is preserved. When `FIX_DNS=1` is set, DNS_SERVERS overrides are used if provided, otherwise the gateway is auto-detected and written.
 
+## Route event `agent` field (v0.29, 2026-12-28)
+
+`EventTranslator` now includes `"agent"` in route events when constructed with an agent name. The translator extracts it from `namespace[0]` if not provided, so proxies don't need manual tagging. Route events are: `{"worker": chosen, "task": text, "agent": self.agent}` (agent omitted when empty for backward compatibility). The server passes `EventTranslator(agent=name)` in `server.py`. This is the correct layer for the abstraction — the translator owns the event format, proxies just relay.
+
