@@ -112,9 +112,12 @@ class FileLinker:
 
     def sources(self, agent: str, found: dict[str, int | None], answer: str, now: float | None = None) -> list[dict]:
         """Links for the files in `found` whose name the answer mentions. Only real files under the root, at most MAX_SOURCES."""
+        import sys
+        print(f"DEBUG sources: found={found}, answer_len={len(answer)}, root={self.root}", file=sys.stderr, flush=True)
         out = []
         for rel, page in named_in(found, answer).items():
             target = self.resolve(rel)
+            print(f"DEBUG resolve: rel={rel}, target={target}", file=sys.stderr, flush=True)
             if target is None:
                 continue
             out.append({"path": rel, "name": rel.rsplit("/", 1)[-1], "page": page, "url": self.url(agent, rel, page, now)})
