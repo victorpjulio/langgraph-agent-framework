@@ -95,7 +95,12 @@ class EventTranslator:
                     continue
                 self.emitted.add(message.id)
             if isinstance(message, ToolMessage):
-                for path, page in candidates_from(_text(message.content)).items():
+                import sys
+                raw_content = message.content
+                text_content = _text(raw_content)
+                print(f"DEBUG ToolMessage: name={message.name}, content_type={type(raw_content).__name__}, content_sample={str(raw_content)[:200]}", file=sys.stderr, flush=True)
+                print(f"DEBUG _text result: {text_content[:200]}", file=sys.stderr, flush=True)
+                for path, page in candidates_from(text_content).items():
                     self.found_paths.setdefault(path, page)
                 yield "tool_end", {
                     "id": message.tool_call_id,
