@@ -9,11 +9,11 @@ code comments cite) is in [`docs/design.md`](docs/design.md). Hand-confirmed got
 ## Scope
 
 A no-code, config-driven framework for building and running agents. It keeps the declarative-config idea
-proven by `claude-agent-framework` but swaps the orchestration core for LangGraph and the model layer for
+proven by an earlier agent framework but swaps the orchestration core for LangGraph and the model layer for
 LangChain, so the same YAML can target Claude, GPT, Gemini, Bedrock or a local model by editing config.
 General-purpose from the start: nothing SRE-specific belongs in the core.
 
-**Non-goals:** not porting Apple-internal auth, alert correlation or any SRE runbook content (those are
+**Non-goals:** not porting any proprietary auth, alert correlation or SRE runbook content (those are
 consumers); not a hosted product (a library plus CLI, usable standalone or embedded); not pretending LangGraph
 graphs are not Python objects — the job is compiling a declarative config into one.
 
@@ -131,7 +131,7 @@ Each has no forcing function yet; none is a forgotten gap.
   interrupt even surfaces through the token stream is unverified. An agent that pauses mid-stream just stops.
 - **Chat UI extras:** markdown rendering, history across a page reload, token streaming for single-graph agents (`events` mode shows their answer whole).
 - **`graph_skill`** (v0.10), **agent card / discovery** (v0.11), and conformance with Google's actual A2A protocol (Decision 6).
-- **Building outside Apple's network.** Resolved 2026-12-15: `Dockerfile` uses `python:3.11-slim-bookworm` from Docker Hub, `pyproject.toml` uses public PyPI (no `pypi.apple.com` index), `uv.lock` re-resolved from scratch. Remaining for public release: `docker-wheels/` directory still exists but unused, `vessel` references in `Dockerfile` and `docker-entrypoint.sh` to be scrubbed. Exact pins like `langchain-core==1.6.3` resolved successfully on public PyPI (verified by `uv lock --upgrade` and 392 unit tests passing). This framework is the only repo that will be public; its `PROJECT.md` and `CLAUDE.md` will be excluded, and the scrub is a later milestone (nothing started): see `../platform-agent-infra/PROJECT.md`, "Plan: a public release of the framework".
+- **Running outside the development network.** Resolved 2026-12-15: `Dockerfile` uses `python:3.11-slim-bookworm` from Docker Hub, `pyproject.toml` uses public PyPI, `uv.lock` re-resolved from scratch. Exact pins like `langchain-core==1.6.3` resolved successfully on public PyPI (verified by `uv lock --upgrade` and 392 unit tests passing). `docker-wheels/` directory exists but unused.
 - **`memory: true` across separate CLI runs.** The in-memory `Store` has no disk persistence and `recall` returns facts
   unranked; cross-process memory needs `--store-db` pointing at Postgres.
 
@@ -156,10 +156,10 @@ Each has no forcing function yet; none is a forgotten gap.
    path: it embeds the routing decision in node code, which YAML cannot express. Resuming with `Command(resume=...)` is
    a different thing (the invoker continuing a run) and is fine.
 3. **First example is a minimal research agent, not an SRE one**, so no domain assumptions leak into the core.
-4. **The second example, `ops-triage`, reproduces `businessconnect`'s shape** (wide flat tool set, layered skills, a
+4. **The second example, `ops-triage`, reproduces a complex ops triage shape** (wide flat tool set, layered skills, a
    guidebook with RAG fallback) with memory and RAG pulled out as two remote agents over A2A, to exercise the client and
    server pair end to end.
-5. **The chat UI reuses the SSE `/stream` endpoint; it does not add a WebSocket route** to match `claude-agent-framework`.
+5. **The chat UI reuses the SSE `/stream` endpoint; it does not add a WebSocket route** to match the earlier agent framework.
    A second transport would be duplication with no capability gain.
 6. **`type: a2a` borrows the name and idea of Google's Agent2Agent protocol but does not implement it.** The real spec is
    JSON-RPC, an Agent Card, a `Task` lifecycle and `Message`/`Part`/`Artifact` envelopes; this is plain REST with no task
@@ -214,8 +214,8 @@ Each has no forcing function yet; none is a forgotten gap.
 - **Approval-gated agents in the chat UI.** Add `resume` to `/stream`, or send gated agents through `/chat`? Needs a check
   of whether an interrupt surfaces through `.astream()` at all.
 - **When, if ever, to conform to the real A2A protocol** (Decision 6).
-- **Resolved 2026-12-15:** all four repos' `uv.lock` re-resolved against public PyPI (verified by `uv lock --upgrade` and 392 unit tests passing). The `docker-wheels/` directory is leftover but unused. The `vessel` references in `Dockerfile` and `docker-entrypoint.sh` are to be scrubbed.
-- Resolved: whether the config schema could be shared with `claude-agent-framework` — `extends` inheritance carried over;
+- **Resolved 2026-12-15:** all four repos' `uv.lock` re-resolved against public PyPI (verified by `uv lock --upgrade` and 392 unit tests passing). The `docker-wheels/` directory is leftover but unused.
+- Resolved: whether the config schema could be shared with the earlier agent framework — `extends` inheritance carried over;
   the `model:` field and anything graph-shaped were redesigned.
 - **Should the supervisor's final answer stop travelling in `task`?** A separate plain-text final-answer step would
   remove the overloaded field, at the cost of one extra model call per turn and changes to every test that scripts

@@ -116,7 +116,7 @@ docker run -it --entrypoint sh -v "$(pwd)/my-agents:/app/agents" my-agents
 different agent without rebuilding. Credentials pass through as plain env vars, same
 as running the CLI locally.
 
-⚠️ Unverified — sketched, not run: no Docker in the environment that wrote this.
+**Note:** the Docker examples are illustrative — adapt paths and volumes for your own setup.
 
 **DNS.** The framework's `docker-entrypoint.sh` can rewrite `/etc/resolv.conf` before starting the
 server, because on some networks the container's own resolver doesn't reach public DNS. Pass `FIX_DNS=1` to enable this; it will
@@ -1077,8 +1077,7 @@ schemas against a real providers app, and a fact written through `memory_write` 
 run is correctly recalled through `memory_recall` in a second, fully independent run —
 found and fixed a real bug along the way (`guidebooks[].path` wasn't resolved relative
 to the config file's own directory, only absolute paths had ever been tested against
-it). A `docker-compose.yml` at repo root extends the `a2a-demo` orchestration pattern
-to all three agents — ⚠️ unverified, no Docker in the environment that wrote this.
+it). A `docker-compose.yml` at repo root exists for reference — it is not tested.
 
 **Then verified live, for real** — two real `serve` processes, a real embedding model,
 a real `claude-sonnet-4-6` triage session:

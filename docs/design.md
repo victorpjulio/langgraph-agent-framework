@@ -1847,7 +1847,7 @@ surfaced by testing against an actual model, not a fake one, and fixed with a re
 code change, not just documented as a known limitation — except this one needed
 isolating the exact message shape that broke it before the fix was even findable.
 
-### Example: `ops-triage` — the complex, `businessconnect`-shaped example (Decision 4) — **built and verified live, in `examples/ops-triage/`**
+### Example: `ops-triage` — the complex ops triage example (Decision 4) — **built and verified live, in `examples/ops-triage/`**
 
 Three agents. Real directory layout, not the flat sketch below — `memory-agent` and
 `rag-agent` (the two A2A providers) live under `examples/ops-triage/providers/`,
@@ -2011,7 +2011,7 @@ inside an example, not as a new numbered section: the framework's tool registry
 `web_fetch`.
 
 `ops-triage` exercises nearly every open component at once: multi-provider fallback
-(§4), a wide local tool set mirroring `businessconnect`'s shape (§3), the guidebook +
+(§4), a wide local tool set mirroring a complex ops triage shape (§3), the guidebook +
 RAG fallback (§10/§13) — routed through a local retriever, not a remote agent, per the
 real deviation noted above — and the A2A client/server pair (§3/§8) end-to-end via
 `memory-agent` and `rag-agent`.
