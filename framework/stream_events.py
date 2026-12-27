@@ -9,6 +9,7 @@ update becomes one of:
     tool_end     that call returned                                {id, name, ok, content, worker}
     worker_note  a worker's own closing text (not the answer)      {worker, content}
     answer       the reply for the user                            {content}
+    sources      files cited by the answer (emitted with answer)    {items}
     interrupt    the run paused for approval                       {value}
 
 `worker` is the innermost supervisor worker the event happened inside (`dnswatch`, not the `network` that contains it),
@@ -59,6 +60,17 @@ class EventTranslator:
     last_note: str = ""
     found_paths: dict[str, int | None] = field(default_factory=dict)  # {path: page} from every tool result seen, for file links
     agent: str = ""  # top-level agent name; set in translate() from namespace[0] if not provided
+    linker: Any = None  # FileLinker instance (optional; passed from the server)
+
+    def _compute_sources(self, answer_text: str) -> list[dict]:
+        """Compute sources events from found_paths and answer text. Never raises."""
+        if self.linker is None:
+            return []
+        try:
+            items = self.linker.sources(self.agent, self.found_paths, answer_text)
+            return [{"event": "sources", "data": json.dumps({"items": items})}] if items else []
+        except Exception:
+            return []
 
     def translate(self, namespace: tuple[str, ...], update: dict[str, Any]) -> Iterator[tuple[str, dict]]:
         names = [part.split(":", 1)[0] for part in namespace]
@@ -135,12 +147,18 @@ class EventTranslator:
                     elif worker is None:
                         self.answered = True
                         yield "answer", {"content": text}
+                        # Emit sources immediately as part of the stream
+                        for extra in self._compute_sources(text):
+                            yield extra
                     elif text:  # a nested supervisor finishing is that worker's report, not the answer
                         self.last_note = text
                         yield "worker_note", {"worker": worker, "content": text}
                 elif worker is None:
                     self.answered = True  # a single-graph agent's own reply is the answer
                     yield "answer", {"content": text}
+                    # Emit sources immediately as part of the stream
+                    for extra in self._compute_sources(text):
+                        yield extra
                 elif text:
                     self.last_note = text
                     yield "worker_note", {"worker": worker, "content": text}

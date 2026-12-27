@@ -532,14 +532,13 @@ def build_app(
             return ChatResponse(interrupt=result["__interrupt__"][0].value, thread_id=thread_id)
         return ChatResponse(response=result["messages"][-1].content, thread_id=thread_id)
 
-    def _sources_events(name: str, translator: EventTranslator, answer: str) -> list[dict]:
+    def _sources_events(name: str, found_paths: dict[str, int | None], linker: Any, answer: str) -> list[dict]:
         """One `sources` event, after the answer, when the agent serves files and the answer names some it found. Never raises: a link is a
         convenience and must not turn a good answer into an error."""
-        linker = linkers.get(name)
         if linker is None:
             return []
         try:
-            items = linker.sources(name, translator.found_paths, answer)
+            items = linker.sources(name, found_paths, answer)
         except Exception:
             return []
         return [sse("sources", {"items": items})] if items else []
@@ -552,7 +551,7 @@ def build_app(
         async def events_generator():
             # The chat UI's mode: structured events (route, tool_start, tool_end, answer) instead of model tokens,
             # which for a supervisor are JSON decisions, not text a person should read (framework/stream_events.py).
-            translator = EventTranslator(agent=name)
+            translator = EventTranslator(agent=name, linker=linkers.get(name))
             try:
                 async for namespace, chunk in graph.astream(
                     {"messages": [HumanMessage(body.prompt)]},
@@ -564,13 +563,10 @@ def build_app(
                 ):
                     for event, payload in translator.translate(namespace, chunk):
                         yield sse(event, payload)
-                        if event == "answer":
-                            for extra in _sources_events(name, translator, payload.get("content", "")):
-                                yield extra
                 if not translator.answered and not translator.interrupted and translator.last_note:
                     # A fast-depth supervisor run ends on its last worker: that worker's closing text is the answer.
                     yield sse("answer", {"content": translator.last_note})
-                    for extra in _sources_events(name, translator, translator.last_note):
+                    for extra in _sources_events(name, translator.found_paths, linkers.get(name), translator.last_note):
                         yield extra
                 elif not translator.answered and not translator.interrupted:
                     yield sse("error", {"message": "The agent finished without producing an answer."})
