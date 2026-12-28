@@ -118,7 +118,7 @@ as running the CLI locally.
 
 **Note:** the Docker examples are illustrative — adapt paths and volumes for your own setup.
 
-**DNS.** The framework's `docker-entrypoint.sh` can rewrite `/etc/resolv.conf` before starting the
+**DNS.** The framework's `docker-entrypoint.sh` (used when deploying in containers) can rewrite `/etc/resolv.conf` before starting the
 server, because on some networks the container's own resolver doesn't reach public DNS. Pass `FIX_DNS=1` to enable this; it will
 auto-detect the default gateway and add `1.1.1.1` as a fallback. To use custom resolvers, set `$DNS_SERVERS` (space separated) instead.
 The generic example above does not use DNS fixes. Setting `FIX_DNS` on a network with working DNS is safe but unnecessary.
@@ -246,7 +246,7 @@ max_nesting: 3        # max nesting depth of supervisor graphs; None means no li
   `default_depth`; the chat page has a Depth menu, shown only for a supervisor agent and starting at that agent's own `default_depth` (the page asks `GET /agents/<name>`, which returns `{name, graph}` and, for a supervisor, `default_depth` and `max_hops`). Its labels say what each choice does and use the agent's own hop limit. Both fields apply only to `graph: supervisor`.
 
 `uv run pytest -q tests/test_supervisor_depth.py` checks all of it. How much time it saves was measured on one agent
-(`langgraph-agent-libby`'s `PROJECT.md`), not here.
+(`some consumer agent`'s `PROJECT.md`), not here.
 
 **`scope`: decline what the agent is not for.** A supervisor given nothing to say about an off-topic question sends it to a worker anyway,
 which searches, finds nothing, and says so after a long tool loop. With a `scope:` block the supervisor has a third decision:
@@ -267,10 +267,10 @@ scope:
 - If a worker has already answered when the model says `OUT_OF_SCOPE`, the worker's last report is the answer; declining then would discard it.
 - Without a `scope:` block the decision is not offered and naming it is an error. Applies only to `graph: supervisor`.
 
-`uv run pytest -q tests/test_supervisor_scope.py` checks it. **Measuring an agent's scope:** `uv run python -m framework.scope_check --agents-dir agents --agent NAME --questions evals/scope.json -n 3` asks the supervisor for its first decision only (no worker runs) on a question file whose sets each carry a pass rule: `none` (never declined), `most` (at least 90%), `few` (at most 10%) or `report`. Keep a tuning set and a held-out set apart, and do not put a held-out question's subject in the `covers` text. How well one model decides was measured on two agents (`langgraph-agent-libby` and `langgraph-agent-opie`, `PROJECT.md`).
+`uv run pytest -q tests/test_supervisor_scope.py` checks it. **Measuring an agent's scope:** `uv run python -m framework.scope_check --agents-dir agents --agent NAME --questions scope.json -n 3` asks the supervisor for its first decision only (no worker runs) on a question file whose sets each carry a pass rule: `none` (never declined), `most` (at least 90%), `few` (at most 10%) or `report`. Keep a tuning set and a held-out set apart, and do not put a held-out question's subject in the `covers` text. How well one model decides was measured on consumer agents, not here.
 
 **`require_worker`: a supervisor may not answer before a worker has looked.** A supervisor with no tools of its own can finish by writing the answer itself, and
-for an agent whose questions need a worker's tool or reference material that answer is made up (on Opie, 6 of 25 live runs of one DNS question made no tool call and invented the result).
+for an agent whose questions need a worker's tool or reference material that answer is made up (measured on one agent with a small local model: 6 of 25 live runs of one question made no tool call and invented the result).
 
 ```yaml
 graph: supervisor
@@ -303,7 +303,7 @@ files:
 - **What can be reached:** only regular files under `root`. `..`, absolute paths, NUL and a symlink that leaves `root` are refused. PDFs, images (not SVG), video, audio
   and plain text open in the browser; everything else (HTML, SVG, Office files, unknown types) is sent as a download, because inline HTML or SVG would run with the
   page's own origin and could call the API.
-- **Who can use a link:** anyone who has it, until it expires. The server listens where you tell it to; Libby publishes on `127.0.0.1` by default, and on every interface only with a bearer token (`LISTEN=0.0.0.0` in `platform-agent-infra`). The signed file link needs no token, so anyone who obtains one can open that file until it expires.
+- **Who can use a link:** anyone who has it, until it expires. The server listens where you tell it to (published on `127.0.0.1` by default, on every interface only with a bearer token). The signed file link needs no token, so anyone who obtains one can open that file until it expires.
 
 `uv run pytest -q tests/test_file_links.py` checks it, including that each of the checks above fails when removed.
 
@@ -320,7 +320,7 @@ retry replaces the first reply only if it calls a tool, and neither the refusal 
 At most one extra model call, only when the defect happens. It is wrong for an agent that is often right to answer without a tool, so it
 is off by default, and it is rejected on any graph that is not `single` (set it on a supervisor's worker, not the supervisor).
 `uv run pytest -q tests/test_require_tool_use.py` checks it. What it does to a real model is measured in
-`langgraph-agent-libby`'s `PROJECT.md`, not here; `tool_choice: required` would be simpler but the local server ignores it.
+`some consumer agent`'s `PROJECT.md`, not here; `tool_choice: required` would be simpler but some local servers ignore it.
 
 **`max_tool_calls`: a limit on looking.** Also `graph: single` only:
 
@@ -332,7 +332,7 @@ At most that many tool calls per question (tool results since the latest human m
 called instead with no tools and told, in a message that is not stored, to answer from what it has found and say what it could not find
 or confirm. If it asks for a tool anyway, none runs and its text (or a plain statement that the limit was reached) is the answer. Without a
 limit a small model can search for something that is not there until LangGraph's step limit ends the run with no answer. It composes with
-`require_tool_use`. `uv run pytest -q tests/test_max_tool_calls.py` checks it; the effect on a real model is in `langgraph-agent-libby`'s `PROJECT.md`.
+`require_tool_use`. `uv run pytest -q tests/test_max_tool_calls.py` checks it; the effect on a real model is in `some consumer agent`'s `PROJECT.md`.
 
 ### Tools (`framework/tool_registry.py`)
 

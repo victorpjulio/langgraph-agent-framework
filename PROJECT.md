@@ -4,7 +4,7 @@ How to install, run and configure it is in [`README.md`](README.md). Per-compone
 code comments cite) is in [`docs/design.md`](docs/design.md). Hand-confirmed gotchas are in
 [`CLAUDE.md`](CLAUDE.md). This file tracks status, milestones, decisions and open questions.
 
-**Status as of 2026-12-28: v0.31 shipped. Static chat UI serves LGF logo via `StaticFiles` mount. Source links now work — `stream_events.py` unwraps `ToolResult` string representation before `candidates_from()` parses tool results for file paths. All 455 tests pass (36 skipped). Routing eval: Qwen3.6-35B on heldout set (8 questions × 3 runs): 21/24 routing correct, 0% FINISH.**
+**Status as of 2026-12-28: v0.31 shipped. Static chat UI serves framework logo via `StaticFiles` mount. Source links work — `stream_events.py` unwraps `ToolResult` string representation before parsing tool results for file paths. All 455 tests pass (36 skipped).**
 
 ## Scope
 
@@ -43,26 +43,22 @@ graphs are not Python objects — the job is compiling a declarative config into
 | 18 | HTTP health endpoint: `GET /agents/{name}/health` — runs a lightweight prompt through the agent chain, returns `{ok, answer, error}`; unauthenticated; default prompt per agent name (opie → DNS, libby → file listing) | built (2026-12-23) | `server.py` |
 | 19 | `check_self` diagnostic tool: compiled into every agent at graph-compile time; reports name, graph type, model, workers, and framework version; no config needed | built (2026-12-23) | `check_self.py` |
 | 12 | Runtime secrets: `secrets:` field in agent config validates required env vars at compile time, prevents duplicate env-name declarations, reports status in `check_self` (v0.14); resolves secrets once and binds them into tool arguments via `secret_binder.py` — tools declare dependencies via `@_bind_secrets()` decorator (v0.15); backwards compatible (unmigrated tools still read os.environ) | built (2026-12-23) | `secrets.py`, `secret_binder.py` |
-| — | Scope measurement: `python -m framework.scope_check` asks a supervisor for its first decision only (no worker runs) on question sets whose sets carry a pass rule (`none`, `most`, `few`, `report`) | built; used on Libby and Opie | `scope_check.py` |
-| — | File links: HMAC-signed, expiring links to files a tool result named and the answer mentions; `named_in()` is the rule for "the answer cites this file" | built; live on Libby | `file_links.py` |
+| — | Scope measurement: `python -m framework.scope_check` asks a supervisor for its first decision only (no worker runs) on question sets whose sets carry a pass rule (`none`, `most`, `few`, `report`) | built; used on sample agents | `scope_check.py` |
+| — | File links: HMAC-signed, expiring links to files a tool result named and the answer mentions; `named_in()` is the rule for "the answer cites this file" | built; live | `file_links.py` |
 
-| v0.14 | Runtime secrets (§12): `secrets:` field validates required env vars; `secret_binder.py` binds secrets into tool args via `@_bind_secrets()` | built (2026-12-23) | `secrets.py`, `secret_binder.py` |
-| v0.15 | Test suite recovery (§19): `check_self` patch in `conftest.py` to fix `GenericFakeChatModel.bind_tools` breakage | built (2026-12-24) | `tests/conftest.py`, `tests/test_graph_compiler.py` |
-| v0.16 | Secrets Phase 2: all 6 forgejo tools migrated to `@_bind_secrets()` pattern | built (2026-12-24) | `agents/opie/workers/network/workers/forgejo/tools.py` |
-| v0.17 | Secrets Phase 3: remove all env fallbacks, params made required | built (2026-12-24) | `framework/secrets.py`, forgejo config |
-| v0.18 | Tool-calling supervisor routing (§F-1): replaces `SupervisorDecision` structured output with `route_to_<worker>` tools returning `Command(goto=...)`; eliminates `_flatten_for_supervisor()` | built (2026-12-24) | `framework/graph_compiler.py`, tests |
-| v0.19 | Supervisor routing eval harness (§F-2): `supervisor_routing_eval.py` with `--model` JSON override; shared question set | built (2026-12-24) | `scripts/eval/supervisor_routing_eval.py`, `evals/questions.json` |
-| v0.20 | Nesting depth constraint (§F-3): `max_nesting` field on AgentConfig (default 3), enforced at compile time | built (2026-12-24) | `framework/config_schema.py`, `tests/test_supervisor_nesting.py` |
-| v0.21 | Hierarchical depth (§F-4): `configurable.depth` flows through nesting chain; precedence: configurable > agent default > sub-supervisor default | built (2026-12-24) | `framework/graph_compiler.py` |
-| v0.22 | Tool result protocol (§F-4): `ToolResult` dataclass, `@_bind_result` decorator, `validate_tool_results()` compile-time checker | built (2026-12-24) | `framework/tool_errors.py`, tests |
-| v0.23 | Scratch turn-state validation (§F-6): 2 SqliteSaver tests proving `scratch.turn` resets `hops` between questions | built (2026-12-24) | `tests/test_scratch_turn_state.py` |
-| v0.24 | Routing eval measurements: Qwen3.6-35B 21/24 (0% FINISH), Qwen3.8-27B 22/24 (0% FINISH). F-1, F-2, F-3 closed. | built (2026-12-24) | `scripts/eval/supervisor_routing_eval.py` |
-| v0.25 | `strategy: custom` routing tested; `validate_tool_results()` wired into graph compiler | built (2026-12-24) | `tests/test_model_router.py`, `framework/graph_compiler.py` |
-| v0.26 | Subgraph worker tool call events verified: `tool_start`/`tool_end` emitted in event stream, attributed to innermost worker | built (2026-12-26) | `framework/stream_events.py`, `tests/test_subgraph_tool_calls.py` |
-| v0.27 | Entrypoint DNS fix: `docker-entrypoint.sh` no longer overwrites `/etc/resolv.conf` when `FIX_DNS` is unset | built (2026-12-27) | `docker-entrypoint.sh` |
-| v0.28 | EventTranslator `agent` field in route events: translator includes `"agent"` when created with agent name | built (2026-12-28) | `framework/stream_events.py`, `framework/server.py` |
-| v0.29 | Static assets: logo served via `StaticFiles` mount at `/logo-default.jpg` | built (2026-12-28) | `framework/static/`, `framework/server.py` |
-| v0.30 | Source links fix (§17): `stream_events.py` unwraps `ToolResult` string, regex extracts `data` field for `candidates_from()` | built (2026-12-28) | `framework/stream_events.py` |
+### Recent releases
+
+| Version | Highlights |
+|---|---|
+| v0.30 | Source links — `stream_events.py` unwraps `ToolResult` string |
+| v0.29 | Static assets: logo via `StaticFiles` mount |
+| v0.28 | EventTranslator `agent` field in route events |
+| v0.27 | Entrypoint DNS fix |
+| v0.26 | Subgraph worker tool call events (`tool_start`/`tool_end`) |
+| v0.25 | `strategy: custom` routing tested |
+| v0.18 | Tool-calling supervisor routing — replaces structured output with `route_to_<worker>` tools |
+| v0.22 | `ToolResult` dataclass with `@_bind_result` decorator |
+| v0.14 | Runtime secrets — `secrets:` field validates required env vars |
 
 ## Milestones (early)
 
@@ -87,10 +83,7 @@ dropped every argument (v0.5); `guidebooks[].path` was not resolved relative to 
 nested supervisors did not receive the checkpointer, so `requires_approval` anywhere inside one failed at
 compile time (v0.8); the chat UI's SSE parser searched for `"\n\n"` but `sse_starlette` separates blocks with
 `"\r\n"`, so nothing ever rendered despite a clean 200 (v0.9). Most have regression tests; the chat-UI parser
-bug does not, because it lives in browser JS with no automated test. The general lessons are in `CLAUDE.md`.
-A router proxy that only checked for `"token"` events to detect a successful stream silently dropped all
-structured events (no `tool_start`, `tool_end`, or `route` were relayed through L.I.A.N.); the `seen_tokens` check
-was replaced with `seen_events` that sets True on any non-empty SSE block.
+bug does not, because it lives in browser JS with no automated test.
 
 ## Examples
 
@@ -99,7 +92,7 @@ All under `examples/`; each exists to prove one capability.
 | Example | Proves |
 |---|---|
 | `research-lookup` | Single agent with a native tool (`web_fetch`) and a skill — the first end-to-end agent |
-| `local-echo` | A local model through an OpenAI-compatible server (currently oMLX) |
+| `local-echo` | A local model through an OpenAI-compatible server |
 | `mcp-demo` | MCP tools over stdio |
 | `triage-supervisor` | Supervisor topology with two workers |
 | `curated-access-demo` | Three-layer tool allow/deny (§16) |
@@ -133,10 +126,10 @@ Each has no forcing function yet; none is a forgotten gap.
 - `tests/test_tool_registry.py::test_mcp_binding_over_real_http_transport` fails when no MCP HTTP server is listening:
   its reachability check reads a sandbox proxy's 502 ("nothing listening") as "reachable", so it fails instead of
   skipping. Understood, not fixed.
-- **The guards are retries, not guarantees.** `require_tool_use`, `require_worker` and the wrong-worker retry ask the model again once; a model can still answer without a tool or finish first, and oMLX ignores `tool_choice: required`. Measured effects are in `langgraph-agent-libby`'s and `langgraph-agent-opie`'s `PROJECT.md`.
+- **The guards are retries, not guarantees.** `require_tool_use`, `require_worker` and the wrong-worker retry ask the model again once; a model can still answer without a tool or finish first, and some local models ignore `tool_choice: required`. Measured effects are in consumer agent repositories.
 - `docs/design.md` narrates the design as it evolved and lags the code in places (§14 describes `strategy: custom` as a
   future escape hatch, though it is implemented). Where it disagrees with the code or this file, those win.
-- **Fast depth sidesteps the above for the cost of review.** In fast depth the worker's closing text is the answer and the supervisor is not called again; its rewrite was 44 of 70 s in one measured Libby question, and the worker's text matched it on the six questions compared (Libby's `PROJECT.md`). A worker's wrong answer then reaches the user unreviewed, and a question that needs two workers gets only the first one's answer.
+- **Fast depth sidesteps the above for the cost of review.** In fast depth the worker's closing text is the answer and the supervisor is not called again; a worker's wrong answer then reaches the user unreviewed, and a question that needs two workers gets only the first one's answer.
 - **The supervisor's answer still travels in `task`.** The FINISH rules in its prompt took defect runs from 11/44 to
   0/44 on a local 9B model, but that is a prompt, not a structural guarantee: a model that ignores it reproduces the
   problem, and rewording the same rules (instead of using the validated text) gave 3/44 defects.
@@ -159,8 +152,7 @@ Each has no forcing function yet; none is a forgotten gap.
    concept. **v0.11 adds a simplified Agent Card as structured JSON over REST** — one `GET /agents/{name}/card` endpoint
    returning a static card compiled at startup from the agent's config (`scope.covers`, worker descriptions, tool
    docstrings). No JSON-RPC, no Task lifecycle, no `Message`/`Part`/`Artifact` envelopes. Enough for discovery and routing
-   between sibling repos. Every caller and callee is a sibling repo under this project's control, so conformance has no
-   forcing function, and `graph_skill` is orthogonal to the wire protocol. **Full conformance with Google's A2A protocol
+   between sibling repos. **Full conformance with Google's A2A protocol
    revisited only when an externally built agent must interoperate.**
 
 **Conventions.**
@@ -178,4 +170,4 @@ All framework reliability items (F-1 through F-7) are built and closed.
 
 - **Should the supervisor's final answer stop travelling in `task`?** A separate plain-text final-answer step would remove the overloaded field, at the cost of one extra model call per turn. Revisit if the prompt fix proves fragile.
 - **Approval resume over `/stream`.** `/chat` has a `resume` field; `/stream` does not. Needs a check of whether an interrupt surfaces through `.astream()` at all.
-- **Is a retry the right way to make a small model look?** `require_tool_use` retries once; oMLX ignores `tool_choice: required`. Re-test when oMLX changes.
+- **Is a retry the right way to make a small model look?** `require_tool_use` retries once; some local models ignore `tool_choice: required`. Re-test when local model providers change.
