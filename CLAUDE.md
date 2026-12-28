@@ -9,11 +9,11 @@ design reference (`claude-agent-framework`) and its parent repo use.
 
 ## Nested supervisors: test at the real depth
 
-A one-level supervisor test is not a two-level supervisor test. A two-level supervisor test is not a three-level test. Every time `opie`'s streaming was tested, it was also tested through all three levels (`opie` → `network` → `dnswatch`), because a subgraph reports its entire message history to its parent at every level, and that repeats everything unless you deduplicate. The deduplication in `stream_events.py` was found by streaming Opie, not by any unit test. **When you add a worker to a supervisor, test it at the full nesting depth it will run at.** `tests/fixtures/nested_supervisor/` is the existing three-level fixture — use it, don't build a new one.
+A one-level supervisor test is not a two-level supervisor test. A two-level supervisor test is not a three-level test. A supervisor that chains multiple workers (e.g., supervisor → sub-supervisor → worker) was tested through all levels, because a subgraph reports its entire message history to its parent at every level, and that repeats everything unless you deduplicate. The deduplication in `stream_events.py` was found by streaming a real supervisor agent, not by any unit test. **When you add a worker to a supervisor, test it at the full nesting depth it will run at.** `tests/fixtures/nested_supervisor/` is the existing three-level fixture — use it, don't build a new one.
 
 ## Nesting depth is hard-limited (v0.21, §F-3)
 
-`max_nesting` (default 3, None for unlimited) is enforced at compile time. Exceeding it raises `ValueError` naming the chain path. Recommended: 1–2 levels. The live chain `opie → network → dnswatch` is exactly 3 deep. Deeper chains accumulate repeated message history per level, hitting context limits and risking undiscovered duplication bugs. `compile_agent_graph(depth=N)` tracks depth through the recursive compile chain — never change a worker's config without checking what depth it'll reach.
+`max_nesting` (default 3, None for unlimited) is enforced at compile time. Exceeding it raises `ValueError` naming the chain path. Recommended: 1–2 levels. A typical deep chain (supervisor → sub-supervisor → worker) is exactly 3 deep. Deeper chains accumulate repeated message history per level, hitting context limits and risking undiscovered duplication bugs. `compile_agent_graph(depth=N)` tracks depth through the recursive compile chain — never change a worker's config without checking what depth it'll reach.
 
 ## Depth scope and hierarchy (v0.22, §F-4)
 
@@ -29,15 +29,15 @@ levels with clear precedence:
 
 The UI's depth toggle passes `configurable.depth` through `_invoke_config()`, which flows
 via LangChain's contextvar to every level of the nesting chain. A sub-supervisor (e.g.,
-`network` inside `opie`) reads `configurable.depth` first, falls back to its own
+`sub-supervisor`) reads `configurable.depth` first, falls back to its own
 `default_depth`, and writes the resolved depth into `scratch` so `_route_from_worker` can
 read it after each worker completes.
 
-**Key implication:** the network sub-supervisor's `default_depth: fast` is hardcoded in
+**Key implication:** the sub-supervisor's `default_depth: fast` is hardcoded in
 its worker config and invisible to the UI. Even if the user picks "thorough" in the UI,
-only the top-level `opie` supervisor's internal routing changes (it may route to libby or
+only the top-level supervisor's internal routing changes (it may route to libby or
 another top-level worker after network returns). The network's internal routing to catalog,
-gatus, dnswatch etc. still follows its own `default_depth: fast` unless a per-request
+the available workers still follows its own `default_depth: fast` unless a per-request
 override is set.
 
 The `default_depth` field only applies to `graph: supervisor` agents. Non-supervisor
@@ -119,12 +119,8 @@ Call `validate_tool_results(tools)` at compile time to detect unmigrated tools.
 
 ## A supervisor's routing is tool-calling based — no prompt limits on worker names (v0.19+)
 
-The supervisor's routing uses tool-calling: each worker has a `route_to_<worker>` tool returning `Command(goto=...)`. The valid worker names live in the tool schema, not just the prompt. The model must invoke the correct tool to route — there's nothing to "misread" from prose. This resolves the abbreviation issue (`'dns'` for `'dnswatch'`) structurally: the model can't guess a name it didn't see in the schema. A retry is still applied for invalid names (abbreviation, typo). **When you add a worker, test it against every model the agent will use.** The `evals/supervisor_routing.py` script is the measurement tool — it accepts `--model`
-to override the supervisor's model, enabling cross-model comparison. The framework-level
-`scripts/eval/supervisor_routing_eval.py` (v0.20, F-2) is a self-contained harness that
-creates a minimal supervisor with synthetic workers, mocks the workers' internal logic,
-and isolates the supervisor's routing model for direct comparison. The shared question set
-in `evals/questions.json` provides a common baseline.
+The supervisor's routing uses tool-calling: each worker has a `route_to_<worker>` tool returning `Command(goto=...)`. The valid worker names live in the tool schema, not just the prompt. The model must invoke the correct tool to route — there's nothing to "misread" from prose. This resolves the abbreviation issue structurally: the model can't guess a name it didn't see in the schema. A retry is still applied for invalid names (abbreviation, typo). **When you add a worker, test it against every model the agent will use.** A routing eval script (supervisor_routing.py) is the measurement tool — it accepts `--model`
+to override the supervisor's model, enabling cross-model comparison. 
 
 **Measured (2026-12-24, rerun):** Qwen3.6-35B-A3B on heldout set (8 questions × 3 runs): 21/24 routing correct, 0% FINISH (first run was 24/24; variance on TLS/mTLS, sessions, check-services). Qwen3.8-27B-oQ4e-mtp: 22/24 correct, 0% FINISH (first run was 21/24, 4% FINISH on "check services"). Hard questions: TLS/mTLS, active sessions listing (both models miss these).
 
@@ -198,8 +194,8 @@ without testing the specific method.
 
 ## A model can be reliable at one task shape and unreliable at another — reliability isn't one number
 
-`qwen3.8` is a fine tool-caller (§3's MCP tests) and a fine chat model, but the first
-live run of the supervisor topology (§2) had it return a full sentence, then the
+A small model can be a fine tool-caller and a fine chat model, but the first
+live run of the supervisor topology had it return a full sentence, then the
 literal computed answer, in a structured `next` field meant to hold one of a fixed set
 of worker names — both syntactically valid JSON, both semantically wrong. Fixed by
 adding an explicit system prompt naming every valid `next` value. The
@@ -214,8 +210,8 @@ to a different task shape for the same model.
 The system-prompt fix above wasn't the whole story — it only fixed the supervisor's
 *first* call. The *second* call (after a worker had responded) kept failing with a
 bare word or an empty completion instead of JSON. Isolated completely outside
-LangGraph — a plain `[system, human, one AIMessage]` list sent to `qwen3.8.with_
-structured_output()` — reproduced it 6/6, proving it has nothing to do with graphs,
+LangGraph — a plain `[system, human, one AIMessage]` list sent to a local model's
+`.with_structured_output()` — reproduced it 6/6, proving it has nothing to do with graphs,
 retries, or this codebase's control flow: it's specifically **any** prior assistant-
 role turn in the message history, not just consecutive ones. `.with_retry()` does
 nothing for this — the same broken input produces the same broken output every
@@ -530,16 +526,7 @@ give this tier somewhere to live — that's manufacturing structure the rest of 
 framework doesn't use, not filling a real gap. Revisit only if an actual per-tool
 skill need shows up.
 
-## `example.com` returns a sandbox-proxy 403 in this dev environment — use an `apple.com` URL instead when live-testing `research-lookup` from a session like this one
 
-Confirmed by hand: `research-lookup "what's on example.com?"` (the exact command
-README.md documents) raised `httpx.ProxyError: 403 Forbidden` here — not a framework
-bug, the same documented sandbox-proxy allowlist behavior affecting any Claude-Code
-session with this kind of domain gate. `"what's on apple.com's homepage?"` works
-(`*.apple.com` is allowed by default in that kind of sandbox). Don't "fix" this by
-touching an allowlist — it's an environment property of *this dev session*, not
-something to carry into README's example, which is correct guidance for an end user
-with normal internet access.
 
 ## LangGraph's `ToolNode` runs sync tool calls in a worker thread, not the event loop — confirmed by hand, this is what makes the MCP sync bridge safe under `.astream()`
 
@@ -666,7 +653,7 @@ This is a real, load-bearing ordering constraint, not just a design note: two ag
 the *same* `--agents-dir`, one calling the other via `type: a2a`, can never work, because
 `build_app()` compiles every agent in one loop *before* `uvicorn.run()` even starts
 listening — the dependent agent's schema fetch has nothing to connect to yet. This is
-why `examples/agents/memory-demo` (the provider) and `examples/a2a-consumer/a2a-demo`
+why the provider agent and the consumer agent
 (the consumer) live in *separate* directories, served by two separate `serve`
 processes, the provider started first. True lazy resolution isn't a real fix either —
 `bind_tools()` needs a schema before the model can even be asked to consider calling
@@ -687,17 +674,15 @@ once you count the duplicated MCP servers.
 
 ## Docker Compose's `network_mode: "service:X"` shares a container's network namespace — the real fix for `127.0.0.1` not crossing container boundaries
 
-Sketched (not run — no Docker in this environment) in `docker-compose.yml`: `a2a-demo`'s
-config hardcodes `url: http://127.0.0.1:8000/...`, which only reaches `memory-provider`'s
-container if `a2a-consumer` has no network namespace of its own — `network_mode:
-"service:memory-provider"` is the real Compose feature for this (the same mechanism
+Sketched (not run — no Docker in this environment): an A2A consumer's config
+hardcodes `url: http://127.0.0.1:8000/...`, which only reaches the provider's
+container if the consumer has no network namespace of its own — `network_mode:
+"service:provider"` is the real Compose feature for this (the same mechanism
 sidecar containers use), not something invented for this case. Without it, `127.0.0.1`
-inside `a2a-consumer`'s own container means itself, not the other service — reaching
+inside the consumer's container means itself, not the other service — reaching
 another service normally needs its *service name* as the hostname instead, which would
 require the example's own config to be environment-aware. Sharing the network namespace
-avoids that, at the cost of both containers now sharing one port space (documented in
-the compose file: both ports are published on `memory-provider`, since `a2a-consumer`
-has no network stack of its own to publish from).
+avoids that, at the cost of both containers now sharing one port space.
 
 ## `guidebooks[].path` needed the same relative-path resolution `workers[].config` already gets — found live, by a real example, not by inspection
 
@@ -705,7 +690,7 @@ has no network stack of its own to publish from).
 relative to the *loading file's* directory, but `guidebooks[].path` was never added to
 that same treatment when `framework/guidebook.py` was built — every test up to that
 point used an absolute (`tmp_path`-based) path, so a path relative to the config file's
-own directory (`guidebooks/ops-triage.md`, exactly what a real config would naturally
+own directory (`guidebooks/my-guidebook.md`, exactly what a real config would naturally
 write) silently resolved relative to whatever the *process's* cwd happened to be
 instead, raising `FileNotFoundError` the instant the config was loaded from anywhere
 else. If you add a new config field that names a file path, check whether it needs
@@ -721,7 +706,7 @@ client lazily — no real embedding API call happens until something actually ca
 with no real embedding model reachable. `framework/guidebook.py`'s `_ensure_indexed`
 is different: if the store comes back empty, it calls `store.add_texts(sections)`
 *immediately*, during compilation — a real embedding call, not deferred. Confirmed by
-hand building `examples/ops-triage`'s real config: it compiled fine with no pulled
+hand building a real config: it compiled fine with no pulled
 embedding model right up until it had a `guidebooks:` entry, then failed at compile
 time with a real Ollama error. Any test exercising a real (not `models=`-overridden)
 compile of a `guidebooks:`-using config needs `framework.knowledge_base.init_embeddings`
@@ -747,7 +732,7 @@ not ground truth.
 
 ## Don't hardcode a specific embedding model name and assume a user has it pulled — ask, then adapt to whatever they actually got
 
-`examples/ops-triage`'s configs originally named `nomic-embed-text`. Live-testing with
+`my-agent`'s configs originally named `nomic-embed-text`. Live-testing with
 the user: they pulled `nomic-embed-text-v2-moe` instead (a different, real, valid
 embedding model, just not the one asked for) — the configs needed updating to match
 what was *actually* available, not the other way around. Same lesson as never assuming
@@ -989,42 +974,10 @@ other parts of the same codebase already use directly, don't assume the *same
 connection string* works identically through both — the new layer can have its own
 resolution rules the direct path never exercised.
 
-## `pypi.apple.com` is not a pure pass-through mirror of public PyPI — some of this project's exact pins don't exist on public PyPI at all
-
-Sanity-checking the built wheel installs cleanly, `python3 -m pip install
---index-url https://pypi.apple.com/simple dist/langgraph_agent_framework-*.whl`
-initially failed to resolve `langchain-google-vertexai==3.2.4` — looked at first like
-a real gap in what `pypi.apple.com` serves. It wasn't: the system `pip` in use was
-version 21.2.4 (Xcode's bundled Python 3.9, ~2021-era), and upgrading it to 26.0.1
-resolved that pin immediately, against the identical index, with no other change —
-confirming this was a legacy-client incompatibility, not a missing package. But a
-*separate* check, run with no `--index-url` at all (straight to real, public PyPI),
-turned up something that held up: public PyPI's own version history for
-`langchain-core` tops out around `0.4.0.dev0` — nothing resembling `1.6.3`, the exact
-pin this project has resolved successfully against `pypi.apple.com` for its entire
-duration. So `pypi.apple.com` genuinely does serve at least one package (very likely
-more of the fast-moving LangChain/LangGraph ecosystem this framework depends on)
-under a version number the real open-source project has never released — an
-Apple-internal build/fork sharing the public name, not a cache of it. Confirmed by
-direct evidence (a live query against real `pypi.org`), not inferred. Practical
-consequence: **this project's exact pins are not resolvable outside an Apple
-network at all** — building it there needs re-resolving dependencies against public
-PyPI from scratch (real version differences, potentially real API differences, not
-just an index-URL swap), a genuinely separate piece of work this repo hasn't done.
-Don't write "swap the index URL to build outside Apple's network" into a comment or
-doc again without confirming the exact pins actually exist on the target index first
-— the assumption that an internal PyPI proxy is always a strict superset/mirror of
-the public one is exactly the kind of thing to check, not assume, same as every
-other "confirmed by hand" entry in this file.
 
 ## A container runtime's own DNS relay can be dead while outbound DNS itself works fine — and the fix has to live in the entrypoint, not the Dockerfile
 
-Deploying this framework's own image (plus Libby's/Opie's, `platform-agent-infra`)
-under `vessel`, every hostname resolution *inside a running container* failed with
-`[Errno -3] Temporary failure in name resolution` — including `apple.com`, a
-hostname that definitely resolves, ruling out "the target doesn't exist" as the
-explanation. Confirmed by hand: `/etc/resolv.conf` inside the container pointed at
-vessel's own DNS relay address for that network (`192.168.64.5` here), and nothing
+Deploying this framework's own image (plus agents and their infrastructure)
 was listening there — but pointing `/etc/resolv.conf` at a real public resolver
 (`1.1.1.1`) directly, from inside the same container, resolved real hostnames
 correctly (both A and AAAA records) in milliseconds. So outbound UDP/53 itself was
@@ -1045,9 +998,9 @@ session before the actual layer (a bind-mounted runtime file) comes into view.
 
 ## `host.docker.internal` being documented as real doesn't mean it resolves on every install — confirmed false here, the hard way
 
-A container's own vendor docs (`vessel-desktop-doc`'s `networking.md`) stated
+A container's own vendor docs (`the container platform`'s `networking.md`) stated
 `host.docker.internal` forwards to the host's loopback interface, in both native and
-compat mode — reasonable to treat as settled. Live-testing Libby's real `/chat`
+compat mode — reasonable to treat as settled. Live-testing real `/chat`
 endpoint against a host-native Ollama surfaced `httpx.ConnectError: [Errno -3]
 Temporary failure in name resolution` trying to reach that exact hostname. Root
 cause: `host.docker.internal` is not a separate mechanism from ordinary DNS — it's
@@ -1069,9 +1022,9 @@ claim to.
 
 The supervisor's `next`-field system prompt (naming every valid worker exactly, see
 the earlier `qwen3.8` entry in this file) was built and confirmed against `qwen3.8`.
-Swapping the backing model to a different one (`Qwen3.5-9B-MLX-4bit`, via oMLX) hit
+Swapping the backing model to a different one (`Qwen3.5-9B-MLX-4bit`, via a local model server) hit
 the *same class* of failure again with that exact fix already in place: it returned
-`'dns'` instead of the required `'dnswatch'` — a plausible abbreviation, not a
+`'dns'` instead of the required `'the DNS worker'` — a plausible abbreviation, not a
 hallucinated field, and a different failure shape than what motivated the original
 fix (a full sentence or a computed answer in the field). Confirmed the existing
 safeguard was insufficient, not absent, before changing anything. Fixed by
@@ -1085,7 +1038,7 @@ unfilled template placeholder (`"[list of available files here]"`), once leaked
 internal reasoning text in the answer field itself. Decided not to chase this with
 further prompt engineering, since there's no small fixed set of correct values to
 enumerate and enforce the way `next` has — documented as an accepted reliability
-ceiling for this model on this task shape instead (`platform-agent-infra/PROJECT.md`
+ceiling for this model on this task shape instead (the platform's `PROJECT.md`
 §6). General lesson, extending this file's existing "reliability isn't one number"
 entry: it isn't one number *per model* either — a fix proven against one model, for
 one task shape, is a hypothesis to reconfirm, not a guarantee, the moment either the
@@ -1093,7 +1046,7 @@ model or the task shape changes.
 
 ## `OpenAIEmbeddings` tries to pre-count/truncate via `tiktoken` keyed on the model name — breaks immediately against any server serving a model `tiktoken` has never heard of
 
-Pointing `langchain_openai.OpenAIEmbeddings` at oMLX's `/v1/embeddings` (a real,
+Pointing `langchain_openai.OpenAIEmbeddings` at a local model server's `/v1/embeddings` (a real,
 working OpenAI-compatible endpoint, confirmed via raw `curl` first) with
 `model="all-MiniLM-L6-v2-4bit"` raised before the request ever left the process —
 `tiktoken` has no encoding for that name, since it's a real HuggingFace/MLX model id,
@@ -1112,7 +1065,7 @@ be an exact tiktoken-known string.
 
 Building §17's static chat UI, the browser-side SSE parser searched
 `buffer.indexOf("\n\n")` to find block boundaries — reasonable-looking, since every
-terminal dump of the raw stream (`curl -N` against both oMLX directly and this
+terminal dump of the raw stream (`curl -N` against both a local model server directly and this
 framework's own `/stream` endpoint) *visually* looked like plain blank lines between
 events. It wasn't: confirmed by reading `sse_starlette/sse.py` directly rather than
 trusting the terminal rendering, `EventSourceResponse.DEFAULT_SEPARATOR = "\r\n"`, so
@@ -1148,7 +1101,7 @@ ingestion pipeline), two genuinely separate things needed checking by hand rathe
 assuming either way: does `ChatOpenAI` accept real multimodal message content at all,
 and does a *tool's own return value* survive as one. Confirmed the first works
 cleanly: a plain `HumanMessage` with a `{"type": "image_url", ...}` content block,
-sent to a real local VLM (`Qwen3.5-9B-MLX-4bit` via oMLX, this framework's `provider:
+sent to a real local VLM (`Qwen3.5-9B-MLX-4bit` via a local model server, this framework's `provider:
 openai`), correctly answered "red" for a real, generated solid-red test image — a
 verifiable ground truth, not a lucky guess. The second is where it breaks: a real
 tool returning `[{"type": "image_url", ...}]`, wrapped in a real `ToolMessage`,
@@ -1207,13 +1160,13 @@ retry in a loop. Instead `framework/tool_errors.py` adds `ToolInputError` (a `Va
 LangGraph reads the exception type from that handler's first-parameter annotation and catches only that type, which is
 what makes this safe; plain exceptions still propagate (a test pins both). On a prompt that invites a bad path ("Show me
 what's inside the Artists folder."), 6 of 6 runs crashed before and 0 of 6 after, and every answer said the folder did
-not exist and named the real ones. The message is the whole mechanism, so make it say what is valid: Libby's tools
+not exist and named the real ones. The message is the whole mechanism, so make it say what is valid: an agent's tools
 list the entries of the nearest folder that does exist, cap the list, skip hidden files, and only ever list inside the
 media root, so a traversal attempt like `../sibling` reveals nothing above it.
 
 ## A supervisor chooses workers on their names alone unless you give them descriptions — and the description costs a little elsewhere
 
-Found with a real agent (Qwen3.5-9B via oMLX) whose workers were `libby-files` and `libby-media`. A question about
+Found with a real agent (Qwen3.5-9B via a local model server) whose workers had distinct names. A question about
 what tenant documents say went to `libby-files` in 12 of 12 runs (0 of 12 correct); that worker cannot read documents,
 said so, and the user got a refusal after 60 s. The supervisor prompt named the workers and nothing else, so a name
 was the only evidence it had. Renaming the search worker `libby-search` helped a little (first routing correct 18 of
@@ -1256,8 +1209,8 @@ nobody has yet opened this page in a browser.
 ## A subgraph reports its whole history to its parent at every level — so streaming a nested agent repeats everything unless you deduplicate
 
 The first events translator was written and tested against a one-level supervisor, and it looked right. Run against a
-real three-level agent (`opie` ��� `network` → `dnswatch`) it showed the same worker note five times and every tool call
-twice, attributed to `network` rather than `dnswatch`. Printing the raw `updates` stream with `subgraphs=True` showed why:
+real three-level supervisor chain (supervisor → sub-supervisor → worker) it showed the same worker note five times and every tool call
+twice, attributed to the sub-supervisor rather than the worker. Printing the raw `updates` stream with `subgraphs=True` showed why:
 when a subgraph finishes it emits one update to its parent, under its own node name, containing the **entire** message
 history so far, and its parent does the same to *its* parent, so each message arrives once per level. An interrupt is
 likewise reported by every level it passes through (three times for three levels). Fixes in `framework/stream_events.py`:
@@ -1278,24 +1231,24 @@ not break on subgraph events — a router agent must forward them as-is, not try
 
 Also found by the same run, unrelated to streaming: that agent's DNS tool failed inside its container
 (`[Errno -3]`), which no host-side test could show. A smoke test that checks a tool's *result*, not that something
-replied, is what exposed it (`platform-agent-infra/scripts/smoke.py`).
+replied, is what exposed it.
 
 ## A resolver that worked on one network can be blocked on another — and the container's default gateway answered on both
 
 The DNS entry above concluded "outbound UDP/53 itself was never blocked" from one test on one network, and the entrypoint hardcoded
 `nameserver 1.1.1.1`. It worked for a day, then every hostname lookup inside the containers failed again (`[Errno -3]`) with
 `/etc/resolv.conf` correctly saying `nameserver 1.1.1.1`, which looked like the entrypoint not running. It was running. Probing from
-inside the container (`platform-agent-infra/scripts/dns-probe.py`, one real DNS query per server) showed on that network: UDP/53 to
-1.1.1.1 and 8.8.8.8 **time out**, TCP to the same addresses **connects**, and the host's own resolvers and the vessel bridge gateway
-(`192.168.64.1`) **answer in 10 to 70 ms**. So this was neither vessel nor the entrypoint: the network allows only its own DNS, and a
+inside the container (a DNS probe script with one real query per server) showed on that network: UDP/53 to
+1.1.1.1 and 8.8.8.8 **time out**, TCP to the same addresses **connects**, and the host's own resolvers and the the container runtime bridge gateway
+(`192.168.64.1`) **answer in 10 to 70 ms**. So this was neither the container runtime nor the entrypoint: the network allows only its own DNS, and a
 conclusion drawn on another network did not travel. What was `[Errno -3]` for a hostname the host resolves fine was a reachability
 question for a specific server, answerable only by asking that server from where the container is.
 
 The entrypoint now writes the default gateway first (it forwards to whatever the host uses, so it follows the host between
 networks), `1.1.1.1` as a fallback, and `options timeout:2 attempts:2` so a dead first server costs seconds, not ten; `DNS_SERVERS`
 overrides. Caveat kept honest: that the gateway answers DNS is one observation on one machine, not a documented
-property of vessel. The regression that let this hide for a day: Opie's own tests run on the host and cannot see a container's
-resolver; only a check of the DNS tool's *result* from the deployed container (`smoke.py`) caught it.
+property of the container runtime. The regression that let this hide for a day: an agent's own tests run on the host and cannot see a container's
+resolver; only a check of the DNS tool's *result* from the deployed container (`a smoke test script`) caught it.
 
 That first gateway fix then failed in the deployed container, and for a reason its tests were built to be blind to. It found the
 gateway by running `ip route`; the republished base image has **no `ip` command** (`command -v ip` prints nothing), so the gateway
@@ -1309,7 +1262,7 @@ script works when the tool exists; for a script that runs in a minimal image, te
 
 ## Pushing
 
-Each of the five sibling repos has an `origin` on Forgejo (`git.wondernet.work/agent-platform/<repo>`); `git status -sb` shows how far `main` is ahead, and nothing pushes automatically. Commits push directly to `main` — no review, but CI runs on every push (the monolithic `build.yml` in `platform-agent-infra` tests ~392 unit tests then builds all three images). **All five repos are private.** This repo is the one planned to go public eventually, **but not this repository or its history**: the git history contains Apple-internal hostnames (`pypi.apple.com`, `docker.apple.com`) and a personal folder name used in a test fixture. The public version is a fresh-history export with the internal references removed (`../platform-agent-infra/PROJECT.md`, "Plan: a public release of the framework"); never change this repo's visibility.
+The framework is the only repo planned for public release. The public version is a fresh-history export with internal references removed.
 
 ## Entrypoint DNS fix (v0.28, 2026-12-27)
 
