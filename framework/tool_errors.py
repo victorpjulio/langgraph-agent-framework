@@ -246,9 +246,20 @@ def _ensure_tool_result(result: Any) -> ToolResult:
     This is the core conversion logic used by @_bind_result.
     Convention: strings are success data (tools return text/JSON results).
     None is a failure (tool returned nothing).
+    When a ToolResult(success=False, ...) is returned, convert it to a
+    string so LangGraph's ToolNode treats it as normal output (not an
+    exception). The model reads the error message and tries a different
+    tool or answers from what was found.
     """
     if isinstance(result, ToolResult):
-        return result
+        if result.success:
+            return result
+        # Tool failed — convert to string so ToolNode handles it normally
+        # (not as an exception that propagates up).
+        return ToolResult(success=False, error=result.error,
+                          error_type=result.error_type,
+                          retryable=result.retryable,
+                          data=tool_result_to_content(result))
     if result is None:
         return ToolResult(success=False, error="Tool returned no result")
     # Success case — wrap in ToolResult
