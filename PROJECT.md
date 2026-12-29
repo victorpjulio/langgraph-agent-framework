@@ -116,7 +116,7 @@ Each has no forcing function yet; none is a forgotten gap.
 - **Approval resume over `/stream` and in the chat UI.** `/chat` has a `resume` field; `/stream` does not, and whether an
   interrupt even surfaces through the token stream is unverified. An agent that pauses mid-stream just stops.
 - **Chat UI extras:** markdown rendering, history across a page reload, token streaming for single-graph agents (`events` mode shows their answer whole).
-- **`graph_skill`** (v0.10), **agent card / discovery** (v0.11), and conformance with Google's actual A2A protocol (Decision 6).
+- **Agent card / discovery** (v0.11), and conformance with Google's actual A2A protocol (Decision 6).
 - **Running outside the development network.** Resolved 2026-12-15: `Dockerfile` uses `python:3.11-slim-bookworm` from Docker Hub, `pyproject.toml` uses public PyPI, `uv.lock` re-resolved from scratch. Exact pins like `langchain-core==1.6.3` resolved successfully on public PyPI (verified by `uv lock --upgrade` and 392 unit tests passing). `docker-wheels/` directory exists but unused.
 - **`memory: true` across separate CLI runs.** The in-memory `Store` has no disk persistence and `recall` returns facts
   unranked; cross-process memory needs `--store-db` pointing at Postgres.
