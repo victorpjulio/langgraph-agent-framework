@@ -1,0 +1,9 @@
+name: leaf-worker
+model:
+  provider: anthropic
+  model: leaf-fake
+graph: single
+tools:
+  - gated_tool
+requires_approval:
+  - gated_tool

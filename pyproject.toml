@@ -1,0 +1,86 @@
+[project]
+name = "langgraph-agent-framework"
+version = "0.1.0"
+description = "A no-code, config-driven framework for building and running agents."
+requires-python = ">=3.11,<3.15"
+dependencies = [
+    # NOTE: exact-pinned per PROJECT.md's "Engineering conventions" (avoid floating
+    # ranges given LangGraph's API churn). Resolved via `uv sync` against live PyPI
+    # on 2026-09-19 — bump deliberately, one version at a time, not by widening back
+    # to a range.
+    "langgraph==1.2.11",
+    "langchain==1.4.2",
+    "langchain-core==1.9.6",
+    "langchain-anthropic==1.7.2",
+    "langchain-ollama==1.1.0",
+    "langchain-openai==1.6.2",
+    "langchain-mcp-adapters==0.3.2",
+    "langchain-google-genai==4.4.0",
+    "langchain-google-vertexai==3.3.0",
+    "langchain-aws==1.7.8",
+    "langgraph-checkpoint-sqlite==3.1.1",
+    "pydantic==2.13.5",
+    "pyyaml==6.0.3",
+    # §8 (v0.5) — added via `uv add` unpinned, then re-pinned exact per the
+    # same convention, resolved against live PyPI on 2026-09-22.
+    "fastapi==0.141.1",
+    "uvicorn[standard]==0.53.0",
+    "sse-starlette==3.4.11",
+    # §3 (v0.5) — the type: a2a tool binding's real HTTP client
+    # (tool_registry.py). Was previously only in the examples extra for
+    # research-lookup's tools.py; moved to core now that framework/ itself
+    # needs it too, rather than duplicating the same pin in two places.
+    "httpx==0.28.1",
+    # §8 (v0.6) — OIDC auth strategy's JWT/JWKS verification (framework/server.py).
+    # Added via `uv add` unpinned, then re-pinned exact per this file's own
+    # convention, resolved against live PyPI on 2026-09-22.
+    "pyjwt[crypto]==2.14.0",
+    # §9 (v0.6) — OTel span creation for the observability fallback path
+    # (framework/observability.py, used when LangSmith tracing isn't
+    # configured). Only the API surface is a core dependency — this
+    # framework calls get_tracer() and creates spans, but never configures
+    # a TracerProvider/exporter itself; that's the deploying application's
+    # decision, same "never pick a default silently" posture as everywhere
+    # else access/observability related in this repo.
+    "opentelemetry-api==1.44.0",
+    # §5/§13 (v0.7) — Postgres-backed checkpointer/Store, for real state
+    # sharing across multiple `serve` instances (SQLite/InMemoryStore only
+    # ever covered one process). psycopg[binary] over plain psycopg —
+    # bundles a compiled libpq rather than depending on one being present
+    # on the system, the more portable choice for a real deployment target.
+    # Added via `uv add` unpinned, then re-pinned exact per this file's own
+    # convention, resolved against live PyPI on 2026-09-23.
+    "langgraph-checkpoint-postgres==3.1.2",
+    "psycopg[binary]==3.3.6",
+    # §13 (v0.8) — the pgvector VectorStore backend for knowledge_base.py.
+    # Added via `uv add` unpinned, then re-pinned exact per this file's own
+    # convention, resolved against live PyPI on 2026-09-23.
+    "langchain-postgres==0.0.18",
+]
+
+[project.optional-dependencies]
+dev = [
+    # opentelemetry-sdk is dev-only: tests need a real TracerProvider +
+    # in-memory exporter to assert spans were actually created; the
+    # framework's own runtime code never imports the SDK, only the API.
+    "opentelemetry-sdk==1.44.0",
+    "pytest==9.1.1",
+]
+# examples/ itself is excluded from the wheel (Decision 1), but its own
+# dependencies beyond what framework/ already needs still go in this extra
+# rather than core. httpx moved to core dependencies above once
+# tool_registry.py (§3, A2A client) needed it too — research-lookup's
+# tools.py gets it from there now, nothing extra to declare here for it.
+examples = []
+
+[project.scripts]
+langgraph-agent = "framework.cli:main"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+# examples/, skills/, tests/, templates/, docs/ are deliberately excluded — see
+# PROJECT.md Decision 1 ("framework/ is the importable package").
+packages = ["framework"]

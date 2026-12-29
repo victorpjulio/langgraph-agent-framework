@@ -1,0 +1,16 @@
+name: mcp-demo
+model:
+  provider: anthropic
+  model: claude-sonnet-4-6
+fallback_model:
+  provider: ollama
+  model: qwen3.8   # reliable tool-caller — see docs/design.md, replaced llama3.2:1b
+graph: single
+tools:
+  - type: mcp
+    name: text-tools
+    command: python3
+    args:
+      # relative to wherever the CLI is invoked from — this repo's convention
+      # is to run from the repo root (see README.md's Usage section)
+      - examples/agents/mcp-demo/mcp_server.py

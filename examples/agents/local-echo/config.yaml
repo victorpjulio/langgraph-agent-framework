@@ -1,0 +1,17 @@
+name: local-echo
+model:
+  provider: openai
+  model: a local model name   # served by your local model server
+                                # local runtime is set up; not Ollama, despite this
+                                # example's original name.
+  kwargs:
+    base_url: ${LOCAL_ECHO_MODEL_BASE_URL:-http://localhost:8000/v1}
+    api_key: ${LOCAL_ECHO_MODEL_API_KEY:-not-set}   # override to your local model API key
+                                                      # (~/.omlx/settings.json's auth.api_key)
+                                                      # to actually run this live — a
+                                                      # placeholder default keeps this
+                                                      # example loadable with zero setup
+                                                      # for tests/fake-model runs, which
+                                                      # never reach the real network.
+graph: single           # built-in ReAct topology (§2) — no tools needed to prove
+                         # the local-model path works

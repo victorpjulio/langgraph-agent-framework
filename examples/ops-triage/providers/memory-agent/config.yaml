@@ -1,0 +1,12 @@
+name: memory-agent
+model:
+  provider: ollama    # entirely local, no credential needed
+  model: qwen3.8
+graph: single          # built-in ReAct topology (§2)
+memory: true            # §13 — Store-backed remember/recall
+a2a_skills:              # §3/§8 — exposed directly over HTTP, bypassing
+  - remember              # this agent's own model entirely
+  - recall
+# port: 8101 — named in docs/design.md's original sketch for standalone serving
+# (serve <agent> --port N), which isn't built yet; this agent is actually
+# reached at whatever port hosts examples/ops-triage/providers.

@@ -1,0 +1,9 @@
+name: memory-agent
+model:
+  provider: anthropic
+  model: claude-sonnet-4-6
+graph: single
+memory: true
+a2a_skills:
+  - remember
+  - recall

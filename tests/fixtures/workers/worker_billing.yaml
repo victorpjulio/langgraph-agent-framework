@@ -1,0 +1,4 @@
+name: billing-worker
+model:
+  provider: anthropic
+  model: worker-billing-fake

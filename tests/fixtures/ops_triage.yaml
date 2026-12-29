@@ -1,0 +1,43 @@
+name: ops-triage
+model:
+  provider: anthropic
+  model: claude-sonnet-4-6
+fallback_model:
+  provider: openai
+  model: gpt-4o-mini
+graph: single
+tools:
+  - splunk_search
+  - type: a2a
+    name: memory_recall
+    url: http://localhost:8101
+    skill: recall
+skills:
+  agent:
+    - local_guidebook
+    - execution_planning
+guidebooks:
+  # NOTE: docs/design.md's real ops-triage sketch (Decision 4) routes this
+  # guidebook's below-threshold fallback to the remote knowledge_base A2A
+  # tool above, not a local retriever — this fixture only exercises the
+  # local-retriever GuidebookConfig shape v0.4 actually builds; schema
+  # validation here doesn't require type: a2a to exist yet.
+  - path: ops-triage.md
+    retriever:
+      name: ops_triage_guidebook
+      backend: pgvector
+      connection_string: postgresql://localhost/ops_triage_test
+      embedding:
+        provider: openai
+        model: text-embedding-3-small
+knowledge_bases:
+  - name: ops_kb
+    backend: pgvector
+    connection_string: postgresql://localhost/ops_triage_test
+    embedding:
+      provider: openai
+      model: text-embedding-3-small
+memory: true
+a2a_skills:
+  - triage
+port: 8018

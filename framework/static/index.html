@@ -1,0 +1,871 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>L.I.A.N.</title>
+<style>
+  :root {
+    --bg: #f6f6f8;
+    --surface: #ffffff;
+    --surface-2: #f0f0f4;
+    --border: #dcdce2;
+    --text: #1a1a1f;
+    --text-muted: #6b6b74;
+    --text-dim: #8e8e98;
+    --accent: #2563eb;
+    --accent-subtle: #e8effd;
+    --success: #1a7f37;
+    --success-subtle: #e6f4ea;
+    --error: #b3261e;
+    --error-subtle: #fdecea;
+    --thinking: #8250df;
+    --user-bg: #2563eb;
+    --user-fg: #ffffff;
+    --radius: 10px;
+    --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif;
+    --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    font-family: var(--sans);
+    background: var(--bg);
+    color: var(--text);
+    height: 100vh;
+    display: flex;
+    flex-direction: column;
+  }
+  header {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 10px 16px;
+    background: var(--surface);
+    border-bottom: 1px solid var(--border);
+    flex-shrink: 0;
+  }
+  header h1 { font-size: 14px; font-weight: 600; margin: 0; white-space: nowrap; }
+  header select, header input, header button {
+    font-size: 13px;
+    padding: 5px 8px;
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    background: var(--bg);
+    color: var(--text);
+  }
+  header input[type="password"] { width: 150px; font-family: var(--mono); }
+  header button { cursor: pointer; }
+  header button:hover { background: var(--border); }
+  .spacer { flex: 1; }
+  #connection { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--text-muted); }
+  .status-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--text-dim); flex-shrink: 0; }
+  .status-dot.connected { background: var(--success); }
+  .status-dot.working { background: var(--accent); animation: pulse 1s infinite; }
+  .status-dot.disconnected { background: var(--error); }
+  header {
+    border-bottom: none;
+  }
+  .header-logo { height: 48px; width: auto; }
+  header select { color: var(--text); }
+  header select option { color: #1a1a1f; }
+  @keyframes pulse { 50% { opacity: 0.4; } }
+  #panel-toggle { display: none; }
+
+  .body { flex: 1; display: flex; min-height: 0; }
+  .chat { flex: 1; display: flex; flex-direction: column; min-width: 0; }
+  main {
+    flex: 1;
+    overflow-y: auto;
+    padding: 16px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+  .msg {
+    max-width: 75%;
+    padding: 8px 12px;
+    border-radius: var(--radius);
+    white-space: pre-wrap;
+    line-height: 1.45;
+    font-size: 14px;
+    overflow-wrap: anywhere;
+  }
+  .msg.user { align-self: flex-end; background: var(--user-bg); color: var(--user-fg); }
+  .msg.assistant { align-self: flex-start; background: var(--surface); border: 1px solid var(--border); }
+  .msg.error { align-self: flex-start; background: var(--error-subtle); color: var(--error); border: 1px solid var(--error); }
+
+  /* Rendered markdown (framework/static/index.html, parseMarkdown / renderMarkdown). pre-wrap is for plain text; rendered messages flow normally. */
+  .msg.md { white-space: normal; max-width: min(75%, 80ch); }
+  .msg.md.has-table { max-width: 100%; }
+  .md > :first-child { margin-top: 0; }
+  .md > :last-child { margin-bottom: 0; }
+  .md p { margin: 0 0 0.6em; }
+  .md h3, .md h4, .md h5, .md h6 { margin: 0.8em 0 0.4em; font-size: 1em; font-weight: 650; }
+  .md h3 { font-size: 1.08em; }
+  .md ul, .md ol { margin: 0 0 0.6em; padding-left: 1.4em; }
+  .md li { margin: 0.15em 0; }
+  .md li > ul, .md li > ol { margin: 0.2em 0 0; }
+  .md blockquote { margin: 0 0 0.6em; padding-left: 10px; border-left: 3px solid var(--border); color: var(--text-muted); }
+  .md hr { border: 0; border-top: 1px solid var(--border); margin: 0.8em 0; }
+  .md code { font-family: var(--mono); font-size: 0.92em; background: var(--surface-2); padding: 1px 4px; border-radius: 4px; }
+  .md pre { margin: 0 0 0.6em; padding: 8px 10px; background: var(--surface-2); border-radius: 6px; overflow-x: auto; white-space: pre; }
+  .md pre code { background: none; padding: 0; }
+  .md a { color: var(--accent); }
+  .md-table { overflow-x: auto; margin: 0 0 0.6em; }
+  .md table { border-collapse: collapse; font-size: 13px; }
+  .md th, .md td { border: 1px solid var(--border); padding: 4px 8px; vertical-align: top; text-align: left; overflow-wrap: anywhere; }
+  .md th { background: var(--surface-2); font-weight: 600; }
+  .md tbody tr:nth-child(even) { background: var(--surface-2); }
+  .md-plain { white-space: pre-wrap; }
+
+  .route-note { align-self: flex-start; font-size: 12px; color: var(--text-muted); max-width: 75%; overflow-wrap: anywhere; }
+  .route-note b { color: var(--accent); font-weight: 600; }
+  .thinking { align-self: flex-start; font-size: 13px; font-style: italic; color: var(--thinking); }
+  .thinking::after { content: ""; display: inline-block; width: 1.2em; text-align: left; animation: dots 1.2s steps(4) infinite; }
+  @keyframes dots { 0% { content: ""; } 25% { content: "."; } 50% { content: ".."; } 75% { content: "..."; } }
+
+  .tool-pill {
+    align-self: flex-start;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 16px;
+    padding: 4px 12px;
+    font-size: 12px;
+    color: var(--text-muted);
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    cursor: pointer;
+    transition: border-color 0.15s, background 0.15s;
+  }
+  .tool-pill:hover { border-color: var(--accent); background: var(--accent-subtle); }
+  .tool-pill .spinner {
+    width: 12px; height: 12px;
+    border: 2px solid var(--border);
+    border-top-color: var(--accent);
+    border-radius: 50%;
+    animation: spin 0.8s linear infinite;
+  }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  .tool-pill.done .spinner, .tool-pill.error .spinner { display: none; }
+  .tool-pill.done::before { content: "\2713"; color: var(--success); font-weight: 600; }
+  .tool-pill.error::before { content: "\2717"; color: var(--error); font-weight: 600; }
+
+  details.worker-note { align-self: flex-start; max-width: 75%; font-size: 12px; color: var(--text-muted); }
+  details.worker-note summary { cursor: pointer; }
+  details.worker-note > div.md { white-space: normal; }
+  details.worker-note > div { white-space: pre-wrap; margin-top: 4px; padding: 6px 10px; background: var(--surface-2); border-radius: 6px; overflow-wrap: anywhere; }
+
+  .sources { align-self: flex-start; font-size: 13px; max-width: 75%; overflow-wrap: anywhere; display: flex; flex-direction: column; gap: 2px; }
+  .sources .label { color: var(--text-muted); font-size: 12px; }
+  .sources a { color: inherit; }
+  .result-bar {
+    align-self: center;
+    font-size: 12px;
+    color: var(--text-muted);
+    border: 1px solid var(--border);
+    background: var(--surface);
+    border-radius: 16px;
+    padding: 4px 14px;
+  }
+
+  footer { display: flex; gap: 8px; padding: 12px 16px; background: var(--surface); border-top: 1px solid var(--border); flex-shrink: 0; }
+  footer textarea {
+    flex: 1; resize: none; font-family: var(--sans); font-size: 14px;
+    padding: 8px 10px; border: 1px solid var(--border); border-radius: 8px; height: 40px; max-height: 120px;
+  }
+  footer button:disabled { opacity: 0.5; cursor: default; }
+
+  /* Tool activity panel */
+  .panel-tools {
+    width: 340px; flex-shrink: 0;
+    display: flex; flex-direction: column;
+    background: var(--surface); border-left: 1px solid var(--border);
+    min-height: 0;
+  }
+  .panel-tools-header { display: flex; align-items: center; gap: 8px; padding: 12px 14px; border-bottom: 1px solid var(--border); }
+  .panel-tools-header h2 { margin: 0; font-size: 12px; letter-spacing: 0.08em; color: var(--text-muted); font-weight: 600; }
+  .badge { background: var(--accent-subtle); color: var(--accent); font-size: 11px; font-weight: 600; border-radius: 10px; padding: 1px 8px; }
+  .panel-tools-header .clear-btn { margin-left: auto; background: none; border: none; color: var(--text-dim); font-size: 12px; cursor: pointer; padding: 2px 6px; border-radius: 4px; }
+  .panel-tools-header .clear-btn:hover { color: var(--text-muted); background: var(--surface-2); }
+  .tool-feed { flex: 1; min-height: 0; overflow-y: auto; padding: 8px; display: flex; flex-direction: column; gap: 6px; }
+  .tool-feed-empty { flex: 1; display: flex; align-items: center; justify-content: center; color: var(--text-dim); font-size: 13px; text-align: center; padding: 40px 20px; }
+
+  .tool-card { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); overflow: hidden; flex-shrink: 0; animation: slideIn 0.2s ease-out; }
+  @keyframes slideIn { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
+  .tool-card.active { border-color: var(--accent); }
+  .tool-card.error { border-color: var(--error); }
+  .tool-card.flash { box-shadow: 0 0 0 2px var(--accent-subtle); }
+  .tool-card-header { display: flex; align-items: center; gap: 8px; padding: 8px 12px; cursor: pointer; user-select: none; }
+  .tool-card-header:hover { background: var(--surface-2); }
+  .tool-card-status { width: 18px; height: 18px; border-radius: 50%; display: flex; align-items: center; justify-content: center; flex-shrink: 0; font-size: 10px; font-weight: 700; }
+  .tool-card.active .tool-card-status { background: var(--accent-subtle); border: 2px solid var(--accent); }
+  .tool-card.active .tool-card-status::after { content: ""; width: 6px; height: 6px; border-radius: 50%; background: var(--accent); animation: pulse 1.2s ease-in-out infinite; }
+  .tool-card.done .tool-card-status { background: var(--success-subtle); color: var(--success); }
+  .tool-card.done .tool-card-status::after { content: "\2713"; }
+  .tool-card.error .tool-card-status { background: var(--error-subtle); color: var(--error); }
+  .tool-card.error .tool-card-status::after { content: "\2717"; }
+  .tool-card-info { flex: 1; min-width: 0; }
+  .tool-card-worker { font-size: 10px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.04em; color: var(--accent); margin-bottom: 1px; }
+  .tool-card-name { font-size: 12px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .tool-card-detail { font-size: 11px; color: var(--text-dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-top: 1px; }
+  .tool-card-time, .tool-card-duration { font-size: 10px; color: var(--text-dim); flex-shrink: 0; font-variant-numeric: tabular-nums; }
+  .tool-card-duration { background: var(--surface-2); padding: 1px 6px; border-radius: 4px; }
+  .tool-card-chevron { color: var(--text-dim); font-size: 10px; flex-shrink: 0; transition: transform 0.15s; }
+  .tool-card.expanded .tool-card-chevron { transform: rotate(90deg); }
+  .tool-card-body { display: none; border-top: 1px solid var(--border); }
+  .tool-card.expanded .tool-card-body { display: block; }
+  .tool-card-section { padding: 8px 12px; }
+  .tool-card-section + .tool-card-section { border-top: 1px solid var(--border); }
+  .tool-card-section-label { font-size: 10px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.5px; color: var(--text-dim); margin-bottom: 4px; }
+  .tool-card-section pre { margin: 0; background: var(--bg); padding: 8px 10px; border-radius: 4px; font-family: var(--mono); font-size: 11px; line-height: 1.5; color: var(--text-muted); white-space: pre-wrap; word-break: break-word; max-height: 300px; overflow-y: auto; }
+  .result-badge { display: inline-block; font-size: 10px; font-weight: 600; padding: 2px 6px; border-radius: 4px; margin-bottom: 6px; }
+  .result-badge.success { background: var(--success-subtle); color: var(--success); }
+  .result-badge.error { background: var(--error-subtle); color: var(--error); }
+
+  @media (max-width: 860px) {
+    #panel-toggle { display: inline-block; }
+    .panel-tools { display: none; }
+    .panel-tools.visible { display: flex; position: absolute; right: 0; top: 0; bottom: 0; width: 100%; z-index: 5; }
+    .body { position: relative; }
+  }
+</style>
+</head>
+<body>
+  <header>
+    <img src="/logo-default.jpg" alt="Framework" class="header-logo">
+
+    <select id="agent-select"><option value="">Loading agents…</option></select>
+    <select id="depth-select" hidden title="What happens after a worker answers. Fast: its answer is final. Thorough: the supervisor reads it, may ask again, and writes the answer. Shown only for a supervisor agent.">
+      <option value="fast" selected>Fast</option><option value="thorough">Thorough</option>
+    </select>
+    <span class="spacer"></span>
+    <button id="panel-toggle">Tools</button>
+    <span id="connection"><span class="status-dot" id="status-dot"></span><span id="status-text">Connecting…</span></span>
+  </header>
+  <div class="body">
+    <div class="chat">
+      <main id="messages"></main>
+      <footer>
+        <textarea id="prompt-input" placeholder="Message the agent… (Enter to send, Shift+Enter for a new line)"></textarea>
+        <button id="send-button">Send</button>
+      </footer>
+    </div>
+    <aside class="panel-tools" id="panel-tools">
+      <div class="panel-tools-header">
+        <h2>TOOL ACTIVITY</h2><span class="badge" id="tool-count">0</span>
+        <button class="clear-btn" id="clear-tools">Clear</button>
+      </div>
+      <div class="tool-feed" id="tool-feed"></div>
+    </aside>
+  </div>
+
+<script>
+// No build step, no framework — a single static file served by framework/server.py's own GET / route
+// (framework/static/index.html, PROJECT.md §17). The server sends structured events (mode "events",
+// framework/stream_events.py): route, tool_start, tool_end, worker_note, answer, error. The page never prints
+// model tokens, because for a supervisor those are JSON decisions, not text to read. All data goes in through
+// textContent, never innerHTML, since tool arguments and results are untrusted text.
+
+const state = { agents: [], selectedAgent: null, threadId: null, running: false, token: localStorage.getItem("lgaf-token") || "" };
+const tools = new Map();  // tool id -> {pill, card, startedAt}
+let emptyNote = null;     // the "no tool calls yet" placeholder, held directly rather than looked up by id
+
+const $ = (id) => document.getElementById(id);
+const el = {
+  agentSelect: $("agent-select"),
+  messages: $("messages"), prompt: $("prompt-input"), send: $("send-button"),
+  dot: $("status-dot"), statusText: $("status-text"),
+  feed: $("tool-feed"), count: $("tool-count"), clear: $("clear-tools"),
+  panel: $("panel-tools"), toggle: $("panel-toggle"),
+};
+
+const authHeaders = () => (state.token ? { Authorization: `Bearer ${state.token}` } : {});
+
+function make(tag, className, text) {
+  const node = document.createElement(tag);
+  if (className) node.className = className;
+  if (text !== undefined) node.textContent = text;
+  return node;
+}
+
+// ---- connection status ------------------------------------------------------------------------------------
+// "Connected" means the server answered GET /agents just now, not that a model is reachable.
+function setConnection(kind, text) {
+  el.dot.className = `status-dot ${kind}`;
+  el.statusText.textContent = text;
+}
+async function checkConnection() {
+  if (state.running) return;  // the run itself is the evidence; do not flicker the label mid-stream
+  try {
+    const res = await fetch("/agents", { headers: authHeaders(), cache: "no-store" });
+    if (res.status === 401 || res.status === 403) return setConnection("disconnected", "Not authorised — check the token");
+    if (!res.ok) return setConnection("disconnected", `Server error ${res.status}`);
+    setConnection("connected", "Connected");
+  } catch (err) {
+    setConnection("disconnected", "Disconnected");
+  }
+}
+
+// ==== markdown:begin ====
+// A small, safe markdown renderer for assistant answers. The page's rule stands: untrusted text goes in through textContent, never
+// innerHTML. So this does not produce HTML: it parses markdown into plain data (parseMarkdown), then builds DOM nodes with
+// createElement / createTextNode (renderMarkdown). Only these can appear: p, h3-h6, ul, ol, li, blockquote, pre, code, table and its
+// parts, hr, br, strong, em, and a. Links are http(s) only; no images; nothing in the input can become an element or an attribute.
+// Not supported on purpose: raw HTML (shown as text), images, reference links, footnotes, setext headings, underscore emphasis
+// (file names contain underscores: 2017_1040__540_05.jpg).
+
+const MD_MAX_CHARS = 50000;  // a longer message is shown as plain text: emphasis matching is not worth a slow page
+const MD_MAX_LINE = 2000;    // a longer line is never tested as a block start
+const MD_MAX_DEPTH = 4;      // nesting of inline emphasis and of block quotes
+
+function mdSplitRow(line) {
+  let s = line.trim();
+  if (s.startsWith("|")) s = s.slice(1);
+  if (s.endsWith("|") && !s.endsWith("\\|")) s = s.slice(0, -1);
+  const cells = []; let cur = "";
+  for (let i = 0; i < s.length; i++) {
+    if (s[i] === "\\" && s[i + 1] === "|") { cur += "|"; i++; }
+    else if (s[i] === "|") { cells.push(cur.trim()); cur = ""; }
+    else cur += s[i];
+  }
+  cells.push(cur.trim());
+  return cells;
+}
+
+function parseInline(s, depth = 0) {
+  const out = []; let buf = ""; let i = 0; let budget = 200000;  // bounds the work spent looking for closing markers
+  const n = s.length;
+  const flush = () => { if (buf) { out.push({ t: "text", s: buf }); buf = ""; } };
+  const closeStar = (from) => {  // index of a closing single "*" that is not part of "**" and does not follow a space
+    let j = from;
+    while (budget-- > 0 && (j = s.indexOf("*", j)) !== -1) {
+      if (j > from && s[j - 1] !== " " && s[j + 1] !== "*" && s[j - 1] !== "*") return j;
+      j++;
+    }
+    return -1;
+  };
+  while (i < n) {
+    const c = s[i];
+    if (c === "\\" && i + 1 < n && "\\`*_{}[]()#+-.!|>~".includes(s[i + 1])) { buf += s[i + 1]; i += 2; continue; }
+    if (c === "\n") { flush(); out.push({ t: "br" }); i++; continue; }
+    if (c === "`") {
+      let run = 1; while (s[i + run] === "`") run++;
+      const fence = "`".repeat(run); const end = s.indexOf(fence, i + run);
+      if (end > i + run) {
+        flush();
+        let code = s.slice(i + run, end);
+        if (code.length > 2 && code.startsWith(" ") && code.endsWith(" ")) code = code.slice(1, -1);
+        out.push({ t: "code", s: code }); i = end + run; continue;
+      }
+      buf += fence; i += run; continue;
+    }
+    if (c === "*" && depth < MD_MAX_DEPTH) {
+      if (s.startsWith("***", i)) {
+        const end = s.indexOf("***", i + 3);
+        if (end > i + 3 && s.slice(i + 3, end).trim()) { flush(); out.push({ t: "b", c: [{ t: "i", c: parseInline(s.slice(i + 3, end), depth + 1) }] }); i = end + 3; continue; }
+      }
+      if (s.startsWith("**", i)) {
+        const end = s.indexOf("**", i + 2);
+        if (end > i + 2 && s.slice(i + 2, end).trim()) { flush(); out.push({ t: "b", c: parseInline(s.slice(i + 2, end), depth + 1) }); i = end + 2; continue; }
+      } else if (s[i + 1] !== " " && s[i + 1] !== undefined) {
+        const end = closeStar(i + 1);
+        if (end > i + 1) { flush(); out.push({ t: "i", c: parseInline(s.slice(i + 1, end), depth + 1) }); i = end + 1; continue; }
+      }
+    }
+    if (c === "[" && depth < MD_MAX_DEPTH) {
+      const close = s.indexOf("]", i + 1);
+      if (close > i + 1 && s[close + 1] === "(") {
+        const paren = s.indexOf(")", close + 2);
+        if (paren > close + 2) {
+          const url = s.slice(close + 2, paren).trim().split(/\s+/)[0];
+          if (/^https?:\/\/[^\s<>"']+$/i.test(url)) {
+            flush(); out.push({ t: "a", href: url, c: parseInline(s.slice(i + 1, close), depth + 1) }); i = paren + 1; continue;
+          }
+        }
+      }
+    }
+    if (c === "h" && (s.startsWith("http://", i) || s.startsWith("https://", i)) && (i === 0 || !/[A-Za-z0-9]/.test(s[i - 1]))) {
+      let j = i; while (j < n && !/[\s<>"'`]/.test(s[j])) j++;
+      let url = s.slice(i, j).replace(/[.,;:!?)\]]+$/, "");
+      if (url.length > (s.startsWith("https://", i) ? 8 : 7)) { flush(); out.push({ t: "a", href: url, c: [{ t: "text", s: url }] }); i += url.length; continue; }
+    }
+    buf += c; i++;
+  }
+  flush();
+  return out;
+}
+
+function parseMarkdown(src, depth = 0) {
+  if (src.length > MD_MAX_CHARS) return [{ t: "plain", s: src }];
+  const lines = src.replace(/\r\n?/g, "\n").split("\n");
+  const blocks = []; let i = 0; const n = lines.length;
+  const short = (l) => l.length <= MD_MAX_LINE;
+  const listRe = /^(\s*)([-*+]|\d{1,9}[.)])\s+(.*)$/;
+  const hrRe = /^\s{0,3}([-*_])(\s*\1){2,}\s*$/;
+  const headRe = /^\s{0,3}(#{1,6})\s+(.*?)\s*#*\s*$/;
+  const fenceRe = /^\s{0,3}(```|~~~)\s*([\w+.-]*)\s*$/;
+  const sepRe = /^\s*\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)*\|?\s*$/;
+  const blank = (l) => l.trim() === "";
+  const startsTable = (k) => k + 1 < n && short(lines[k]) && short(lines[k + 1]) && lines[k].includes("|") && sepRe.test(lines[k + 1])
+    && lines[k + 1].includes("-") && mdSplitRow(lines[k]).length === mdSplitRow(lines[k + 1]).length;
+  const startsBlock = (k) => short(lines[k]) && (headRe.test(lines[k]) || fenceRe.test(lines[k]) || hrRe.test(lines[k]) || listRe.test(lines[k])
+    || /^\s{0,3}>/.test(lines[k]) || startsTable(k));
+  while (i < n) {
+    const line = lines[i];
+    if (blank(line)) { i++; continue; }
+    if (!short(line)) {  // never test a huge line against the block patterns
+      const para = [line]; i++;
+      while (i < n && !blank(lines[i]) && !startsBlock(i)) para.push(lines[i++]);
+      blocks.push({ t: "p", c: parseInline(para.join("\n")) }); continue;
+    }
+    let m;
+    if ((m = fenceRe.exec(line))) {
+      const body = []; i++;
+      while (i < n && !lines[i].trimStart().startsWith(m[1])) body.push(lines[i++]);
+      if (i < n) i++;
+      blocks.push({ t: "code", lang: m[2], s: body.join("\n") }); continue;
+    }
+    if ((m = headRe.exec(line))) { blocks.push({ t: "h", level: Math.min(6, Math.max(3, m[1].length + 2)), c: parseInline(m[2]) }); i++; continue; }
+    if (hrRe.test(line)) { blocks.push({ t: "hr" }); i++; continue; }
+    if (startsTable(i)) {
+      const head = mdSplitRow(line); const seps = mdSplitRow(lines[i + 1]);
+      const align = seps.map((c) => (c.startsWith(":") && c.endsWith(":") ? "center" : c.endsWith(":") ? "right" : c.startsWith(":") ? "left" : ""));
+      i += 2; const rows = [];
+      while (i < n && !blank(lines[i]) && short(lines[i]) && lines[i].includes("|")) {
+        const cells = mdSplitRow(lines[i++]);
+        while (cells.length < head.length) cells.push("");
+        rows.push(cells.slice(0, head.length).map((c) => parseInline(c)));
+      }
+      blocks.push({ t: "table", align, head: head.map((c) => parseInline(c)), rows }); continue;
+    }
+    if (/^\s{0,3}>/.test(line) && depth < MD_MAX_DEPTH) {
+      const inner = [];
+      while (i < n && /^\s{0,3}>/.test(lines[i])) inner.push(lines[i++].replace(/^\s{0,3}> ?/, ""));
+      blocks.push({ t: "quote", c: parseMarkdown(inner.join("\n"), depth + 1) }); continue;
+    }
+    if ((m = listRe.exec(line))) {
+      const items = [];
+      while (i < n) {
+        const lm = short(lines[i]) ? listRe.exec(lines[i]) : null;
+        if (lm) {
+          items.push({ depth: Math.min(3, Math.floor(lm[1].replace(/\t/g, "    ").length / 2)), ordered: /\d/.test(lm[2]), start: parseInt(lm[2], 10), text: lm[3] });
+          i++;
+        } else if (blank(lines[i]) && i + 1 < n && short(lines[i + 1]) && listRe.test(lines[i + 1])) i++;  // a blank line inside a list
+        else if (items.length && !blank(lines[i]) && /^\s{2,}\S/.test(lines[i]) && !startsBlock(i)) items[items.length - 1].text += "\n" + lines[i++].trim();
+        else break;
+      }
+      blocks.push({ t: "list", items: items.map((it) => ({ depth: it.depth, ordered: it.ordered, start: it.start, c: parseInline(it.text) })) }); continue;
+    }
+    const para = [line]; i++;
+    while (i < n && !blank(lines[i]) && !startsBlock(i)) para.push(lines[i++]);
+    blocks.push({ t: "p", c: parseInline(para.join("\n")) });
+  }
+  return blocks;
+}
+
+function renderInline(doc, parent, nodes) {
+  for (const nd of nodes) {
+    if (nd.t === "text") parent.appendChild(doc.createTextNode(nd.s));
+    else if (nd.t === "br") parent.appendChild(doc.createElement("br"));
+    else if (nd.t === "code") { const e = doc.createElement("code"); e.textContent = nd.s; parent.appendChild(e); }
+    else if (nd.t === "b" || nd.t === "i") { const e = doc.createElement(nd.t === "b" ? "strong" : "em"); renderInline(doc, e, nd.c); parent.appendChild(e); }
+    else if (nd.t === "a") {
+      const e = doc.createElement("a");
+      e.href = nd.href; e.target = "_blank"; e.rel = "noopener noreferrer";
+      renderInline(doc, e, nd.c); parent.appendChild(e);
+    }
+  }
+}
+
+function renderBlocks(doc, parent, blocks) {
+  for (const b of blocks) {
+    if (b.t === "plain") { const e = doc.createElement("div"); e.className = "md-plain"; e.textContent = b.s; parent.appendChild(e); }
+    else if (b.t === "p") { const e = doc.createElement("p"); renderInline(doc, e, b.c); parent.appendChild(e); }
+    else if (b.t === "h") { const e = doc.createElement(`h${b.level}`); renderInline(doc, e, b.c); parent.appendChild(e); }
+    else if (b.t === "hr") parent.appendChild(doc.createElement("hr"));
+    else if (b.t === "quote") { const e = doc.createElement("blockquote"); renderBlocks(doc, e, b.c); parent.appendChild(e); }
+    else if (b.t === "code") {
+      const pre = doc.createElement("pre"); const code = doc.createElement("code");
+      code.textContent = b.s; pre.appendChild(code); parent.appendChild(pre);
+    } else if (b.t === "table") {
+      const wrap = doc.createElement("div"); wrap.className = "md-table";
+      const table = doc.createElement("table"); const thead = doc.createElement("thead"); const hr = doc.createElement("tr");
+      b.head.forEach((cell, k) => { const th = doc.createElement("th"); if (b.align[k]) th.style.textAlign = b.align[k]; renderInline(doc, th, cell); hr.appendChild(th); });
+      thead.appendChild(hr); table.appendChild(thead);
+      const tbody = doc.createElement("tbody");
+      for (const row of b.rows) {
+        const tr = doc.createElement("tr");
+        row.forEach((cell, k) => { const td = doc.createElement("td"); if (b.align[k]) td.style.textAlign = b.align[k]; renderInline(doc, td, cell); tr.appendChild(td); });
+        tbody.appendChild(tr);
+      }
+      table.appendChild(tbody); wrap.appendChild(table); parent.appendChild(wrap);
+    } else if (b.t === "list") {
+      const stack = [];  // [{depth, list, lastItem}]
+      for (const it of b.items) {
+        while (stack.length && stack[stack.length - 1].depth > it.depth) stack.pop();
+        if (stack.length && stack[stack.length - 1].depth === it.depth && stack[stack.length - 1].ordered !== it.ordered) stack.pop();  // "1." then "-" is a new list
+        if (!stack.length || stack[stack.length - 1].depth < it.depth) {
+          const list = doc.createElement(it.ordered ? "ol" : "ul");
+          if (it.ordered && it.start > 1 && !stack.length) list.start = it.start;
+          (stack.length && stack[stack.length - 1].lastItem ? stack[stack.length - 1].lastItem : parent).appendChild(list);
+          stack.push({ depth: it.depth, ordered: it.ordered, list, lastItem: null });
+        }
+        const top = stack[stack.length - 1]; const li = doc.createElement("li");
+        renderInline(doc, li, it.c); top.list.appendChild(li); top.lastItem = li;
+      }
+    }
+  }
+}
+
+// Replaces the children of `container` with the rendered markdown. Returns true if a table was drawn (the message can use the full width).
+function renderMarkdown(doc, container, text) {
+  const blocks = parseMarkdown(String(text));
+  renderBlocks(doc, container, blocks);
+  return blocks.some((b) => b.t === "table");
+}
+// ==== markdown:end ====
+
+// ---- chat -------------------------------------------------------------------------------------------------
+function scrollDown() { el.messages.scrollTop = el.messages.scrollHeight; }
+function addMessage(role, text, markdown = false) {
+  // `markdown` is for the assistant's answer only: user text, errors and the approval prompt stay literal.
+  const div = make("div", `msg ${role}`);
+  if (markdown) {
+    div.classList.add("md");
+    if (renderMarkdown(document, div, text)) div.classList.add("has-table");
+  } else {
+    div.textContent = text;
+  }
+  el.messages.appendChild(div);
+  scrollDown();
+  return div;
+}
+
+function newConversation() {
+  // Minted client-side: /stream's events carry no thread_id back, and the checkpointer only needs a stable opaque
+  // string (PROJECT.md §17).
+  state.threadId = newThreadId();
+  el.messages.innerHTML = "";
+  clearTools();
+}
+
+async function loadAgents() {
+  try {
+    const res = await fetch("/agents", { headers: authHeaders() });
+    if (!res.ok) throw new Error(`GET /agents → ${res.status}`);
+    const data = await res.json();
+    // v0.11+: agents is an array of card summaries {name, description, categories}
+    // backward compatible: still works if it's an array of strings (old images)
+    state.agents = (Array.isArray(data.agents) && data.agents.length > 0 && typeof data.agents[0] === "object")
+      ? data.agents   // full cards: {name, description, categories}
+      : data.agents.map(n => ({ name: n, description: "", categories: [] }));
+    el.agentSelect.innerHTML = "";
+    if (state.agents.length === 0) {
+      el.agentSelect.innerHTML = '<option value="">No agents served</option>';
+      return;
+    }
+    for (const agent of state.agents) {
+      const opt = document.createElement("option");
+      opt.value = agent.name;
+      opt.textContent = agent.name;
+      // Full description in tooltip for hover
+      let fullLabel = agent.name;
+      if (agent.description) fullLabel += ` — ${agent.description}`;
+      if (agent.categories && agent.categories.length) fullLabel += ` [${agent.categories.join(", ")}]`;
+      opt.title = fullLabel;
+      el.agentSelect.appendChild(opt);
+    }
+    state.selectedAgent = state.agents.find(a => a.name === "lian") || state.agents[0];
+    el.agentSelect.value = state.selectedAgent.name;
+    await applyAgentInfo(state.selectedAgent);
+    newConversation();
+    setConnection("connected", "Connected");
+  } catch (err) {
+    el.agentSelect.innerHTML = '<option value="">Failed to load agents</option>';
+    setConnection("disconnected", `Could not reach /agents: ${err.message}`);
+  }
+}
+
+// ---- tool activity ----------------------------------------------------------------------------------------
+function clock(d) { return d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" }); }
+function ms(n) { return n < 1000 ? `${Math.round(n)}ms` : `${(n / 1000).toFixed(1)}s`; }
+function argSummary(args) {
+  const entries = Object.entries(args || {});
+  if (!entries.length) return "";
+  const [k, v] = entries[0];
+  return `${k}: ${typeof v === "string" ? v : JSON.stringify(v)}`;
+}
+function section(label, child) {
+  const s = make("div", "tool-card-section");
+  s.appendChild(make("div", "tool-card-section-label", label));
+  s.appendChild(child);
+  return s;
+}
+function updateCount() { el.count.textContent = String(el.feed.querySelectorAll(".tool-card").length); }
+function clearTools() {
+  tools.clear();
+  el.feed.innerHTML = "";
+  emptyNote = make("div", "tool-feed-empty", "Tool calls appear here as the agent makes them.");
+  el.feed.appendChild(emptyNote);
+  updateCount();
+}
+
+function toolStart(p) {
+  if (emptyNote) { emptyNote.remove(); emptyNote = null; }
+  const label = p.worker ? `${p.worker}: ${p.name}` : p.name;
+  const started = new Date();
+
+  const pill = make("div", "tool-pill");
+  pill.appendChild(make("span", "spinner"));
+  pill.appendChild(make("span", "", label));
+  el.messages.appendChild(pill);
+
+  const card = make("div", "tool-card active");
+  const head = make("div", "tool-card-header");
+  head.appendChild(make("div", "tool-card-status"));
+  const info = make("div", "tool-card-info");
+  if (p.worker) info.appendChild(make("div", "tool-card-worker", p.worker));
+  info.appendChild(make("div", "tool-card-name", p.name));
+  info.appendChild(make("div", "tool-card-detail", argSummary(p.args)));
+  head.appendChild(info);
+  head.appendChild(make("span", "tool-card-time", clock(started)));
+  const duration = make("span", "tool-card-duration", "…");
+  head.appendChild(duration);
+  head.appendChild(make("span", "tool-card-chevron", "▶"));
+  const body = make("div", "tool-card-body");
+  body.appendChild(section("Input", make("pre", "", JSON.stringify(p.args ?? {}, null, 2))));
+  card.appendChild(head);
+  card.appendChild(body);
+  head.addEventListener("click", () => card.classList.toggle("expanded"));
+  el.feed.appendChild(card);
+  el.feed.scrollTop = el.feed.scrollHeight;
+  pill.addEventListener("click", () => {
+    if (window.matchMedia("(max-width: 860px)").matches) el.panel.classList.add("visible");
+    card.classList.add("expanded", "flash");
+    card.scrollIntoView({ block: "nearest", behavior: "smooth" });
+    setTimeout(() => card.classList.remove("flash"), 1200);
+  });
+  tools.set(p.id, { pill, card, body, duration, startedAt: started.getTime() });
+  updateCount();
+  scrollDown();
+}
+
+function toolEnd(p) {
+  const t = tools.get(p.id);
+  if (!t) return;
+  const cls = p.ok ? "done" : "error";
+  t.pill.classList.add(cls);
+  t.card.classList.remove("active");
+  t.card.classList.add(cls);
+  t.duration.textContent = ms(Date.now() - t.startedAt);
+  const result = make("div");
+  result.appendChild(make("span", `result-badge ${p.ok ? "success" : "error"}`, p.ok ? "OK" : "ERROR"));
+  result.appendChild(make("pre", "", p.content || "(empty)"));
+  t.body.appendChild(section("Result", result));
+}
+
+// ---- streaming --------------------------------------------------------------------------------------------
+// The browser's EventSource cannot send a POST body, so this reads fetch()'s stream and parses the SSE wire
+// format itself. sse_starlette separates lines with "\r\n", which never contains "\n\n", so normalise first
+// (CLAUDE.md records the hours this cost).
+// ==== threadid:begin ====
+// A new conversation id. `crypto.randomUUID` exists only in a secure context (https or localhost): over plain http://<LAN address>:8001/ it is undefined and the page
+// failed at startup with "crypto.randomUUID is not a function" (2026-10-18, when the agents were first published on a network address). `getRandomValues` works in any
+// context; Math.random is the last resort, which is acceptable here because the id names a conversation and is not a secret. `cryptoObj` is a parameter for the test.
+function newThreadId(cryptoObj = (typeof crypto !== "undefined" ? crypto : undefined)) {
+  if (cryptoObj && typeof cryptoObj.randomUUID === "function") return cryptoObj.randomUUID();
+  const b = new Uint8Array(16);
+  if (cryptoObj && typeof cryptoObj.getRandomValues === "function") cryptoObj.getRandomValues(b);
+  else for (let i = 0; i < 16; i++) b[i] = Math.floor(Math.random() * 256);
+  b[6] = (b[6] & 0x0f) | 0x40;  // version 4
+  b[8] = (b[8] & 0x3f) | 0x80;  // variant 10xx
+  const h = Array.from(b, (x) => x.toString(16).padStart(2, "0")).join("");
+  return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20)}`;
+}
+// ==== threadid:end ====
+
+// ==== sources:begin ====
+// The files an answer names, as links. The server makes the URLs (framework/file_links.py); this only refuses any that are not a same-origin
+// /files/ path, so nothing in an event can become a javascript: or off-site link. Returns [{href, text}].
+function sourceLinks(items) {
+  const out = [];
+  for (const it of Array.isArray(items) ? items : []) {
+    if (!it || typeof it.url !== "string" || !/^\/files\/[^/\s]+\//.test(it.url)) continue;
+    const page = Number.isInteger(it.page) && it.page > 0 ? ` · page ${it.page}` : "";
+    out.push({ href: it.url, text: `${String(it.path || it.name || "file")}${page}` });
+  }
+  return out;
+}
+// ==== sources:end ====
+
+// ==== depth:begin ====
+// What the Depth menu looks like for an agent, from GET /agents/<name>: shown only for a supervisor, starting at that agent's own default.
+function depthMenuFor(info) {
+  if (!info || info.graph !== "supervisor") return { visible: false, value: "fast", labels: { fast: "Fast", thorough: "Thorough" } };
+  const hops = info.max_hops == null ? "any number of times" : `up to ${info.max_hops} time${info.max_hops === 1 ? "" : "s"}`;
+  return {
+    visible: true,
+    value: info.default_depth === "thorough" ? "thorough" : "fast",
+    labels: { fast: "Fast: one worker, answer as written", thorough: `Thorough: may re-ask ${hops}, then rewrites (slower)` },
+  };
+}
+// ==== depth:end ====
+
+async function applyAgentInfo(name) {
+  let info = null;
+  try {
+    const res = await fetch(`/agents/${encodeURIComponent(name)}`, { headers: authHeaders() });
+    if (res.ok) info = await res.json();
+  } catch (err) { /* the menu is then hidden: nothing is sent for an agent whose kind is unknown */ }
+  const menu = depthMenuFor(info);
+  const select = $("depth-select");
+  for (const option of select.options) option.textContent = menu.labels[option.value];
+  select.value = menu.value;
+  select.hidden = !menu.visible;
+}
+
+// Sent only while the menu is shown: a single-graph agent ignores depth anyway.
+function depthField() {
+  const select = $("depth-select");
+  return select.hidden ? {} : { depth: select.value };
+}
+
+async function streamEvents(prompt, handle) {
+  const agent = state.selectedAgent?.name || state.selectedAgent;
+  const res = await fetch(`/agents/${encodeURIComponent(agent)}/stream`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", ...authHeaders() },
+    body: JSON.stringify({ prompt, thread_id: state.threadId, mode: "events", ...depthField() }),
+  });
+  if (!res.ok || !res.body) {
+    const detail = await res.text().catch(() => "");
+    throw new Error(`POST /stream → ${res.status}${detail ? `: ${detail}` : ""}`);
+  }
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+  for (;;) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, { stream: true }).replace(/\r\n/g, "\n");
+    let sep;
+    while ((sep = buffer.indexOf("\n\n")) !== -1) {
+      const block = buffer.slice(0, sep);
+      buffer = buffer.slice(sep + 2);
+      let name = "message", data = "";
+      for (const line of block.split("\n")) {
+        if (line.startsWith("event:")) name = line.slice(6).trim();
+        else if (line.startsWith("data:")) data += line.slice(5).trim();
+      }
+      handle(name, data ? JSON.parse(data) : {});
+    }
+  }
+}
+
+async function sendMessage() {
+  const prompt = el.prompt.value.trim();
+  if (!prompt || !state.selectedAgent || state.running) return;
+  el.prompt.value = "";
+  el.send.disabled = true;
+  state.running = true;
+  const agent = state.selectedAgent?.name || state.selectedAgent;
+  setConnection("working", `Working with ${agent}…`);
+  addMessage("user", prompt);
+
+  const started = Date.now();
+  let toolCalls = 0, answered = false, failed = false;
+  let thinking = make("div", "thinking", "Thinking");
+  el.messages.appendChild(thinking);
+  // The "Thinking" line always sits last in the chat, so each new item is inserted before it.
+  const put = (node) => { el.messages.insertBefore(node, thinking); scrollDown(); };
+  const dropThinking = () => { if (thinking) { thinking.remove(); thinking = null; } };
+
+  try {
+    await streamEvents(prompt, (event, p) => {
+      if (event === "route") {
+        const note = make("div", "route-note");
+        // Accept both "worker" (native framework) and "agent" (Lian router) keys
+        const worker = p.worker ?? p.agent ?? "?";
+        note.appendChild(make("b", "", `→ ${worker}`));
+        note.appendChild(document.createTextNode(p.task ? `  ${p.task}` : ""));
+        put(note);
+      } else if (event === "tool_start") {
+        toolCalls += 1;
+        toolStart(p);
+        if (thinking) el.messages.appendChild(thinking);  // keep it last
+      } else if (event === "tool_end") {
+        toolEnd(p);
+      } else if (event === "worker_note") {
+        const d = make("details", "worker-note");
+        d.appendChild(make("summary", "", `${p.worker} reported`));
+        const body = make("div", "md");
+        renderMarkdown(document, body, p.content);
+        d.appendChild(body);
+        put(d);
+      } else if (event === "answer") {
+        answered = true;
+        dropThinking();
+        addMessage("assistant", p.content || "(empty answer)", true);
+      } else if (event === "sources") {
+        const links = sourceLinks(p.items);
+        if (links.length) {
+          const box = make("div", "sources");
+          box.appendChild(make("span", "label", links.length === 1 ? "File" : "Files"));
+          for (const l of links) {
+            const a = make("a", "", l.text);
+            a.href = l.href; a.target = "_blank"; a.rel = "noopener noreferrer";
+            box.appendChild(a);
+          }
+          put(box);
+        }
+      } else if (event === "interrupt") {
+        dropThinking();
+        addMessage("assistant", `The agent paused and is waiting for approval:\n${JSON.stringify(p.value, null, 2)}`);
+      } else if (event === "error") {
+        failed = true;
+        dropThinking();
+        addMessage("error", p.message);
+      }
+    });
+    dropThinking();
+    if (answered || failed) {
+      const secs = ((Date.now() - started) / 1000).toFixed(1);
+      el.messages.appendChild(make("div", "result-bar", `${failed ? "Failed" : "Done"} — ${toolCalls} tool call${toolCalls === 1 ? "" : "s"} — ${secs}s`));
+      scrollDown();
+    }
+    state.running = false;
+    await checkConnection();
+  } catch (err) {
+    dropThinking();
+    addMessage("error", `Stream error: ${err.message}`);
+    state.running = false;
+    setConnection("disconnected", "Disconnected");
+  } finally {
+    state.running = false;
+    el.send.disabled = false;
+  }
+}
+
+el.agentSelect.addEventListener("change", () => {
+  const name = el.agentSelect.value;
+  // Find the full card object (not just the name string)
+  const card = state.agents.find(a => a.name === name);
+  state.selectedAgent = card || { name };
+  applyAgentInfo(state.selectedAgent);
+  newConversation();
+});
+el.send.addEventListener("click", sendMessage);
+el.clear.addEventListener("click", clearTools);
+el.toggle.addEventListener("click", () => el.panel.classList.toggle("visible"));
+el.prompt.addEventListener("keydown", (e) => {
+  if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); sendMessage(); }
+});
+
+clearTools();
+loadAgents();
+setInterval(checkConnection, 8000);
+</script>
+</body>
+</html>

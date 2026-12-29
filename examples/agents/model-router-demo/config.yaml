@@ -1,0 +1,18 @@
+name: model-router-demo
+graph: single
+model_router:
+  strategy: criteria
+  candidates:
+    - provider: ollama
+      model: qwen3.8
+      context_window: 32000
+      speed_tier: fast
+      supports_tools: false
+      handles: [simple, summarize, translate]
+      default: true          # exactly one candidate must set this
+    - provider: anthropic
+      model: claude-sonnet-4-6
+      context_window: 200000
+      speed_tier: medium
+      supports_tools: false
+      handles: [complex, code, debug, refactor]

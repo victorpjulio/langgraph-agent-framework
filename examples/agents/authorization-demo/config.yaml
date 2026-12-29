@@ -1,0 +1,17 @@
+name: authorization-demo
+model:
+  provider: ollama          # entirely local, no credential needed — see docs/design.md §15
+  model: qwen3.8
+graph: single
+authorizer: examples.authorization_demo.authorizer:NOTEBOOK_AUTHORIZER
+tools:
+  - name: read_notebook
+    authorization:
+      resource_type: notebook
+      action: viewer
+      resource_id_from: notebook_id
+  - name: delete_notebook
+    authorization:
+      resource_type: notebook
+      action: owner
+      resource_id_from: notebook_id

@@ -1,0 +1,8 @@
+extends: base.yaml
+name: child-agent
+fallback_model:
+  provider: openai
+  model: gpt-4o-mini
+tools:
+  - web_search
+  - calculator

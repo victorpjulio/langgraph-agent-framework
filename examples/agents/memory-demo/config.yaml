@@ -1,0 +1,9 @@
+name: memory-demo
+model:
+  provider: ollama    # entirely local, no credential needed
+  model: qwen3.8
+graph: single          # built-in ReAct topology (§2)
+memory: true            # §13 — Store-backed remember/recall, opt-in per agent
+a2a_skills:              # §3/§8 — exposes these two tools directly over HTTP,
+  - remember              # bypassing this agent's own model entirely, for
+  - recall                # a2a-demo (or anyone) to call as a remote skill

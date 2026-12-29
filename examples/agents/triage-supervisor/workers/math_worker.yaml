@@ -1,0 +1,4 @@
+name: math-worker
+model:
+  provider: ollama
+  model: qwen3.8

@@ -1,0 +1,4 @@
+name: research-worker
+model:
+  provider: ollama
+  model: qwen3.8

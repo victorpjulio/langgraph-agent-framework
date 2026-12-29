@@ -1,0 +1,9 @@
+name: approval-agent
+model:
+  provider: anthropic
+  model: claude-sonnet-4-6
+graph: single
+tools:
+  - send_email
+requires_approval:
+  - send_email
