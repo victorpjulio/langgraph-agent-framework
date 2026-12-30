@@ -374,8 +374,9 @@ def test_store_context_dispatches_to_postgres_and_calls_setup(monkeypatch):
             calls["setup"] = True
 
     @contextmanager
-    def fake_from_conn_string(conn_string):
+    def fake_from_conn_string(conn_string, *, index=None):
         assert conn_string == "postgresql://user@host:5432/db"
+        assert index is None  # default: no index
         yield FakeStore()
 
     monkeypatch.setattr(cli.PostgresStore, "from_conn_string", fake_from_conn_string)
@@ -384,6 +385,29 @@ def test_store_context_dispatches_to_postgres_and_calls_setup(monkeypatch):
         assert isinstance(store, FakeStore)
 
     assert calls["setup"] is True
+
+
+def test_store_context_with_vector_index_passes_index_to_postgres_store(monkeypatch):
+    from contextlib import contextmanager
+
+    calls = {"setup": False, "index": None}
+
+    class FakeStore:
+        def setup(self):
+            calls["setup"] = True
+
+    @contextmanager
+    def fake_from_conn_string(conn_string, *, index=None):
+        calls["index"] = index
+        yield FakeStore()
+
+    monkeypatch.setattr(cli.PostgresStore, "from_conn_string", fake_from_conn_string)
+
+    with cli._store_context("postgresql://user@host:5432/db", index_dims=1536) as store:
+        assert isinstance(store, FakeStore)
+
+    assert calls["setup"] is True
+    assert calls["index"] == {"dims": 1536}
 
 
 def test_store_context_none_yields_a_real_in_memory_store():

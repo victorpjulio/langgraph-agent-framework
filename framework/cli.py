@@ -56,7 +56,7 @@ from langgraph.checkpoint.base import BaseCheckpointSaver
 from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.checkpoint.postgres import PostgresSaver
 from langgraph.checkpoint.sqlite import SqliteSaver
-from langgraph.store.base import BaseStore
+from langgraph.store.base import BaseStore, IndexConfig
 from langgraph.store.memory import InMemoryStore
 from langgraph.store.postgres import PostgresStore
 from langgraph.types import Command
@@ -115,7 +115,7 @@ def _checkpointer_context(checkpoint_db: str | None):
 
 
 @contextmanager
-def _store_context(store_db: str | None):
+def _store_context(store_db: str | None, *, index_dims: int | None = None):
     """No SQLite backend for the `Store` at all, deliberately — LangGraph
     itself doesn't ship one, so the only real choices are in-memory or
     Postgres (unlike the checkpointer, which has both). `store_db` omitted
@@ -128,11 +128,18 @@ def _store_context(store_db: str | None):
 
     Same `.setup()` requirement as `PostgresSaver` — confirmed by hand,
     `PostgresStore.setup()`'s own docstring uses the identical "MUST be
-    called directly" language."""
+    called directly" language.
+
+    `index_dims` (v0.13): if set, creates a `PostgresIndexConfig(dims=index_dims)`
+    on the store, enabling vector search in the Postgres-backed store. Without
+    an embedding function configured, `recall()` returns all items unranked
+    (same as in-memory). The index is what enables semantic ranking once
+    embeddings are wired up."""
     if store_db is None:
         yield InMemoryStore()
     elif _is_postgres_uri(store_db):
-        with PostgresStore.from_conn_string(store_db) as store:
+        index = IndexConfig(dims=index_dims) if index_dims else None
+        with PostgresStore.from_conn_string(store_db, index=index) as store:
             store.setup()
             yield store
     else:
@@ -309,6 +316,16 @@ def main(argv: list[str] | None = None) -> None:
         "after). No SQLite option; Postgres or in-memory only.",
     )
     run_parser.add_argument(
+        "--store-index",
+        default=None,
+        type=int,
+        help="§13 (v0.13): vector index dimension for --store-db Postgres store "
+        "(e.g. 1536 for OpenAI text-embedding-3-small, 384 for bge-small). "
+        "Enables vector search; without an embedding function the recall tool "
+        "returns all items unranked — this creates the index and is the first "
+        "step toward semantic ranking.",
+    )
+    run_parser.add_argument(
         "--identity",
         default=None,
         help="§15: subject for configurable.identity — required if a bound tool "
@@ -348,6 +365,14 @@ def main(argv: list[str] | None = None) -> None:
         "true) shared across multiple serve instances — omit for "
         "in-memory-only (real within this server's lifetime, gone on "
         "restart, never shared across replicas). No SQLite option.",
+    )
+    serve_parser.add_argument(
+        "--store-index",
+        default=None,
+        type=int,
+        help="§13 (v0.13): vector index dimension for --store-db Postgres store "
+        "(e.g. 1536 for OpenAI text-embedding-3-small, 384 for bge-small). "
+        "Enables vector index in the Postgres-backed store.",
     )
     serve_parser.add_argument(
         "--auth",
@@ -405,7 +430,7 @@ def main(argv: list[str] | None = None) -> None:
         try:
             with (
                 _checkpointer_context(args.checkpoint_db) as checkpointer,
-                _store_context(args.store_db) as store,
+                _store_context(args.store_db, index_dims=args.store_index) as store,
             ):
                 output = run_agent(
                     args.agent,
@@ -469,7 +494,7 @@ def main(argv: list[str] | None = None) -> None:
             auth = NoAuth()
         with (
             _checkpointer_context(args.checkpoint_db) as checkpointer,
-            _store_context(args.store_db) as store,
+            _store_context(args.store_db, index_dims=args.store_index) as store,
         ):
             try:
                 app = build_app(
