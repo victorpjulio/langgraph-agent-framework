@@ -875,6 +875,8 @@ setInterval(checkConnection, 8000);
 const vvp = window.visualViewport;
 if (vvp) {
   function setHeight() { document.body.style.height = `${vvp.height}px`; }
+  // Set on load and on every resize (keyboard open/close, URL bar)
+  window.addEventListener("load", setHeight);
   vvp.addEventListener("resize", setHeight);
   setHeight();
 }
