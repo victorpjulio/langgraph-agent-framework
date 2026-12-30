@@ -14,6 +14,7 @@ import hashlib
 import hmac
 import json
 import mimetypes
+import re
 import secrets
 import time
 from pathlib import Path
@@ -22,6 +23,9 @@ from urllib.parse import quote
 MAX_SOURCES = 8
 _MAX_DEPTH = 6  # how deep into a tool result to look for `path` fields
 _MIN_STEM = 8  # a file's name without its extension counts as mentioned only if it is this long: "a" or "2024" would match anything
+
+# Tokenizes filename stems into words, numbers, and short codes for secondary matching.
+_re_tokens = re.compile(r"[A-Za-z0-9]+(?:[-_][A-Za-z0-9]+)*")
 
 # Served inline: viewing these in the browser cannot run script from our origin. Everything else (html, svg, office files, anything unknown)
 # is sent as a download, because an inline html or svg file would run with the page's own origin and could call the API.
@@ -66,12 +70,25 @@ def named_in(found: dict[str, int | None], answer: str) -> dict[str, int | None]
     """The entries of `found` ({path: page}) whose file name the answer mentions: the full name, or the name without its extension if that is
     long enough (_MIN_STEM) not to match by accident. Case is ignored. This is the rule for "the answer cites this file"."""
     text = answer.lower()
-    out = {}
+    out: dict[str, int | None] = {}
     for rel, page in found.items():
         name = rel.rsplit("/", 1)[-1]
         stem = name.rsplit(".", 1)[0]
-        if name.lower() in text or (len(stem) >= _MIN_STEM and stem.lower() in text):
+        if name.lower() in text:
             out[rel] = page
+            continue
+        if len(stem) >= _MIN_STEM and stem.lower() in text:
+            out[rel] = page
+            continue
+        # Secondary match for long filenames: check if a key phrase (3+ consecutive tokens) from the stem
+        # appears in the answer. Tokenizes on spaces, dashes, and underscores.
+        if len(stem) > 20 and rel not in out:
+            tokens = _re_tokens.findall(stem)
+            for start in range(len(tokens) - 2):
+                phrase = " ".join(tokens[start: start + 3])
+                if phrase.lower() in text:
+                    out[rel] = page
+                    break
     return out
 
 
@@ -112,12 +129,9 @@ class FileLinker:
 
     def sources(self, agent: str, found: dict[str, int | None], answer: str, now: float | None = None) -> list[dict]:
         """Links for the files in `found` whose name the answer mentions. Only real files under the root, at most MAX_SOURCES."""
-        import sys
-        print(f"DEBUG sources: found={found}, answer_len={len(answer)}, root={self.root}", file=sys.stderr, flush=True)
-        out = []
+        out: list[dict] = []
         for rel, page in named_in(found, answer).items():
             target = self.resolve(rel)
-            print(f"DEBUG resolve: rel={rel}, target={target}", file=sys.stderr, flush=True)
             if target is None:
                 continue
             out.append({"path": rel, "name": rel.rsplit("/", 1)[-1], "page": page, "url": self.url(agent, rel, page, now)})
