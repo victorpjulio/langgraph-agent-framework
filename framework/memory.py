@@ -14,30 +14,41 @@ questions this project doesn't solve here.
 v0 backend: `InMemoryStore` only — the same "SQLite not Postgres/Redis"
 scoping §5's checkpointer already made. Confirmed by hand: unlike
 `knowledge_base.py`'s `InMemoryVectorStore`, LangGraph's `InMemoryStore` has
-**no disk persistence at all** (no `dump`/`load` — checked its real method
+no disk persistence at all (no `dump`/`load` — checked its real method
 list). So it only demonstrates real cross-*thread* memory within one
 long-running process; it cannot survive across separate CLI invocations the
 way `--checkpoint-db` does. `PostgresStore` is the real answer for that,
 deliberately out of v0 scope.
-"""
+
+v0.13: memory namespace is built at runtime from the tool's context.
+If `user_id` is present in the current `RunnableConfig` (set by the route
+handler from OidcAuth.decode()), the namespace includes it — each user gets
+their own memory bucket on the shared store. If `user_id` is absent
+(ApiKeyAuth, NoAuth, or CLI), the default namespace is used for backwards
+compatibility with agent-level (shared) memory.
+
+The namespace is resolved via `var_child_runnable_config` contextvar —
+LangGraph sets this during tool invocation, so the `config` is accessible
+without being a tool parameter (keeping the schema clean for A2A calls)."""
 
 from __future__ import annotations
 
 import uuid
 
+from langchain_core.runnables.config import var_child_runnable_config
 from langchain_core.tools import StructuredTool
 from langgraph.store.base import BaseStore
 
 
-def build_memory_tools(store: BaseStore, namespace: tuple[str, ...]) -> list[StructuredTool]:
-    """`namespace` scopes memory per agent (`("memory", config.name)` — see
-    `graph_compiler.py`), not per user: this framework has no identity
-    concept yet (§15 is design-only), so "cross-thread" here means "across
-    every thread this agent ever runs," not "across every thread for one
-    particular user." Revisit once §15 exists."""
+def build_memory_tools(store: BaseStore, default_namespace: tuple[str, ...]) -> list[StructuredTool]:
+    """`default_namespace` scopes memory per agent (`("memory", config.name)` —
+    see `graph_compiler.py`). At runtime, the namespace may be augmented with
+    `user_id` from the current `RunnableConfig.configurable` (set by the route
+    handler from OidcAuth.decode()) for per-user memory scoping."""
 
     def _remember(fact: str) -> str:
-        store.put(namespace, str(uuid.uuid4()), {"text": fact})
+        ns = _runtime_namespace(default_namespace)
+        store.put(ns, str(uuid.uuid4()), {"text": fact})
         return f"Remembered: {fact}"
 
     def _recall(query: str) -> list[dict]:
@@ -55,7 +66,8 @@ def build_memory_tools(store: BaseStore, namespace: tuple[str, ...]) -> list[Str
         # (confirmed by hand — same gotcha CLAUDE.md already documents for
         # knowledge_base.py's retriever tool; a plain list[str] here doesn't
         # even get that exemption, since a str isn't a dict at all).
-        items = store.search(namespace, query=query)
+        ns = _runtime_namespace(default_namespace)
+        items = store.search(ns, query=query)
         return [{"type": "text", "text": item.value["text"]} for item in items]
 
     remember_tool = StructuredTool.from_function(
@@ -69,3 +81,19 @@ def build_memory_tools(store: BaseStore, namespace: tuple[str, ...]) -> list[Str
         description="Recall facts previously saved to long-term memory.",
     )
     return [remember_tool, recall_tool]
+
+
+def _runtime_namespace(default: tuple[str, ...]) -> tuple[str, ...]:
+    """Build the store namespace at runtime from the current `RunnableConfig`
+    context (set by LangGraph during tool invocation).
+
+    If `user_id` is in `configurable` (set by the route handler when the auth
+    strategy produced a verified user identity), the namespace includes it for
+    per-user memory scoping. Otherwise, falls back to the compile-time
+    `default` (agent-level, shared memory)."""
+    config = var_child_runnable_config.get() or {}
+    configurable = config.get("configurable", {})
+    user_id = configurable.get("user_id")
+    if user_id:
+        return (*default, user_id)
+    return default

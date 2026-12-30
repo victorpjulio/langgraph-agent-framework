@@ -5,6 +5,7 @@ import sys
 import jwt
 import pytest
 from cryptography.hazmat.primitives.asymmetric import rsa
+from fastapi import HTTPException
 from fastapi.testclient import TestClient
 from jwt.algorithms import RSAAlgorithm
 from langchain_core.language_models.fake_chat_models import GenericFakeChatModel
@@ -240,6 +241,7 @@ def test_api_key_auth_allows_the_correct_bearer_token():
 ISSUER = "https://issuer.example.com"
 AUDIENCE = "my-service"
 _KID = "test-key-1"
+
 
 
 def _real_rsa_keypair():
@@ -665,11 +667,14 @@ a2a_skills:
         )
 
 
-def test_chat_request_threads_identity_and_workspace_into_the_authorize_node():
-    """§15/§8 (v0.7): identity/workspace are ChatRequest fields now, not
-    CLI-only — a real authorization-gated tool, reached through a real
-    compiled graph's authorize node via a real HTTP /chat request, sees the
-    exact identity/workspace the request body supplied."""
+def test_chat_request_threads_identity_and_workspace_into_the_authorize_node(monkeypatch):
+    """§15/§8 (v0.7): identity is now extracted from the OIDC JWT by
+    OidcAuth.decode() and propagated into configurable for the authorize
+    node and downstream memory tools. The route handler passes it via
+    _invoke_config (configurable.user_id + configurable.identity).
+    A real authorization-gated tool, reached through a real compiled
+    graph's authorize node via a real HTTP /chat request, sees the
+    exact identity the JWT carried."""
     from tests.fixtures import fake_authorizer
 
     fake_authorizer.CALLS.clear()
@@ -682,13 +687,17 @@ def test_chat_request_threads_identity_and_workspace_into_the_authorize_node():
         def bind_tools(self, tools, *, tool_choice=None, **kwargs):
             return self
 
+    private_key, public_key = _real_rsa_keypair()
     model = FakeToolCallingChatModel(messages=iter([tool_call_msg, final_msg]))
-    app = _app(models={"authz-chat-agent": model})
+    auth = _oidc_auth_with_fake_jwks(monkeypatch, public_key)
+    app = _app(models={"authz-chat-agent": model}, auth=auth)
     client = TestClient(app)
 
+    token = jwt.encode({"sub": "alice", "aud": AUDIENCE, "iss": ISSUER}, private_key, algorithm="RS256", headers={"kid": _KID})
     response = client.post(
         "/agents/authz-chat-agent/chat",
-        json={"prompt": "read t-1", "identity": "alice", "workspace": "ws-1"},
+        json={"prompt": "read t-1", "workspace": "ws-1"},
+        headers={"Authorization": f"Bearer {token}"},
     )
 
     assert response.status_code == 200
@@ -714,15 +723,20 @@ def test_chat_request_without_identity_raises_when_a_gated_tool_is_called():
             return self
 
     model = FakeToolCallingChatModel(messages=iter([tool_call_msg]))
-    app = _app(models={"authz-chat-agent": model})
+    # Use ApiKeyAuth so no user identity is produced
+    app = _app(auth=ApiKeyAuth("secret"), models={"authz-chat-agent": model})
     client = TestClient(app, raise_server_exceptions=False)
 
-    response = client.post("/agents/authz-chat-agent/chat", json={"prompt": "read t-1"})
+    response = client.post(
+        "/agents/authz-chat-agent/chat",
+        json={"prompt": "read t-1"},
+        headers={"Authorization": "Bearer secret"},
+    )
 
     assert response.status_code == 500
 
 
-def test_stream_request_threads_identity_and_workspace_into_the_authorize_node():
+def test_stream_request_threads_identity_and_workspace_into_the_authorize_node(monkeypatch):
     from tests.fixtures import fake_authorizer
 
     fake_authorizer.CALLS.clear()
@@ -735,16 +749,20 @@ def test_stream_request_threads_identity_and_workspace_into_the_authorize_node()
         def bind_tools(self, tools, *, tool_choice=None, **kwargs):
             return self
 
+    private_key, public_key = _real_rsa_keypair()
     model = FakeToolCallingChatModel(messages=iter([tool_call_msg, final_msg]))
-    app = _app(models={"authz-chat-agent": model})
+    auth = _oidc_auth_with_fake_jwks(monkeypatch, public_key)
+    app = _app(models={"authz-chat-agent": model}, auth=auth)
     client = TestClient(app)
 
+    token = jwt.encode({"sub": "alice", "aud": AUDIENCE, "iss": ISSUER}, private_key, algorithm="RS256", headers={"kid": _KID})
     with client.stream(
         "POST",
         "/agents/authz-chat-agent/stream",
-        json={"prompt": "read t-1", "mode": "steps", "identity": "bob", "workspace": "ws-2"},
+        json={"prompt": "read t-1", "mode": "steps", "workspace": "ws-1"},
+        headers={"Authorization": f"Bearer {token}"},
     ) as response:
         for _ in response.iter_lines():
             pass
 
-    assert fake_authorizer.CALLS == [("bob", "ws-2", "thing", "t-1", "viewer")]
+    assert fake_authorizer.CALLS == [("alice", "ws-1", "thing", "t-1", "viewer")]

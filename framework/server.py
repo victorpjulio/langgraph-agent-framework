@@ -62,6 +62,7 @@ from sse_starlette.sse import EventSourceResponse
 
 from framework.agent_loader import build_tool_registry, load_and_compile_agent
 from framework.agent_card import compile_agent_card, compile_agent_card_summary
+from framework.authorization import Identity
 from framework.cli import discover_agents
 from framework.config_schema import load_agent_config
 from framework.file_links import FileLinker, content_type
@@ -144,6 +145,42 @@ class OidcAuth:
         except jwt.PyJWTError as exc:
             raise HTTPException(status_code=401, detail=f"invalid token: {exc}") from None
 
+    def decode(self, authorization: str | None) -> Identity | None:
+        """Decode a valid JWT, returning an `Identity` with `sub` and claims.
+        Returns `None` if the header is missing, malformed, or the token fails
+        verification — same validation as `verify()`, but doesn't raise.
+        Intended for the route handler, which needs the decoded identity after
+        auth has already passed."""
+        import jwt
+
+        if not authorization or not authorization.startswith("Bearer "):
+            return None
+        token = authorization.removeprefix("Bearer ")
+        try:
+            signing_key = self._jwks_client.get_signing_key_from_jwt(token)
+            jwt.decode(
+                token,
+                signing_key.key,
+                algorithms=["RS256", "ES256"],
+                audience=self._audience,
+                issuer=self._issuer,
+            )
+        except jwt.PyJWTError:
+            return None
+        from jwt import decode as jwt_decode
+
+        payload = jwt_decode(
+            token,
+            signing_key.key,
+            algorithms=["RS256", "ES256"],
+            audience=self._audience,
+            issuer=self._issuer,
+        )
+        return Identity(
+            subject=payload.get("sub", ""),
+            claims={k: v for k, v in payload.items() if k not in ("sub", "exp", "iat", "nbf", "jti")},
+        )
+
 
 class ChatRequest(BaseModel):
     prompt: str | None = None
@@ -202,7 +239,7 @@ def _resolve_thread_id(thread_id: str | None) -> str:
 
 
 def _invoke_config(
-    thread_id: str, *, identity: str | None = None, workspace: str | None = None, depth: str | None = None
+    thread_id: str, *, identity: Identity | None = None, user_id: str | None = None, workspace: str | None = None, depth: str | None = None
 ) -> dict:
     # §15 (v0.7): identity/workspace are request fields now, not CLI-only —
     # same plain-subject-string shape cli.py's run_agent already uses (no
@@ -210,9 +247,18 @@ def _invoke_config(
     # node works identically whether the caller was the CLI or a real HTTP
     # client. Built the same way run_agent builds its own configurable:
     # only present at all if actually given.
+    #
+    # user_id (v0.13): extracted from OidcAuth.decode() by the route handler,
+    # propagated into configurable so that memory tools can build a per-user
+    # namespace at runtime (see memory.py's build_memory_tools). Only set when
+    # the auth strategy produced a verified user identity; omitted otherwise
+    # (ApiKeyAuth, NoAuth) so the tool falls back to the default agent-level
+    # namespace.
     configurable: dict = {"thread_id": thread_id}
     if identity:
-        configurable["identity"] = {"subject": identity}
+        configurable["identity"] = identity
+    if user_id:
+        configurable["user_id"] = user_id
     if workspace:
         configurable["workspace"] = workspace
     if depth:
@@ -400,8 +446,18 @@ def build_app(
         except Exception:
             pass  # Lian may not be running or reachable; not fatal
 
-    def _require_auth(authorization: str | None = Header(default=None)) -> None:
+    def _require_auth(
+        authorization: str | None = Header(default=None),
+    ) -> Identity | None:
         auth.verify(authorization)
+        # OidcAuth.decode() extracts the JWT `sub` and claims after passing
+        # the same validation as verify(); ApiKeyAuth.decode() returns None
+        # (shared secret, no per-user identity). NoAuth.decode() also returns
+        # None. The route handler uses the returned identity to populate
+        # configurable.user_id for downstream consumers (memory, etc.).
+        if isinstance(auth, OidcAuth):
+            return auth.decode(authorization)
+        return None
 
     def _graph_for(name: str) -> CompiledStateGraph:
         if name not in graphs:
@@ -512,8 +568,12 @@ def build_app(
         result = await _skill_for(name, skill).ainvoke(body, config={"configurable": configurable})
         return {"result": result}
 
-    @app.post("/agents/{name}/chat", dependencies=[Depends(_require_auth)])
-    async def chat(name: str, body: ChatRequest) -> ChatResponse:
+    @app.post("/agents/{name}/chat")
+    async def chat(
+        name: str,
+        body: ChatRequest,
+        identity: Identity | None = Depends(_require_auth),
+    ) -> ChatResponse:
         graph = _graph_for(name)
         thread_id = _resolve_thread_id(body.thread_id)
         # §6: resuming a paused approval gate sends Command(resume=...) as
@@ -524,9 +584,10 @@ def build_app(
         invoke_input = (
             Command(resume=body.resume) if body.resume is not None else {"messages": [HumanMessage(body.prompt)]}
         )
+        user_id = identity.subject if identity else None
         result = await graph.ainvoke(
             invoke_input,
-            config=_invoke_config(thread_id, identity=body.identity, workspace=body.workspace, depth=body.depth),
+            config=_invoke_config(thread_id, identity=identity, user_id=user_id, workspace=body.workspace, depth=body.depth),
         )
         if "__interrupt__" in result:
             return ChatResponse(interrupt=result["__interrupt__"][0].value, thread_id=thread_id)
@@ -543,10 +604,15 @@ def build_app(
             return []
         return [sse("sources", {"items": items})] if items else []
 
-    @app.post("/agents/{name}/stream", dependencies=[Depends(_require_auth)])
-    async def stream(name: str, body: StreamRequest) -> EventSourceResponse:
+    @app.post("/agents/{name}/stream")
+    async def stream(
+        name: str,
+        body: StreamRequest,
+        identity: Identity | None = Depends(_require_auth),
+    ) -> EventSourceResponse:
         graph = _graph_for(name)
         stream_mode = "messages" if body.mode == "tokens" else "updates"
+        user_id = identity.subject if identity else None
 
         async def events_generator():
             # The chat UI's mode: structured events (route, tool_start, tool_end, answer) instead of model tokens,
@@ -556,7 +622,7 @@ def build_app(
                 async for namespace, chunk in graph.astream(
                     {"messages": [HumanMessage(body.prompt)]},
                     config=_invoke_config(
-                        _resolve_thread_id(body.thread_id), identity=body.identity, workspace=body.workspace, depth=body.depth
+                        _resolve_thread_id(body.thread_id), identity=identity, user_id=user_id, workspace=body.workspace, depth=body.depth
                     ),
                     stream_mode="updates",
                     subgraphs=True,
@@ -577,7 +643,7 @@ def build_app(
                     result = await graph.ainvoke(
                         {"messages": [HumanMessage(body.prompt)]},
                         config=_invoke_config(
-                            _resolve_thread_id(body.thread_id), identity=body.identity, workspace=body.workspace, depth=body.depth
+                            _resolve_thread_id(body.thread_id), identity=identity, user_id=user_id, workspace=body.workspace, depth=body.depth
                         ),
                     )
                     last_ai = result["messages"][-1] if result.get("messages") else None
@@ -596,7 +662,7 @@ def build_app(
             async for chunk in graph.astream(
                 {"messages": [HumanMessage(body.prompt)]},
                 config=_invoke_config(
-                    _resolve_thread_id(body.thread_id), identity=body.identity, workspace=body.workspace, depth=body.depth
+                    _resolve_thread_id(body.thread_id), identity=identity, user_id=user_id, workspace=body.workspace, depth=body.depth
                 ),
                 stream_mode=stream_mode,
             ):

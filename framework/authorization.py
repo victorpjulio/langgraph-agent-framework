@@ -113,6 +113,43 @@ def load_authorizer(dotted_ref: str) -> Authorizer:
         ) from None
 
 
+def decode_jwt_claims(
+    token: str,
+    *,
+    issuer: str,
+    audience: str,
+    jwks_client: Any,
+) -> Identity | None:
+    """Decode and validate a JWT, returning an `Identity` with the extracted
+    `sub` (subject) claim and all other claims — `None` if the token is
+    invalid. The signing key is fetched from the already-configured
+    `PyJWKClient` (same instance `OidcAuth` uses), so this avoids duplicate
+    key-fetch overhead when the route handler also needs to verify the token.
+
+    Called by the route handler after `_require_auth` has confirmed the token
+    is valid — this is a second decode, but the signing key is cached, so the
+    only cost is the JWT signature verification itself. Confirmed by hand:
+    `PyJWKClient` caches signing keys by `kid`, so the JWKS fetch and key
+    derivation are skipped on the second call."""
+    import jwt
+
+    try:
+        signing_key = jwks_client.get_signing_key_from_jwt(token)
+        payload = jwt.decode(
+            token,
+            signing_key.key,
+            algorithms=["RS256", "ES256"],
+            audience=audience,
+            issuer=issuer,
+        )
+    except jwt.PyJWTError:
+        return None
+    return Identity(
+        subject=payload.get("sub", ""),
+        claims={k: v for k, v in payload.items() if k not in ("sub", "exp", "iat", "nbf", "jti")},
+    )
+
+
 def _coerce_identity(raw: Any) -> Identity | None:
     if raw is None or isinstance(raw, Identity):
         return raw
