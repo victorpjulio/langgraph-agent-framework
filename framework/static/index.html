@@ -868,18 +868,6 @@ el.prompt.addEventListener("keydown", (e) => {
 clearTools();
 loadAgents();
 setInterval(checkConnection, 8000);
-
-// iOS Safari: visualViewport shrinks when keyboard opens, but vh doesn't adapt.
-// Adjust body height dynamically so the footer stays on-screen and the header
-// doesn't get pushed off.
-const vvp = window.visualViewport;
-if (vvp) {
-  function setHeight() { document.body.style.height = `${vvp.height}px`; }
-  // Set on load and on every resize (keyboard open/close, URL bar)
-  window.addEventListener("load", setHeight);
-  vvp.addEventListener("resize", setHeight);
-  setHeight();
-}
 </script>
 </body>
 </html>
