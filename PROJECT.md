@@ -4,7 +4,7 @@ How to install, run and configure it is in [`README.md`](README.md). Per-compone
 code comments cite) is in [`docs/design.md`](docs/design.md). Hand-confirmed gotchas are in
 [`CLAUDE.md`](CLAUDE.md). This file tracks status, milestones, decisions and open questions.
 
-**Status as of 2026-12-28: v0.31 shipped. Static chat UI serves framework logo via `StaticFiles` mount. Source links work — `stream_events.py` unwraps `ToolResult` string representation before parsing tool results for file paths. All 455 tests pass (36 skipped).**
+**Status as of 2026-12-29: v0.32 shipped. Static chat UI serves framework logo via `StaticFiles` mount. Source links work — `stream_events.py` unwraps `ToolResult` string representation before parsing tool results for file paths; `file_links.py` `named_in()` uses secondary phrase matching for long filenames. All 455 tests pass (36 skipped).**
 
 ## Scope
 
@@ -50,6 +50,8 @@ graphs are not Python objects — the job is compiling a declarative config into
 
 | Version | Highlights |
 |---|---|
+| v0.32 | `file_links.py` secondary phrase matching for long filenames |
+| v0.31 | Framework v0.31 — sources event, ToolResult unwrapping |
 | v0.30 | Source links — `stream_events.py` unwraps `ToolResult` string |
 | v0.29 | Static assets: logo via `StaticFiles` mount |
 | v0.28 | EventTranslator `agent` field in route events |
