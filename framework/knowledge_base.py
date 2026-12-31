@@ -82,10 +82,12 @@ def build_vector_store(config: KnowledgeBaseConfig) -> VectorStore:
     the Postgres database itself, addressed by `connection_string`
     (validated as required for this backend at config-load time,
     `config_schema.py`), one collection per `config.name` so multiple
-    knowledge bases can safely share one database. Raises
-    `NotImplementedError` naming the milestone for any backend §13 names
-    but this module doesn't build yet — the same loud-not-silent convention
-    as `graph: pipeline` and `type: a2a`."""
+    knowledge bases can safely share one database. Backends not in
+    `{in_memory, pgvector}` raise `ValueError` at config-load time
+    (see `KnowledgeBaseConfig._check_pgvector_has_connection_string`);
+    this `NotImplementedError` here is a defensive fallback — the same
+    loud-not-silent convention as `graph: pipeline` (also validated at
+    load time now) and `type: a2a`."""
     if config.backend not in _BUILT_BACKENDS:
         raise NotImplementedError(
             f"knowledge_base backend={config.backend!r} is not wired up yet — "

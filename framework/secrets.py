@@ -1,29 +1,11 @@
-"""Secrets management (§12, v0.14+): declares, validates, and resolves agent
+"""Secrets management: declares, validates, and resolves agent
 runtime secrets.
 
-Phase 3 (2026-12-24+): all migrated tools use required (not optional) parameters.
-The framework resolves secrets once and binds them at compile time. No
-os.environ reads — not in tools, not in module-level variables.
-All known tools (forgejo, gatus) are migrated — 6 tools with required params.
-Requires `secrets:` in each worker config for actual binding.
-
-Phase 2 (v0.15): `secret_binder.py` resolves secrets once and binds them into tool
-arguments at compile time; tools declare dependencies via `@_bind_secrets()`
-decorator; backwards compatible (unmigrated tools still read env) — NOW
-deprecated: Phase 3 tools have no env fallbacks.
-
-Phase 1 (v0.14, backwards compatible):
-- `secrets:` is optional in config — if omitted, tools still read os.environ
-  directly (existing behavior preserved).
-- When present, validates required secrets at config-load time.
-- Prevents duplicate env-name declarations (one env, many tools).
-- Exposes status for diagnostic reporting (check_self).
-
 The config declares secrets; the framework resolves them once and binds them
-to tools. Phase 1 handled validation and diagnostics; Phase 2/3 wired resolved
-values into tool arguments with increasing strictness.
+to tools at compile time. Secrets are read from environment variables.
+Tools can declare their secret dependencies via the `@_bind_secrets()` decorator.
 
-See PROJECT.md §12 for the full design document.
+See PROJECT.md for the full design document.
 """
 
 from __future__ import annotations

@@ -694,11 +694,7 @@ def build_app(
         # is itself a real health signal, but tool-based prompts (DNS, file
         # listing) are more discriminating: they catch a broken tool chain,
         # a missing env var, or a dead upstream service.
-        q = prompt or (
-            "What is the IP address of ds920.wondernet.work?"
-            if name == "opie"
-            else "What folders are available in Household?"
-        )
+        q = prompt or "Say hello in exactly one word."
         try:
             result = await graph.ainvoke(
                 {"messages": [HumanMessage(q)]},

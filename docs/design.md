@@ -38,15 +38,19 @@ nothing SRE-specific belongs in the core.
 ### 1. Config schema & loader
 YAML agent/tool definitions with `extends`-based inheritance and environment profiles
 (dev/staging/prod), same ergonomics as the original. Each agent config declares:
-- `model` / `fallback_model` — any LangChain-supported provider+model id, not a Claude
-  model string (`provider: anthropic|openai|google_genai|bedrock|ollama`, `model: <id>`).
+- `model` / `fallback_model` — LangChain `init_chat_model` accepts many providers, but
+  only `anthropic`, `openai`, and `ollama` are wired in this framework
+  (`config_schema.py` validates the provider; unsupported ones raise `ValueError` at
+  config-load time, not `NotImplementedError` at build time).
 - `tools` — named tool bindings (see §3).
-- `graph` — either a named built-in topology (`single`, `supervisor`, `pipeline`) or a
+- `graph` — either a named built-in topology (`single`, `supervisor`) or a
   reference to a custom graph builder function for advanced cases.
+  `pipeline` and custom graph references are accepted in the schema but validated at
+  config-load time (see §2).
 - `prompts` / `skills` — layered system-prompt fragments: framework defaults → shared
   skills → agent-local overrides, same precedence rule the original uses.
 
-### 2. Graph compiler (the hard part) — **`single` and `supervisor` built; `pipeline` still open**
+### 2. Graph compiler (the hard part) — **`single` and `supervisor` built; `pipeline` and custom graph references validated at load time**
 Translates a config into a `langgraph.graph.StateGraph`: builds the typed state schema,
 registers nodes (LLM call, tool-call, router, subgraph-as-node for composed agents),
 and wires edges including conditional routing. This is the piece with no direct analog
@@ -259,10 +263,9 @@ that type, which turns the message into the tool's result (status `error`). On a
 path, 6 of 6 runs crashed before and 0 of 6 after, and every answer correctly said the folder did not exist.
 
 **Named gap, not yet built: a `graph_skill` — `a2a_skills:` exposes a resolved
-*tool*, never a whole agent's own compiled graph.** Surfaced by a real downstream
-need (`platform-agent-infra`'s two independent agent repos, `langgraph-agent-libby`/
-`langgraph-agent-opie` — see that repo's own `PROJECT.md`): a genuine router agent
-that decides, per-turn, whether to hand a user's question to Libby or to Opie,
+*tool*, never a whole agent's own compiled graph.** Potential use case: a genuine
+router agent that decides, per-turn, whether to hand a user's question to one
+worker or another.
 *without* merging their separate repos into one `--agents-dir` (a real, deliberate
 decision in both those repos' own Decision 1, not being reopened here). A2A today
 can only expose one of Libby's *leaf* tools (`search_media_library`, say) remotely —
@@ -293,19 +296,18 @@ Agent2Agent protocol; it is not an implementation of that protocol** (no JSON-RP
 no Agent Card, no `Task` lifecycle) — a deliberate decision, not an oversight. See
 Decision 6 for the full reasoning and the condition that would actually change it.
 
-### 4. Model provider layer — **built: every `Provider` literal value resolves to something real**
+### 4. Model provider layer — **wired: `anthropic`, `ollama`, `openai`; others validated at config-load time**
 
 Thin adapter over LangChain's `init_chat_model` so config only ever needs `provider` +
 `model` + optional per-provider kwargs (temperature, max_tokens, region for Bedrock,
 etc.). `resolve_agent_model(config, tools)` assembles the full runnable an agent node
 calls: primary model, tools bound, fallback model (also tools-bound) chained via
-`.with_fallbacks()` if configured. `anthropic`, `ollama`, `openai`, `google_genai`,
-`google_vertexai`, `bedrock`, and `bedrock_converse` (AWS's newer unified Converse
-API, kept alongside legacy `bedrock` rather than replacing it) are all wired up now.
-`ChatVertexAI`/`ChatBedrock`/`ChatBedrockConverse` all confirmed constructible with
-no real credentials (`project`+`location` for Vertex, `region_name` for both Bedrock
-variants) — same lazy-credential class as `ChatAnthropic`/`ChatOllama`, not
-`ChatOpenAI`/`ChatGoogleGenerativeAI`'s eager-validation class.
+`.with_fallbacks()` if configured. `anthropic`, `ollama`, and `openai` are wired in
+`resolve_model()`. The `Provider` literal in `config_schema.py` also lists
+`google_genai`, `google_vertexai`, `bedrock`, and `bedrock_converse` (AWS's newer
+unified Converse API) — unsupported values raise `ValueError` at config-load time
+(see `config_schema.py`'s `_check_graph_is_available` pattern applied to providers
+in `resolve_model`), not `NotImplementedError` at build time.
 
 📌 **Future hook for §14: fallback's try/except boundary is the natural place to feed
 a shared reliability tracker**, once §14's `ReliabilityTracker` exists — recording
@@ -768,9 +770,9 @@ Two distinct capabilities, easy to conflate, both fitting the existing tool regi
   JSON file at `persist_path`; **`pgvector`** (v0.8, `langchain_postgres.PGVector`,
   addressed by a new `connection_string` field — required for this backend,
   validated at config-load time). `backend` accepts `chroma`/`faiss`/`milvus` too
-  (same forward-declare-then-raise pattern as `type: a2a`) — `build_vector_store()`
-  raises `NotImplementedError` naming the gap for any of those until a later
-  milestone actually wires one up. Embeddings resolve via LangChain's
+  (same forward-declare pattern as `type: a2a`) — but they now raise `ValueError`
+  at config-load time instead of `NotImplementedError` at build time;
+  `build_vector_store()` keeps a defensive `NotImplementedError` as fallback. Embeddings resolve via LangChain's
   `init_embeddings` (the embeddings analogue of `init_chat_model`) —
   confirmed by hand its supported-provider set is a **different, overlapping-but-not-
   identical** list from chat's `Provider` literal (`bedrock_converse` and `google_genai`
@@ -1527,8 +1529,7 @@ lets a caller influence tool selection, this section is where that lock belongs.
 
 No frontend exists anywhere in this repo today — every real interaction so far has
 been the CLI (`langgraph-agent run`) or the HTTP API directly (`curl` against
-`/agents/{name}/chat`/`stream`, used throughout `platform-agent-infra`'s live
-verification). This section plans a minimal browser UI against the server's
+`/agents/{name}/chat`/`stream`). This section plans a minimal browser UI against the server's
 existing routes — no new backend capability beyond one new unauthenticated route to
 serve the page itself.
 

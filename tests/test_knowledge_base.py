@@ -25,10 +25,13 @@ def _config(**overrides) -> KnowledgeBaseConfig:
     return KnowledgeBaseConfig(**{**defaults, **overrides})
 
 
-def test_unbuilt_backend_raises_not_implemented():
-    config = _config(backend="chroma")
-    with pytest.raises(NotImplementedError, match="chroma"):
-        build_vector_store(config)
+def test_unbuilt_backend_raises_at_load_time():
+    """Config validation rejects unbuilt backends at config-load time
+    (ValueError from Pydantic), not NotImplementedError at build time.
+    This is the "misconfigured must not silently degrade" posture — users
+    get a clear error message when they type an unsupported backend."""
+    with pytest.raises(ValueError, match="chroma.*is not wired up yet"):
+        _config(backend="chroma")
 
 
 def test_retriever_tool_returns_relevant_chunk():

@@ -17,6 +17,13 @@ from typing import Any, Literal, Union
 import yaml
 from pydantic import BaseModel, Field, model_validator
 
+_SUPPORTED_KB_BACKENDS = {"in_memory", "pgvector"}
+
+
+def _sorted(s: set[str]) -> str:
+    """Return a comma-separated sorted string of a set, for error messages."""
+    return ", ".join(sorted(s))
+
 # Values match init_chat_model's real provider-dispatch keys exactly (confirmed
 # against langchain.chat_models.base._BUILTIN_PROVIDERS) — "google" was in an
 # earlier draft of this literal and is NOT a real key; Google's two integrations
@@ -140,12 +147,12 @@ class KnowledgeBaseConfig(BaseModel):
     """§13: RAG over a config-selectable `VectorStore`. `backend` names every
     store §13 calls out even though only `in_memory` (v0.4) and `pgvector`
     (v0.8) are wired up in `framework/knowledge_base.py` — `chroma`/`faiss`/
-    `milvus` still use the same forward-declare pattern as `ToolBinding.
-    type: a2a` (accepted here, `NotImplementedError` at build time, not at
-    config-load time). `persist_path` is `in_memory`-only (a local JSON
-    file); `connection_string` is `pgvector`-only (a real `postgresql://...`
-    URI — the store's persistence *is* that database, there's nothing to
-    dump/load locally the way `in_memory` has)."""
+    `milvus` are accepted in the schema for forward-compatibility but are
+    validated at load time (see `_check_pgvector_has_connection_string`).
+    `persist_path` is `in_memory`-only (a local JSON file); `connection_string`
+    is `pgvector`-only (a real `postgresql://...` URI — the store's persistence
+    *is* that database, there's nothing to dump/load locally the way `in_memory`
+    has)."""
 
     name: str
     backend: Literal["in_memory", "chroma", "faiss", "pgvector", "milvus"]
@@ -160,6 +167,13 @@ class KnowledgeBaseConfig(BaseModel):
             raise ValueError(
                 f"knowledge_base {self.name!r}: backend: pgvector requires "
                 "connection_string (a postgresql://... URI)"
+            )
+        _SUPPORTED = {"in_memory", "pgvector"}
+        if self.backend not in _SUPPORTED:
+            raise ValueError(
+                f"knowledge_base {self.name!r}: backend={self.backend!r} is not "
+                f"wired up yet — only {_sorted(_SUPPORTED)} are available "
+                f"(planned: chroma, faiss, milvus — see docs/design.md §13)"
             )
         return self
 
@@ -411,6 +425,19 @@ class AgentConfig(BaseModel):
     def _check_supervisor_has_workers(self) -> "AgentConfig":
         if self.graph == "supervisor" and not self.workers:
             raise ValueError("graph: supervisor requires at least one entry in workers")
+        return self
+
+    @model_validator(mode="after")
+    def _check_graph_is_available(self) -> "AgentConfig":
+        # Validate graph topology at config-load time so users get a clear
+        # message when they type an unsupported graph name, rather than
+        # encountering a NotImplementedError deep inside graph compilation.
+        _SUPPORTED = {"single", "supervisor"}
+        if self.graph not in _SUPPORTED:
+            raise ValueError(
+                f"graph={self.graph!r} is not supported — only {_sorted(_SUPPORTED)} "
+                f"are available (planned: pipeline, custom graph-builder references)"
+            )
         return self
 
 

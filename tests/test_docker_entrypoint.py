@@ -28,7 +28,7 @@ def _run(tmp_path: Path, *, table: str | None, dns_servers: str | None = None, c
     if table is not None:
         table_path.write_text(table)
     resolv = tmp_path / "resolv.conf"
-    resolv.write_text("nameserver 192.168.64.5\n")  # what the runtime mounts: the dead relay
+    resolv.write_text("nameserver 10.0.0.5\n")  # simulated dead relay
     env = {"PATH": "/nonexistent", "RESOLV_CONF": str(resolv), "ROUTE_TABLE": str(table_path), "FIX_DNS": "1"}
     if dns_servers is not None:
         env["DNS_SERVERS"] = dns_servers
@@ -42,13 +42,13 @@ def servers(text: str) -> list[str]:
 
 
 def test_the_default_gateway_is_read_from_the_route_table_and_comes_first(tmp_path):
-    # 0140A8C0 is 192.168.64.1 as the kernel prints it (byte-reversed); the second line is the on-link subnet, not a default route
-    table = HEADER + route("00000000", "0140A8C0") + route("0040A8C0", "00000000", "00FFFFFF")
+    # 0100000A is 10.0.0.1 (byte-reversed: 0A 00 00 01 → last→first octet)
+    table = HEADER + route("00000000", "0100000A") + route("0100000A", "00000000", "00FFFFFF")
     done, text = _run(tmp_path, table=table)
     assert done.returncode == 0
-    assert servers(text) == ["192.168.64.1", "1.1.1.1"]
+    assert servers(text) == ["10.0.0.1", "1.1.1.1"]
     assert "options timeout:2 attempts:2" in text  # a dead first server must not stall every lookup for the default 5s x 2
-    assert "192.168.64.5" not in text  # the dead relay is gone
+    assert "10.0.0.5" not in text  # the dead relay is gone
 
 
 def test_other_gateways_decode_correctly(tmp_path):
@@ -59,8 +59,8 @@ def test_other_gateways_decode_correctly(tmp_path):
 
 def test_it_works_with_nothing_on_the_path_at_all(tmp_path):
     """The whole point of the route-table version: no ip, no awk, no sed, only shell builtins."""
-    done, text = _run(tmp_path, table=HEADER + route("00000000", "0140A8C0"))
-    assert done.returncode == 0 and servers(text)[0] == "192.168.64.1"
+    done, text = _run(tmp_path, table=HEADER + route("00000000", "0100000A"))
+    assert done.returncode == 0 and servers(text)[0] == "10.0.0.1"
 
 
 def test_an_explicit_dns_servers_setting_wins_over_the_gateway(tmp_path):
@@ -89,13 +89,13 @@ def test_the_real_command_is_exec_d_with_its_arguments_and_exit_status(tmp_path)
 
 
 def test_the_route_table_as_a_container_actually_prints_it(tmp_path):
-    """Pasted from `docker exec opie-agent cat /proc/net/route` (2026-10-02): spaces, not tabs, and trailing padding."""
+    """Pasted from a container routing table: spaces, not tabs, and trailing padding."""
     real = (
         "Iface   Destination     Gateway         Flags   RefCnt  Use     Metric  Mask            MTU  Window   IRTT          \n"
-        "eth0    00000000        0140A8C0        0003    0       0       0       00000000        0    00                    \n"
-        "eth0    0040A8C0        00000000        0001    0       0       0       00FFFFFF        0    00\n"
+        "eth0    00000000        0100000A        0003    0       0       0       00000000        0    00                    \n"
+        "eth0    0000000A        00000000        0001    0       0       0       00FFFFFF        0    00\n"
     )
-    assert servers(_run(tmp_path, table=real)[1]) == ["192.168.64.1", "1.1.1.1"]
+    assert servers(_run(tmp_path, table=real)[1]) == ["10.0.0.1", "1.1.1.1"]
 
 
 # --- bearer-token auth for a served agent ------------------------------------------------------------------------------------------

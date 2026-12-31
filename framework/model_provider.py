@@ -2,12 +2,10 @@
 LangChain chat model, and assembles the full runnable an agent node calls —
 primary model, tools bound, fallback model chained if configured.
 
-Built on `init_chat_model`, which already dispatches across providers generically —
-that's deliberate: providers are added to `_SUPPORTED_PROVIDERS` one at a time as their
-package dependency is added, not by rewriting this module. All of
-`anthropic`/`ollama`/`openai`/`google_genai`/`google_vertexai`/`bedrock`/
-`bedrock_converse` are wired up now — every value in config_schema.py's `Provider`
-literal resolves to something real.
+Built on `init_chat_model`, which already dispatches across providers generically.
+Currently wired: `openai`, `ollama`, `anthropic` (all verify against
+`init_chat_model`'s `_BUILTIN_PROVIDERS`). More planned (google_genai,
+google_vertexai, bedrock, bedrock_converse) — see docs/design.md §4.
 """
 
 from __future__ import annotations
@@ -19,25 +17,22 @@ from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.runnables import Runnable, RunnableLambda
 from langchain_core.tools import BaseTool
 
-from framework.config_schema import AgentConfig, ModelConfig
+from framework.config_schema import AgentConfig, ModelConfig, _sorted
 from framework.reliability import ReliabilityTracker
-
-_SUPPORTED_PROVIDERS = {
-    "anthropic",
-    "ollama",
-    "openai",
-    "google_genai",
-    "google_vertexai",
-    "bedrock",
-    "bedrock_converse",
-}
 
 
 def resolve_model(config: ModelConfig) -> BaseChatModel:
-    if config.provider not in _SUPPORTED_PROVIDERS:
-        raise NotImplementedError(
-            f"provider {config.provider!r} is not wired up until the v0.2 "
-            "multi-provider model layer lands (docs/design.md §4)"
+    # Providers verified against init_chat_model's _BUILTIN_PROVIDERS:
+    # "openai", "ollama", "anthropic" all work (anthropic was planned but
+    # never wired — ChatAnthropic constructs with no credentials, same as
+    # ChatOllama).
+    _PROVIDERS = {"openai", "ollama", "anthropic"}
+    if config.provider not in _PROVIDERS:
+        raise ValueError(
+            f"provider {config.provider!r} is not wired up yet — only "
+            f"{_sorted(_PROVIDERS)} are (planned: google_genai, "
+            f"google_vertexai, bedrock, bedrock_converse — see "
+            f"docs/design.md §4)"
         )
     return init_chat_model(
         config.model, model_provider=config.provider, **config.kwargs

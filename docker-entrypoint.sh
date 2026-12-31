@@ -20,7 +20,7 @@ if [ -n "${FIX_DNS:-}" ]; then
     # The default gateway, read from the kernel's routing table with shell builtins only. The first version ran `ip route`,
     # but the republished base image has no `ip` (the gateway was silently skipped, so only 1.1.1.1 was written and the lookup
     # failed exactly as before), and this image has no guarantee of awk either. /proc/net/route lists the gateway as 8 hex
-    # digits, byte-reversed (192.168.64.1 is 0140A8C0); a default route has destination 00000000, and a gateway of 00000000
+    # digits, byte-reversed (e.g., 10.0.0.1 is 0100000A); a default route has destination 00000000, and a gateway of 00000000
     # means "no gateway, on-link", which is not a server.
     gateway=""
     if [ -r "$route_table" ]; then

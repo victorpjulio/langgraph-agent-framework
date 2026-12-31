@@ -1,175 +1,83 @@
 # langgraph-agent-framework — project status
 
-How to install, run and configure it is in [`README.md`](README.md). Per-component design (the "§N" that
-code comments cite) is in [`docs/design.md`](docs/design.md). Hand-confirmed gotchas are in
-[`CLAUDE.md`](CLAUDE.md). This file tracks status, milestones, decisions and open questions.
-
-**Status as of 2026-12-29: v0.32 shipped. Static chat UI serves framework logo via `StaticFiles` mount. Source links work — `stream_events.py` unwraps `ToolResult` string representation before parsing tool results for file paths; `file_links.py` `named_in()` uses secondary phrase matching for long filenames. All 455 tests pass (36 skipped).**
+How to install, run and configure the framework is in [`README.md`](README.md).
+Per-component architecture is in [`docs/design.md`](docs/design.md).
 
 ## Scope
 
-A no-code, config-driven framework for building and running agents. It keeps the declarative-config idea
-proven by an earlier agent framework but swaps the orchestration core for LangGraph and the model layer for
-LangChain, so the same YAML can target Claude, GPT, Gemini, Bedrock or a local model by editing config.
-General-purpose from the start: nothing SRE-specific belongs in the core.
+A no-code, config-driven framework for building and running agents. One `config.yaml` per agent is compiled into a LangGraph state machine at startup. Supports single-agent ReAct loops, multi-agent supervisor routing, MCP tools, streaming, persistence, and long-term memory.
 
-**Non-goals:** not porting any proprietary auth, alert correlation or SRE runbook content (those are
-consumers); not a hosted product (a library plus CLI, usable standalone or embedded); not pretending LangGraph
-graphs are not Python objects — the job is compiling a declarative config into one.
+**Non-goals:** not a hosted product (this is a library + CLI, usable standalone or embedded); not porting any proprietary auth or alerting infrastructure; not pretending LangGraph graphs are not Python objects — the framework's job is compiling a declarative config into one.
 
 ## Component status
 
-"Built" means implemented and exercised by tests, and (where noted in the milestones) run live.
+"Built" means implemented and exercised by tests.
 
-| § | Component | Status | Module |
-|---|---|---|---|
-| 1 | Config schema and loader (`extends`, `${VAR}` / `${VAR:-default}` interpolation) | built | `config_schema.py` |
-| 2 | Graph compiler | `single` and `supervisor` built, nested to any depth; a supervisor takes `default_depth`, `max_hops`, `scope` and `require_worker`, and is asked again once when it names a worker that does not exist; a single graph takes `require_tool_use` and `max_tool_calls` (README, "Depth" and following). **`pipeline` and custom graph-builder refs not built** (raise `NotImplementedError`) | `graph_compiler.py` |
-| 3 | Tool registry: native, MCP (stdio, streamable-http, SSE), `type: a2a` client, `a2a_skills` server side; `ToolInputError` for recoverable argument errors | built. v0.10 (`graph_skill`) wraps the compiled graph as a callable A2A skill alongside per-tool `a2a_skills:` | `tool_registry.py` |
-| 4 | Model providers: anthropic, openai, ollama, google_genai, google_vertexai, bedrock, bedrock_converse, plus fallback | built | `model_provider.py` |
-| 5 | Persistence: SQLite and Postgres checkpointers | built | `cli.py` |
-| 6 | Human-in-the-loop approval gates (`requires_approval`) | built over `/chat` and the CLI; **not over `/stream` or the chat UI** | `approval.py` |
-| 7 | CLI: `list`, `run`, `serve`, standalone `serve <agent>` | built. **`run -i` not built** | `cli.py` |
-| 8 | HTTP server: chat, SSE streaming, skills; `NoAuth`, `ApiKeyAuth`, `OidcAuth`; `depth` on `/chat` and `/stream`; `GET /agents/<name>` (graph kind and depth settings); `GET /agents/<name>/card` (structured agent card: name, description, categories, graph, skills list with tool descriptions, scopes from config.yaml — **built v0.10**); for an agent with `files:`, `GET /files/<agent>/<path>` (outside `--auth`: the signed, expiring query string is the authorisation) and a `sources` event after the answer | built | `server.py`, `file_links.py` |
-| 9 | Observability: LangSmith, with an OpenTelemetry fallback | built | `observability.py` |
-| 10 | Corpus: lazy skills, inlined skills, guidebooks. **Plugins tier not built**; per-tool skills tier deliberately not built | built (as noted) | `skill_registry.py`, `inlined_skills.py`, `guidebook.py` |
-| 11 | Testing: fake models and embeddings, no real provider calls | in place | `tests/` |
-| 12 | Secrets backend | **deferred** — env vars only | — |
-| 13 | Memory and RAG: `knowledge_bases:` (`in_memory`, `pgvector`), long-term memory via `Store`. **`chroma`, `faiss`, `milvus` not built** (raise `NotImplementedError`) | built (as noted) | `knowledge_base.py`, `memory.py` |
-| 14 | Dynamic model routing (`criteria`) with a shared `ReliabilityTracker` | built. `strategy: custom` tested (v0.26). | `model_router.py`, `reliability.py` |
-| 15 | Resource authorization: identity propagation, pluggable `Authorizer`, `authorize` node | built. "Filter a result set by access" not built | `authorization.py` |
-| 16 | Curated tool access: three static allow/deny layers | built | `tool_access.py` |
-| 17 | Static chat UI served at `GET /` | built; renders Markdown (tables, lists, code, http(s) links) by building DOM nodes, never `innerHTML` (`tests/test_markdown_render.py`, needs Node); a Depth menu, shown only for a supervisor and starting at that agent's own `default_depth` (`tests/test_supervisor_depth.py`, needs Node), sent with every request while shown; a "Files" line of same-origin `/files/` links under an answer (`tests/test_file_links.py`, needs Node); works over plain `http://<network address>`: the conversation id no longer needs a secure context (`tests/test_chat_thread_id.py`, needs Node); serves a framework logo at `/logo-default.jpg` via `StaticFiles` mount (v0.30) | `static/`, `server.py` |
-| 18 | HTTP health endpoint: `GET /agents/{name}/health` — runs a lightweight prompt through the agent chain, returns `{ok, answer, error}`; unauthenticated; default prompt per agent name (opie → DNS, libby → file listing) | built (2026-12-23) | `server.py` |
-| 19 | `check_self` diagnostic tool: compiled into every agent at graph-compile time; reports name, graph type, model, workers, and framework version; no config needed | built (2026-12-23) | `check_self.py` |
-| 12 | Runtime secrets: `secrets:` field in agent config validates required env vars at compile time, prevents duplicate env-name declarations, reports status in `check_self` (v0.14); resolves secrets once and binds them into tool arguments via `secret_binder.py` — tools declare dependencies via `@_bind_secrets()` decorator (v0.15); backwards compatible (unmigrated tools still read os.environ) | built (2026-12-23) | `secrets.py`, `secret_binder.py` |
-| — | Scope measurement: `python -m framework.scope_check` asks a supervisor for its first decision only (no worker runs) on question sets whose sets carry a pass rule (`none`, `most`, `few`, `report`) | built; used on sample agents | `scope_check.py` |
-| — | File links: HMAC-signed, expiring links to files a tool result named and the answer mentions; `named_in()` is the rule for "the answer cites this file" | built; live | `file_links.py` |
+| Component | Status | Module |
+|---|---|---|
+| Config schema and loader | `extends`-based inheritance, `${VAR}` / `${VAR:-default}` env interpolation | `config_schema.py` |
+| Graph compiler | `single` (ReAct) and `supervisor` (multi-worker routing) topologies built. `pipeline` and custom graph refs raise at config-load time. | `graph_compiler.py` |
+| Tool registry | Native tools, MCP (stdio, streamable-http, SSE), A2A client/server, per-tool auth, allow/deny layers | `tool_registry.py`, `tool_access.py` |
+| Model providers | `openai`, `ollama`, `anthropic` wired. `google_genai`, `google_vertexai`, `bedrock`, `bedrock_converse` accepted in schema but validated at config-load time. | `model_provider.py` |
+| Persistence | SQLite (per-thread) and Postgres (cross-process) checkpointers | `cli.py` |
+| Human-in-the-loop | Approval gates with interrupt/resume over `/chat` and CLI | `approval.py` |
+| HTTP server | Chat, SSE streaming, skills API, OIDC/API-key/none auth, signed file links | `server.py`, `file_links.py` |
+| Observability | LangSmith tracing (auto), OpenTelemetry fallback (manual) | `observability.py` |
+| Skills | Lazy (on-demand `load_skill` tool) and inlined (concatenated into system prompt) | `skill_registry.py`, `inlined_skills.py` |
+| Guidebooks | Structured runbooks with confidence-based retrieval + vector fallback | `guidebook.py` |
+| Memory & RAG | `remember`/`recall` long-term memory via LangGraph Store; `knowledge_bases:` with `in_memory` and `pgvector` backends | `memory.py`, `knowledge_base.py` |
+| Model routing | Criteria-based routing (`context_window`, `speed_tier`, `handles` tags) with cross-agent reliability tracking | `model_router.py`, `reliability.py` |
+| Authorization | Pluggable `Authorizer`, identity propagation across A2A calls, per-request identity/workspace | `authorization.py` |
+| Chat UI | Single-page chat with tool activity panel, depth menu, file links, Markdown rendering | `static/`, `server.py` |
+| Health check | Lightweight prompt probe per agent at `GET /agents/{name}/health` | `server.py` |
+| Diagnostics | `check_self` tool compiled into every agent (name, graph type, model, workers, framework version) | `check_self.py` |
+| Secrets | Runtime `secrets:` field validates required env vars at compile time; `@_bind_secrets()` decorator | `secrets.py`, `secret_binder.py` |
 
-### Recent releases
+## Releases
 
 | Version | Highlights |
 |---|---|
-| v0.32 | `file_links.py` secondary phrase matching for long filenames |
-| v0.31 | Framework v0.31 — sources event, ToolResult unwrapping |
-| v0.30 | Source links — `stream_events.py` unwraps `ToolResult` string |
-| v0.29 | Static assets: logo via `StaticFiles` mount |
-| v0.28 | EventTranslator `agent` field in route events |
-| v0.27 | Entrypoint DNS fix |
-| v0.26 | Subgraph worker tool call events (`tool_start`/`tool_end`) |
-| v0.25 | `strategy: custom` routing tested |
-| v0.18 | Tool-calling supervisor routing — replaces structured output with `route_to_<worker>` tools |
-| v0.22 | `ToolResult` dataclass with `@_bind_result` decorator |
-| v0.14 | Runtime secrets — `secrets:` field validates required env vars |
+| 0.32 | Secondary phrase matching in source-file links |
+| 0.31 | `sources` event, `ToolResult` unwrapping in stream events |
+| 0.30 | Source file links in chat UI |
+| 0.29 | Static assets (logo) served via `StaticFiles` |
+| 0.28 | `agent` field in route events |
+| 0.27 | Container entrypoint DNS fix |
+| 0.26 | Subgraph worker tool call events |
+| 0.18 | Tool-calling supervisor routing (replaces structured output) |
+| 0.22 | `ToolResult` dataclass with typed error reporting |
+| 0.14 | Runtime secrets validation at compile time |
 
-## Milestones (early)
+## Design principles
 
-| Phase | Deliverable | State |
-|---|---|---|
-| v0.1 | Config schema, single-agent ReAct graph, CLI `run`, fake-model tests | ✅ |
-| v0.2 | Multi-provider model layer, tool registry (native, MCP over 3 transports), fallback models | ✅ |
-| v0.3 | Supervisor topology, SQLite checkpointer, dynamic model routing with `ReliabilityTracker` | ✅ |
-| v0.4 | Corpus (guidebooks, lazy/inlined skills), Memory and RAG (`in_memory` knowledge bases, long-term `Store`) | ✅ |
-| v0.5 | `serve` with streaming and auth, approval gates, A2A client/server, `ops-triage` capstone | ✅ |
-| v0.6 | `OidcAuth`, OTel observability fallback, resource authorization with A2A identity propagation | ✅ |
-| v0.7 | Postgres checkpointer/Store, identity on HTTP surface, guidebook `remote_retriever:` | ✅ |
-| v0.8 | `pgvector` backend, standalone `serve <agent>`, checkpointer threading into nested supervisors | ✅ |
-| v0.9 | Static chat UI with per-token streaming, events stream, tool activity panel | ✅ |
-| v0.10 | `graph_skill`: compile whole graph as one A2A skill; agent card discovery (`GET /agents/{name}/card`) | ✅ |
-| Hardening | `${VAR}` interpolation, lazy `jwt` import (fixes `SIGILL`), DNS repair at container start, `ToolInputError` for recoverable tool errors | ✅ |
+- **No orchestration code.** Everything is config-driven. The framework compiles YAML into LangGraph.
+- **Silent failure is worse than loud failure.** Unimplemented features raise `ValueError` at config-load time.
+- **No default services.** The framework never configures a `TracerProvider`, never picks an embedding model, never decides auth. The deploying application makes all those choices.
+- **One compile, many requests.** `serve` compiles every agent once at startup, sharing checkpointer and Store across all requests.
+- **Exact version pins** for core dependencies (`langgraph`, `langchain-core`) to avoid silent API breakage.
 
-**Bugs that live runs caught but unit tests could not:** a missing `thread_id`
-with an always-attached checkpointer raised on every request (v0.5); a bare-`**kwargs` tool schema silently
-dropped every argument (v0.5); `guidebooks[].path` was not resolved relative to its config file (v0.5);
-`ReliabilityTracker` had never been constructed by the CLI or server, so it had only ever run in tests (v0.7);
-nested supervisors did not receive the checkpointer, so `requires_approval` anywhere inside one failed at
-compile time (v0.8); the chat UI's SSE parser searched for `"\n\n"` but `sse_starlette` separates blocks with
-`"\r\n"`, so nothing ever rendered despite a clean 200 (v0.9). Most have regression tests; the chat-UI parser
-bug does not, because it lives in browser JS with no automated test.
+## Roadmap
 
-## Examples
-
-All under `examples/`; each exists to prove one capability.
-
-| Example | Proves |
-|---|---|
-| `research-lookup` | Single agent with a native tool (`web_fetch`) and a skill — the first end-to-end agent |
-| `local-echo` | A local model through an OpenAI-compatible server |
-| `mcp-demo` | MCP tools over stdio |
-| `triage-supervisor` | Supervisor topology with two workers |
-| `curated-access-demo` | Three-layer tool allow/deny (§16) |
-| `authorization-demo` | Identity-gated tools and an `Authorizer` (§15) |
-| `approval-demo` | `requires_approval` with pause and resume (§6) |
-| `memory-demo`, `a2a-consumer/a2a-demo` | Long-term memory, and the A2A client/server pair |
-| `model-router-demo` | Criteria-based model routing (§14) |
-| `skills-demo` | Lazy skill loading (§10) |
-| `ops-triage` | The capstone: three agents over two `serve` processes, a wide tool set, guidebook, skills, remote memory and RAG |
+- Knowledge base backends: Chroma, FAISS, Milvus
+- `pipeline` graph topology and custom graph builders
+- Approval resume over `/stream`
+- Per-user auth for non-OIDC scenarios (current `ApiKeyAuth` has no user identity)
+- Per-tool skills directory
+- Vector index for `recall()` with semantic ranking
 
 ## Not built, on purpose
 
-Each has no forcing function yet; none is a forgotten gap.
-
-- **`pipeline` topology and custom graph-builder refs** (§2). **`run -i` interactive mode** (§7).
-- **Corpus plugins tier** (§10), and the per-tool skills tier, which has no shared named-tool directory to attach to.
-- **`chroma`, `faiss`, `milvus` vector backends** (§13); only `in_memory` and `pgvector` exist.
-- **Authorization: filtering a result set by access** (§15), group-based agent gating, and a request-time override lock.
-- **A secrets backend** (§12). Env vars suffice for a local library; it becomes required once the server is hosted
-  multi-tenant.
-- **Approval resume over `/stream` and in the chat UI.** `/chat` has a `resume` field; `/stream` does not, and whether an
-  interrupt even surfaces through the token stream is unverified. An agent that pauses mid-stream just stops.
-- **Chat UI extras:** markdown rendering, history across a page reload, token streaming for single-graph agents (`events` mode shows their answer whole).
-- **Agent card / discovery** (v0.11), and conformance with Google's actual A2A protocol (Decision 6).
-- **Running outside the development network.** Resolved 2026-12-15: `Dockerfile` uses `python:3.11-slim-bookworm` from Docker Hub, `pyproject.toml` uses public PyPI, `uv.lock` re-resolved from scratch. Exact pins like `langchain-core==1.6.3` resolved successfully on public PyPI (verified by `uv lock --upgrade` and 392 unit tests passing). `docker-wheels/` directory exists but unused.
-- **`memory: true` across separate CLI runs.** The in-memory `Store` has no disk persistence and `recall` returns facts
-  unranked; cross-process memory needs `--store-db` pointing at Postgres.
+- **`pipeline` topology and custom graph-builder refs.** Not a forgotten gap — no forcing function yet.
+- **Chroma, FAISS, Milvus vector backends.** Only `in_memory` and `pgvector` are wired.
+- **Authorization: result-set filtering by access.** Group-based agent gating and request-time override locks are also not built.
+- **A secrets backend.** Env vars suffice for a local library; it becomes required once the server is hosted multi-tenant.
+- **Approval resume over `/stream` and the chat UI.** `/chat` has a `resume` field; `/stream` does not.
+- **Agent Card / conformance with Google's A2A protocol.** The `type: a2a` binding borrows the name and idea but implements plain REST, not JSON-RPC. A simplified Agent Card exists for discovery.
+- **`memory: true` across separate CLI runs.** The in-memory `Store` has no disk persistence. Cross-process memory needs `--store-db` pointing at Postgres. `recall` returns facts unranked without a vector index.
 
 ## Known issues
 
-- `tests/test_tool_registry.py::test_mcp_binding_over_real_http_transport` fails when no MCP HTTP server is listening:
-  its reachability check reads a sandbox proxy's 502 ("nothing listening") as "reachable", so it fails instead of
-  skipping. Understood, not fixed.
-- **The guards are retries, not guarantees.** `require_tool_use`, `require_worker` and the wrong-worker retry ask the model again once; a model can still answer without a tool or finish first, and some local models ignore `tool_choice: required`. Measured effects are in consumer agent repositories.
-- `docs/design.md` narrates the design as it evolved and lags the code in places (§14 describes `strategy: custom` as a
-  future escape hatch, though it is implemented). Where it disagrees with the code or this file, those win.
-- **Fast depth sidesteps the above for the cost of review.** In fast depth the worker's closing text is the answer and the supervisor is not called again; a worker's wrong answer then reaches the user unreviewed, and a question that needs two workers gets only the first one's answer.
-- **The supervisor's answer still travels in `task`.** The FINISH rules in its prompt took defect runs from 11/44 to
-  0/44 on a local 9B model, but that is a prompt, not a structural guarantee: a model that ignores it reproduces the
-  problem, and rewording the same rules (instead of using the validated text) gave 3/44 defects.
-
-## Decisions
-
-1. **Packaging: one repo, `framework/` is the importable package.** `examples/`, `skills/`, `tests/`, `templates/` and
-   `docs/` are excluded from the wheel. Revisit once external users exist.
-2. **Routing uses conditional edges for every built-in topology.** `Command`-based `goto` stays out of the declarative
-   path: it embeds the routing decision in node code, which YAML cannot express. Resuming with `Command(resume=...)` is
-   a different thing (the invoker continuing a run) and is fine.
-3. **First example is a minimal research agent, not an SRE one**, so no domain assumptions leak into the core.
-4. **The second example, `ops-triage`, reproduces a complex ops triage shape** (wide flat tool set, layered skills, a
-   guidebook with RAG fallback) with memory and RAG pulled out as two remote agents over A2A, to exercise the client and
-   server pair end to end.
-5. **The chat UI reuses the SSE `/stream` endpoint; it does not add a WebSocket route** to match the earlier agent framework.
-   A second transport would be duplication with no capability gain.
-6. **`type: a2a` borrows the name and idea of Google's Agent2Agent protocol but does not implement it.** The real spec is
-   JSON-RPC, an Agent Card, a `Task` lifecycle and `Message`/`Part`/`Artifact` envelopes; this is plain REST with no task
-   concept. **v0.11 adds a simplified Agent Card as structured JSON over REST** — one `GET /agents/{name}/card` endpoint
-   returning a static card compiled at startup from the agent's config (`scope.covers`, worker descriptions, tool
-   docstrings). No JSON-RPC, no Task lifecycle, no `Message`/`Part`/`Artifact` envelopes. Enough for discovery and routing
-   between sibling repos. **Full conformance with Google's A2A protocol
-   revisited only when an externally built agent must interoperate.**
-
-**Conventions.**
-- Pin exact versions for `langgraph` and `langchain-core`, to make API-shape breakage a deliberate bump rather than silent.
-- Never write a version you have not seen `uv` resolve in this environment: add unpinned, `uv sync`, read back, then pin.
-- A feature with no execution path raises `NotImplementedError` naming its milestone; it never silently no-ops.
-- A tool raises `ToolInputError` only for arguments the model can fix next turn, with a message saying what would be valid.
-  Every other exception ends the run, so a real bug is never reported to the model as its own mistake.
-
-## Remediation backlog
-
-All framework reliability items (F-1 through F-7) are built and closed.
-
-## Open questions
-
-- **Should the supervisor's final answer stop travelling in `task`?** A separate plain-text final-answer step would remove the overloaded field, at the cost of one extra model call per turn. Revisit if the prompt fix proves fragile.
-- **Approval resume over `/stream`.** `/chat` has a `resume` field; `/stream` does not. Needs a check of whether an interrupt surfaces through `.astream()` at all.
-- **Is a retry the right way to make a small model look?** `require_tool_use` retries once; some local models ignore `tool_choice: required`. Re-test when local model providers change.
+- `require_tool_use`, `require_worker` and the wrong-worker retry ask the model again once. A model can still answer without a tool or finish first. Some local models ignore `tool_choice: required`.
+- The supervisor's final answer still travels in the `task` field. A prompt fix reduced defects significantly but is not a structural guarantee — a model that ignores the prompt reproduces the problem.
+- In `fast` depth the worker's closing text is the answer and the supervisor is not called again. A worker's wrong answer then reaches the user unreviewed.
+- `docs/design.md` narrates the design as it evolved and may lag the code in places. Where it disagrees with the code or this file, those win.

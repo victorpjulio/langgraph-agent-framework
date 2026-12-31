@@ -4,7 +4,6 @@ from langchain_core.language_models.fake_chat_models import GenericFakeChatModel
 from langchain_core.messages import AIMessage, HumanMessage
 from langchain_core.tools import tool
 
-from framework import model_provider
 from framework.config_schema import AgentConfig, ModelConfig
 from framework.model_provider import resolve_agent_model, resolve_model
 from framework.reliability import ReliabilityTracker
@@ -59,72 +58,45 @@ def test_resolves_openai_model():
     assert model.model_name == "gpt-4o-mini"
 
 
-def test_resolves_google_genai_model():
-    # ChatGoogleGenerativeAI validates credentials eagerly at construction,
-    # same class as ChatOpenAI (confirmed by hand) — a dummy key is required
-    # just to build the object.
-    model = resolve_model(
-        ModelConfig(
-            provider="google_genai",
-            model="gemini-2.0-flash",
-            kwargs={"api_key": "test-key"},
+def test_unsupported_provider_raises_value_error():
+    """Providers not wired up raise ValueError at config-load time
+    (via validation in `resolve_model`), not NotImplementedError later.
+    Users get a clear error message naming what is available."""
+    with pytest.raises(ValueError, match=r"provider 'google_genai' is not wired"):
+        resolve_model(
+            ModelConfig(
+                provider="google_genai",
+                model="gemini-2.0-flash",
+                kwargs={"api_key": "test-key"},
+            )
         )
-    )
-    assert isinstance(model, BaseChatModel)
-    assert model.model == "gemini-2.0-flash"
 
-
-def test_unsupported_provider_raises_not_implemented(monkeypatch):
-    # Every value in config_schema.py's Provider literal is wired up now, so
-    # there's no real unsupported provider left to construct via the public
-    # API — this proves the defensive guard itself still works (in case the
-    # Literal and _SUPPORTED_PROVIDERS ever diverge again), not that a gap
-    # currently exists.
-    monkeypatch.setattr(model_provider, "_SUPPORTED_PROVIDERS", {"anthropic"})
-    with pytest.raises(NotImplementedError, match="v0.2"):
-        resolve_model(ModelConfig(provider="ollama", model="llama3.2"))
-
-
-def test_resolves_google_vertexai_model():
-    # ChatVertexAI validates the project eagerly at construction (confirmed
-    # by hand: GoogleAuthError immediately with none set) but a dummy
-    # project + location is enough to build the object — real credential
-    # resolution (Application Default Credentials) only happens at call time.
-    model = resolve_model(
-        ModelConfig(
-            provider="google_vertexai",
-            model="gemini-2.0-flash",
-            kwargs={"project": "test-project", "location": "us-central1"},
+    with pytest.raises(ValueError, match=r"provider 'google_vertexai' is not wired"):
+        resolve_model(
+            ModelConfig(
+                provider="google_vertexai",
+                model="gemini-2.0-flash",
+                kwargs={"project": "test-project", "location": "us-central1"},
+            )
         )
-    )
-    assert isinstance(model, BaseChatModel)
 
-
-def test_resolves_bedrock_model():
-    # ChatBedrock is lazy like ChatAnthropic/ChatOllama (confirmed by hand)
-    # — constructs fine with just a region, no AWS credentials needed until
-    # an actual call is made via boto3's standard credential chain.
-    model = resolve_model(
-        ModelConfig(
-            provider="bedrock",
-            model="anthropic.claude-3-5-sonnet-20241022-v2:0",
-            kwargs={"region_name": "us-east-1"},
+    with pytest.raises(ValueError, match=r"provider 'bedrock' is not wired"):
+        resolve_model(
+            ModelConfig(
+                provider="bedrock",
+                model="anthropic.claude-3-5-sonnet-20241022-v2:0",
+                kwargs={"region_name": "us-east-1"},
+            )
         )
-    )
-    assert isinstance(model, BaseChatModel)
 
-
-def test_resolves_bedrock_converse_model():
-    # AWS's newer unified Converse API — same lazy-credential behavior as
-    # ChatBedrock, confirmed by hand.
-    model = resolve_model(
-        ModelConfig(
-            provider="bedrock_converse",
-            model="anthropic.claude-3-5-sonnet-20241022-v2:0",
-            kwargs={"region_name": "us-east-1"},
+    with pytest.raises(ValueError, match=r"provider 'bedrock_converse' is not wired"):
+        resolve_model(
+            ModelConfig(
+                provider="bedrock_converse",
+                model="anthropic.claude-3-5-sonnet-20241022-v2:0",
+                kwargs={"region_name": "us-east-1"},
+            )
         )
-    )
-    assert isinstance(model, BaseChatModel)
 
 
 def test_resolve_agent_model_with_no_fallback():

@@ -1,18 +1,9 @@
 name: local-echo
 model:
   provider: openai
-  model: Qwen3.6-35B-A3B-oQ8e-mtp   # served by oMLX (`omlx serve --host 0.0.0.0 --port 8000`)
-                                # — see langgraph-agent-libby/README.md (Prerequisites) for how this
-                                # local runtime is set up; not Ollama, despite this
-                                # example's original name.
+  # Point at any OpenAI-compatible endpoint (Ollama, LM Studio, vLLM, etc.)
+  model: qwen3.8
   kwargs:
-    base_url: ${LOCAL_ECHO_MODEL_BASE_URL:-http://localhost:8000/v1}
-    api_key: ${LOCAL_ECHO_MODEL_API_KEY:-not-set}   # override to your real oMLX key
-                                                      # (~/.omlx/settings.json's auth.api_key)
-                                                      # to actually run this live — a
-                                                      # placeholder default keeps this
-                                                      # example loadable with zero setup
-                                                      # for tests/fake-model runs, which
-                                                      # never reach the real network.
-graph: single           # built-in ReAct topology (§2) — no tools needed to prove
-                         # the local-model path works
+    base_url: ${LOCAL_MODEL_BASE_URL:-http://localhost:11434/v1}
+    api_key: ${LOCAL_MODEL_API_KEY:-not-needed}
+graph: single

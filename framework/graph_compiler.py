@@ -94,8 +94,8 @@ def compile_agent_graph(
     if config.graph not in _SUPPORTED_GRAPHS:
         raise NotImplementedError(
             f"graph={config.graph!r} is not wired up yet — only 'single' and "
-            "'supervisor' are (docs/design.md §2: 'pipeline' and custom "
-            "graph-builder references are still open)"
+            f"'supervisor' are (planned: 'pipeline', custom graph-builder "
+            f"references — see docs/design.md §2)"
         )
 
     if config.graph == "supervisor":
