@@ -766,3 +766,35 @@ def test_stream_request_threads_identity_and_workspace_into_the_authorize_node(m
             pass
 
     assert fake_authorizer.CALLS == [("alice", "ws-1", "thing", "t-1", "viewer")]
+
+
+def test_stream_request_requires_prompt_or_resume_not_both():
+    from framework.server import StreamRequest
+
+    with pytest.raises(ValueError, match="exactly one"):
+        StreamRequest(prompt="hello", resume={"foo": "bar"})
+
+
+def test_stream_request_resume_requires_thread_id():
+    from framework.server import StreamRequest
+
+    with pytest.raises(ValueError, match="resume requires thread_id"):
+        StreamRequest(prompt=None, resume={"foo": "bar"})
+
+
+def test_api_key_auth_decode_with_user_id():
+    auth = ApiKeyAuth("my-secret-token")
+    auth.verify("Bearer my-secret-token")
+
+    # Without X-User-Id header → no identity
+    identity = auth.decode("Bearer my-secret-token", identity_header=None)
+    assert identity is None
+
+    # With X-User-Id header → returns Identity with that subject
+    identity = auth.decode("Bearer my-secret-token", identity_header="user-123")
+    assert identity is not None
+    assert identity.subject == "user-123"
+
+    # Invalid token → None even with user_id header
+    identity = auth.decode("Bearer wrong-token", identity_header="user-123")
+    assert identity is None

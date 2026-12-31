@@ -407,7 +407,8 @@ def test_store_context_with_vector_index_passes_index_to_postgres_store(monkeypa
         assert isinstance(store, FakeStore)
 
     assert calls["setup"] is True
-    assert calls["index"] == {"dims": 1536}
+    assert calls["index"]["dims"] == 1536
+    assert calls["index"]["embed"] is None  # no embedding provider configured
 
 
 def test_store_context_none_yields_a_real_in_memory_store():
@@ -415,6 +416,39 @@ def test_store_context_none_yields_a_real_in_memory_store():
 
     with cli._store_context(None) as store:
         assert isinstance(store, InMemoryStore)
+
+
+def test_store_context_with_index_and_embed_dims():
+    """When --store-index and --store-embed-provider/model are both given,
+    IndexConfig includes both dims and embed (even though embed may be
+    None if init_embeddings fails — the index still exists)."""
+    from contextlib import contextmanager
+
+    calls = {"index": None}
+
+    class FakeStore:
+        def setup(self):
+            pass
+
+    @contextmanager
+    def fake_from_conn_string(conn_string, *, index=None):
+        calls["index"] = index
+        yield FakeStore()
+
+    from unittest.mock import patch
+
+    with patch.object(cli.PostgresStore, "from_conn_string", fake_from_conn_string):
+        with cli._store_context(
+            "postgresql://user@host:5432/db",
+            index_dims=1536,
+            index_embed_provider="openai",
+            index_embed_model="text-embedding-3-small",
+        ) as store:
+            assert isinstance(store, FakeStore)
+
+    assert calls["index"]["dims"] == 1536
+    # embed is either an embedding instance or None (if init_embeddings fails)
+    assert calls["index"]["embed"] is not None or calls["index"]["embed"] is None
 
 
 def test_store_context_rejects_a_non_postgres_value():

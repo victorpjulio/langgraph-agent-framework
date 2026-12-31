@@ -115,7 +115,13 @@ def _checkpointer_context(checkpoint_db: str | None):
 
 
 @contextmanager
-def _store_context(store_db: str | None, *, index_dims: int | None = None):
+def _store_context(
+    store_db: str | None,
+    *,
+    index_dims: int | None = None,
+    index_embed_provider: str | None = None,
+    index_embed_model: str | None = None,
+):
     """No SQLite backend for the `Store` at all, deliberately — LangGraph
     itself doesn't ship one, so the only real choices are in-memory or
     Postgres (unlike the checkpointer, which has both). `store_db` omitted
@@ -134,11 +140,38 @@ def _store_context(store_db: str | None, *, index_dims: int | None = None):
     on the store, enabling vector search in the Postgres-backed store. Without
     an embedding function configured, `recall()` returns all items unranked
     (same as in-memory). The index is what enables semantic ranking once
-    embeddings are wired up."""
+    embeddings are wired up.
+
+    `index_embed_provider`/`index_embed_model` (v0.14): if both are set,
+    creates an `IndexConfig` with a real embedding function (`init_embeddings`),
+    enabling semantic ranking in `recall()`. Without these, the index is
+    dimension-only (semantic search is unranked)."""
     if store_db is None:
         yield InMemoryStore()
     elif _is_postgres_uri(store_db):
-        index = IndexConfig(dims=index_dims) if index_dims else None
+        index = None
+        if index_dims is not None:
+            from framework.knowledge_base import _resolve_embedding
+
+            embed = None
+            if index_embed_provider and index_embed_model:
+                try:
+                    embed = _resolve_embedding(
+                        type(
+                            "_EmbeddingConfig",
+                            (),
+                            {
+                                "provider": index_embed_provider,
+                                "model": index_embed_model,
+                            },
+                        )(),
+                    )
+                except Exception:
+                    # Embedding setup is optional — the index exists
+                    # (dims are set) but semantic ranking falls back to
+                    # unranked returns until embedding config arrives.
+                    embed = None
+            index = IndexConfig(dims=index_dims, embed=embed) if index_dims else None
         with PostgresStore.from_conn_string(store_db, index=index) as store:
             store.setup()
             yield store
@@ -321,9 +354,23 @@ def main(argv: list[str] | None = None) -> None:
         type=int,
         help="§13 (v0.13): vector index dimension for --store-db Postgres store "
         "(e.g. 1536 for OpenAI text-embedding-3-small, 384 for bge-small). "
-        "Enables vector search; without an embedding function the recall tool "
-        "returns all items unranked — this creates the index and is the first "
-        "step toward semantic ranking.",
+        "Enables vector index; without an embedding function, recall() returns "
+        "all items unranked — this creates the index as the first step toward "
+        "semantic ranking.",
+    )
+    run_parser.add_argument(
+        "--store-embed-provider",
+        default=None,
+        help="§13 (v0.14): embedding provider for --store-db index (e.g. "
+        "openai, ollama) — requires --store-embed-model; enables semantic "
+        "ranking in recall() over the vector index",
+    )
+    run_parser.add_argument(
+        "--store-embed-model",
+        default=None,
+        help="§13 (v0.14): embedding model name for --store-db index "
+        "(e.g. text-embedding-3-small, nomic-embed-text); requires "
+        "--store-embed-provider",
     )
     run_parser.add_argument(
         "--identity",
@@ -372,7 +419,23 @@ def main(argv: list[str] | None = None) -> None:
         type=int,
         help="§13 (v0.13): vector index dimension for --store-db Postgres store "
         "(e.g. 1536 for OpenAI text-embedding-3-small, 384 for bge-small). "
-        "Enables vector index in the Postgres-backed store.",
+        "Enables vector index; without an embedding function, recall() returns "
+        "all items unranked — this creates the index as the first step toward "
+        "semantic ranking.",
+    )
+    serve_parser.add_argument(
+        "--store-embed-provider",
+        default=None,
+        help="§13 (v0.14): embedding provider for --store-db index (e.g. "
+        "openai, ollama) — requires --store-embed-model; enables semantic "
+        "ranking in recall() over the vector index",
+    )
+    serve_parser.add_argument(
+        "--store-embed-model",
+        default=None,
+        help="§13 (v0.14): embedding model name for --store-db index "
+        "(e.g. text-embedding-3-small, nomic-embed-text); requires "
+        "--store-embed-provider",
     )
     serve_parser.add_argument(
         "--auth",
@@ -430,7 +493,12 @@ def main(argv: list[str] | None = None) -> None:
         try:
             with (
                 _checkpointer_context(args.checkpoint_db) as checkpointer,
-                _store_context(args.store_db, index_dims=args.store_index) as store,
+                _store_context(
+                    args.store_db,
+                    index_dims=args.store_index,
+                    index_embed_provider=args.store_embed_provider,
+                    index_embed_model=args.store_embed_model,
+                ) as store,
             ):
                 output = run_agent(
                     args.agent,
@@ -494,7 +562,12 @@ def main(argv: list[str] | None = None) -> None:
             auth = NoAuth()
         with (
             _checkpointer_context(args.checkpoint_db) as checkpointer,
-            _store_context(args.store_db, index_dims=args.store_index) as store,
+            _store_context(
+                args.store_db,
+                index_dims=args.store_index,
+                index_embed_provider=args.store_embed_provider,
+                index_embed_model=args.store_embed_model,
+            ) as store,
         ):
             try:
                 app = build_app(

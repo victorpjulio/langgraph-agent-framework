@@ -92,6 +92,19 @@ class ApiKeyAuth:
         if authorization != self._expected:
             raise HTTPException(status_code=401, detail="invalid or missing bearer token")
 
+    def decode(self, authorization: str | None, identity_header: str | None = None) -> Identity | None:
+        """Decode a valid API-key request, returning an `Identity`.
+        The bearer token is verified; the optional `X-User-Id` header
+        (or any header) provides per-user identity for memory scoping.
+        Returns `None` if the token is invalid — same validation as `verify()`,
+        but doesn't raise."""
+        if authorization != self._expected:
+            return None
+        user_id = identity_header
+        if user_id:
+            return Identity(subject=user_id)
+        return None
+
 
 class OidcAuth:
     """§8 (v0.6): real JWT verification against a real JWKS, not a shared
@@ -188,6 +201,7 @@ class ChatRequest(BaseModel):
     resume: dict | None = None
     identity: str | None = None
     workspace: str | None = None
+    user_id: str | None = None  # §15 (v0.14): per-user identity for ApiKeyAuth memory scoping
     depth: Literal["fast", "thorough"] | None = None  # a supervisor agent's per-question override of its default_depth
 
     @model_validator(mode="after")
@@ -219,12 +233,22 @@ class HealthResponse(BaseModel):
 
 
 class StreamRequest(BaseModel):
-    prompt: str
+    prompt: str | None = None
     thread_id: str | None = None
+    resume: dict | None = None  # §6 (v0.14): resume a paused approval gate over /stream
     mode: Literal["tokens", "steps", "events"] = "tokens"
     identity: str | None = None
     workspace: str | None = None
+    user_id: str | None = None  # §15 (v0.14): per-user identity for ApiKeyAuth memory scoping
     depth: Literal["fast", "thorough"] | None = None  # a supervisor agent's per-question override of its default_depth
+
+    @model_validator(mode="after")
+    def _check_prompt_xor_resume(self) -> "StreamRequest":
+        if bool(self.prompt) == bool(self.resume):
+            raise ValueError("exactly one of prompt or resume must be given")
+        if self.resume is not None and not self.thread_id:
+            raise ValueError("resume requires thread_id (there's nothing else to resume)")
+        return self
 
 
 def _resolve_thread_id(thread_id: str | None) -> str:
@@ -448,15 +472,19 @@ def build_app(
 
     def _require_auth(
         authorization: str | None = Header(default=None),
+        user_id_header: str | None = Header(default=None, alias="X-User-Id"),
     ) -> Identity | None:
         auth.verify(authorization)
         # OidcAuth.decode() extracts the JWT `sub` and claims after passing
-        # the same validation as verify(); ApiKeyAuth.decode() returns None
-        # (shared secret, no per-user identity). NoAuth.decode() also returns
-        # None. The route handler uses the returned identity to populate
-        # configurable.user_id for downstream consumers (memory, etc.).
+        # the same validation as verify(); ApiKeyAuth.decode() can return an
+        # Identity when the caller supplies X-User-Id (per-user memory
+        # scoping); NoAuth.decode() returns None. The route handler uses the
+        # returned identity to populate configurable.user_id for downstream
+        # consumers (memory, etc.).
         if isinstance(auth, OidcAuth):
             return auth.decode(authorization)
+        if isinstance(auth, ApiKeyAuth):
+            return auth.decode(authorization, identity_header=user_id_header)
         return None
 
     def _graph_for(name: str) -> CompiledStateGraph:
@@ -613,14 +641,19 @@ def build_app(
         graph = _graph_for(name)
         stream_mode = "messages" if body.mode == "tokens" else "updates"
         user_id = identity.subject if identity else None
+        # §6: resuming a paused approval gate sends Command(resume=...) as
+        # the invoke input instead of a fresh HumanMessage — same shape as
+        # /chat. The invoker telling the graph how to continue a run it
+        # already started, not a node picking its own next step.
+        invoke_input = (
+            Command(resume=body.resume) if body.resume is not None else {"messages": [HumanMessage(body.prompt)]}
+        )
 
         async def events_generator():
-            # The chat UI's mode: structured events (route, tool_start, tool_end, answer) instead of model tokens,
-            # which for a supervisor are JSON decisions, not text a person should read (framework/stream_events.py).
             translator = EventTranslator(agent=name, linker=linkers.get(name))
             try:
                 async for namespace, chunk in graph.astream(
-                    {"messages": [HumanMessage(body.prompt)]},
+                    invoke_input,
                     config=_invoke_config(
                         _resolve_thread_id(body.thread_id), identity=identity, user_id=user_id, workspace=body.workspace, depth=body.depth
                     ),
@@ -636,12 +669,10 @@ def build_app(
                         yield extra
                 elif not translator.answered and not translator.interrupted:
                     yield sse("error", {"message": "The agent finished without producing an answer."})
-            except Exception as exc:  # the page must learn the run failed, not sit on a cursor
-                # Stream may fail when target agent's SSE is truncated
-                # (Docker bridge, chunked encoding). Retry non-streaming chat.
+            except Exception as exc:
                 try:
                     result = await graph.ainvoke(
-                        {"messages": [HumanMessage(body.prompt)]},
+                        invoke_input,
                         config=_invoke_config(
                             _resolve_thread_id(body.thread_id), identity=identity, user_id=user_id, workspace=body.workspace, depth=body.depth
                         ),
@@ -660,7 +691,7 @@ def build_app(
 
         async def event_generator():
             async for chunk in graph.astream(
-                {"messages": [HumanMessage(body.prompt)]},
+                invoke_input,
                 config=_invoke_config(
                     _resolve_thread_id(body.thread_id), identity=identity, user_id=user_id, workspace=body.workspace, depth=body.depth
                 ),
