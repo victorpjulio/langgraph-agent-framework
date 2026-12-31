@@ -134,3 +134,47 @@ def test_a_token_with_spaces_and_shell_characters_stays_one_argument(tmp_path):
     out = _args_seen(tmp_path, ["langgraph-agent", "serve", "libby"], "a b $HOME `x` *")
     assert out[-1] == "a b $HOME `x` *" and out[-2] == "--auth-token"
 
+
+
+def test_store_db_injected_into_serve_command(tmp_path):
+    """STORE_DB env var is injected as --store-db into the serve command."""
+    done, _ = _run(tmp_path, table=OK_TABLE, command=[PRINTF, "%s\n", "langgraph-agent", "serve", "libby"], extra_env={"STORE_DB": "postgresql://u@h/db"})
+    assert done.returncode == 0
+    args = done.stdout.splitlines()
+    assert args[-2:] == ["--store-db", "postgresql://u@h/db"]
+
+
+def test_store_index_injected_with_db(tmp_path):
+    """STORE_INDEX is injected alongside STORE_DB."""
+    done, _ = _run(tmp_path, table=OK_TABLE, command=[PRINTF, "%s\n", "langgraph-agent", "serve"], extra_env={"STORE_DB": "postgresql://u@h/db", "STORE_INDEX": "384"})
+    assert done.returncode == 0
+    args = done.stdout.splitlines()
+    assert args[-4:] == ["--store-db", "postgresql://u@h/db", "--store-index", "384"]
+
+
+def test_store_embed_injected_with_db(tmp_path):
+    """STORE_EMBED_PROVIDER and STORE_EMBED_MODEL are injected alongside STORE_DB."""
+    done, _ = _run(tmp_path, table=OK_TABLE, command=[PRINTF, "%s\n", "langgraph-agent", "serve"], extra_env={
+        "STORE_DB": "postgresql://u@h/db",
+        "STORE_EMBED_PROVIDER": "ollama",
+        "STORE_EMBED_MODEL": "bge-small-en-v1.5",
+    })
+    assert done.returncode == 0
+    args = done.stdout.splitlines()
+    assert args[-6:] == ["--store-db", "postgresql://u@h/db", "--store-embed-provider", "ollama", "--store-embed-model", "bge-small-en-v1.5"]
+
+
+def test_store_flags_ignored_when_no_serve(tmp_path):
+    """STORE_DB is not injected for non-serve commands."""
+    done, _ = _run(tmp_path, table=OK_TABLE, command=[PRINTF, "%s\n", "langgraph-agent", "list"], extra_env={"STORE_DB": "postgresql://u@h/db"})
+    assert done.returncode == 0
+    args = done.stdout.splitlines()
+    assert args == ["langgraph-agent", "list"]
+
+
+def test_store_flags_ignored_when_no_store_db(tmp_path):
+    """No STORE_DB env var → no store flags injected."""
+    done, _ = _run(tmp_path, table=OK_TABLE, command=[PRINTF, "%s\n", "langgraph-agent", "serve"])
+    assert done.returncode == 0
+    args = done.stdout.splitlines()
+    assert args == ["langgraph-agent", "serve"]

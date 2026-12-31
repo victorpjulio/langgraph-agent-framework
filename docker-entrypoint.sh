@@ -48,4 +48,19 @@ if [ -n "${AGENT_AUTH_TOKEN:-}" ]; then
     *" serve "*) set -- "$@" --auth api-key --auth-token "$AGENT_AUTH_TOKEN" ;;
   esac
 fi
+# Vector index + embedding config for long-term memory. These arrive as
+# environment variables (so they never leak into the `docker run` command
+# line or image metadata) and are injected only when the command includes
+# `serve`. $STORE_DB is required; the rest are optional but recommended
+# together (--store-index + --store-embed-provider + --store-embed-model).
+if [ -n "${STORE_DB:-}" ]; then
+  case " $* " in
+    *" serve "*)
+      set -- "$@" --store-db "$STORE_DB"
+      [ -n "${STORE_INDEX:-}" ] && set -- "$@" --store-index "$STORE_INDEX"
+      [ -n "${STORE_EMBED_PROVIDER:-}" ] && set -- "$@" --store-embed-provider "$STORE_EMBED_PROVIDER"
+      [ -n "${STORE_EMBED_MODEL:-}" ] && set -- "$@" --store-embed-model "$STORE_EMBED_MODEL"
+      ;;
+  esac
+fi
 exec "$@"
